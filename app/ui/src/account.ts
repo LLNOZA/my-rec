@@ -1,6 +1,6 @@
 // 13章 ユーザー管理（ブラウザ版だけ）。サーバーを直接呼ぶ。
 import type { AccountUser } from "./types";
-import { currentWebToken } from "./web";
+import { currentWebToken } from "./webAuth";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response;

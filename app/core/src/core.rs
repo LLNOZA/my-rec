@@ -291,14 +291,33 @@ impl Core {
             live_sink.set_sender(tx);
             let me = Arc::downgrade(&core);
             crate::rt::spawn(async move {
-                while let Some((mid, kind, data)) = rx.recv().await {
+                while let Some(first) = rx.recv().await {
+                    // 17.45 「話している」の入り切りは 1 秒に何度も変わる。少し待ってまとめ、話者ごとの最後の状態だけを送る
+                    let mut batch = vec![first];
+                    if batch[0].1 == "speaking" {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    while let Ok(x) = rx.try_recv() {
+                        batch.push(x);
+                    }
+                    let last_speaking: std::collections::HashMap<(String, String), usize> = batch
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, k, _))| k == "speaking")
+                        .map(|(i, (m, _, d))| ((m.clone(), d["speaker"].to_string()), i))
+                        .collect();
                     let Some(me) = me.upgrade() else { break };
                     if !me.settings.read().unwrap().cloud_sync {
                         continue;
                     }
                     let Ok(c) = me.bot_client() else { continue };
-                    if let Err(e) = c.live_publish(&mid, &kind, &data, &me.device_id).await {
-                        crate::alog!("live publish {kind}: {e:#}");
+                    for (i, (mid, kind, data)) in batch.into_iter().enumerate() {
+                        if kind == "speaking" && last_speaking.get(&(mid.clone(), data["speaker"].to_string())) != Some(&i) {
+                            continue;
+                        }
+                        if let Err(e) = c.live_publish(&mid, &kind, &data, &me.device_id).await {
+                            crate::alog!("live publish {kind}: {e:#}");
+                        }
                     }
                 }
             });

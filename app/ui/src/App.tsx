@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { AskAllScreen } from "./screens/AskAll";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+
+// 17.45 開いたときに要る画面だけを最初に読む。ほかは開いたときに読む（最初の読み込みを軽くする）
+const AskAllScreen = lazy(() => import("./screens/AskAll").then((m) => ({ default: m.AskAllScreen })));
+const SettingsScreen = lazy(() => import("./screens/Settings").then((m) => ({ default: m.SettingsScreen })));
+const CalendarScreen = lazy(() => import("./screens/Calendar").then((m) => ({ default: m.CalendarScreen })));
+const WebLogin = lazy(() => import("./screens/WebLogin").then((m) => ({ default: m.WebLogin })));
+const WebSettings = lazy(() => import("./screens/WebSettings").then((m) => ({ default: m.WebSettings })));
 import { api, errorMessage, isWeb, on } from "./api";
 import type { Notice } from "./types";
 import { href, navigate, useMeetingModal, useRoute } from "./router";
@@ -11,11 +17,9 @@ import { BrandLogo } from "./components/BrandLogo";
 import { ToastHost, toast } from "./components/Toast";
 import { Home } from "./screens/Home";
 import { MeetingScreen } from "./screens/MeetingScreen";
-import { SettingsScreen } from "./screens/Settings";
-import { CalendarScreen } from "./screens/Calendar";
-import { WebLogin } from "./screens/WebLogin";
-import { WebSettings } from "./screens/WebSettings";
-import { checkToken, clearWebData, getWebToken, loginWithPassword, setWebToken } from "./web";
+import { getWebToken, setWebToken } from "./webAuth";
+// ログイン・確かめ・消去はブラウザ版だけ。web.ts はブラウザ版のときに読み込む
+const web = () => import("./web");
 
 /**
  * 知らせのボタンのうち、画面の移動を伴うもの（notice_action を呼んだあとに画面側でも移動する）。
@@ -31,26 +35,28 @@ export default function App() {
   const [authed, setAuthed] = useState(() => !isWeb || !!getWebToken());
   if (!authed) {
     return (
+      <Suspense fallback={null}>
       <WebLogin
         onPassword={async (email, pw) => {
-          const r = await loginWithPassword(email, pw);
+          const r = await (await web()).loginWithPassword(email, pw);
           if ("error" in r) return r.error;
           setWebToken(r.token);
           setAuthed(true);
           return null;
         }}
         onToken={async (t) => {
-          const r = await checkToken(t);
+          const r = await (await web()).checkToken(t);
           if (!r.ok) return r.message;
           setWebToken(t);
           setAuthed(true);
           return null;
         }}
       />
+      </Suspense>
     );
   }
   return <Shell onLogout={async () => {
-    await clearWebData();
+    await (await web()).clearWebData();
     location.hash = "#/";
     location.reload();
   }} />;
@@ -138,17 +144,17 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         )}
         {screen.name === "ask" && (
           <main className="main-fill">
-            <AskAllScreen />
+            <Suspense fallback={null}><AskAllScreen /></Suspense>
           </main>
         )}
         {screen.name === "calendar" && (
           <main className="main-scroll">
-            <CalendarScreen key={screen.day ?? "today"} day={screen.day} />
+            <Suspense fallback={null}><CalendarScreen key={screen.day ?? "today"} day={screen.day} /></Suspense>
           </main>
         )}
         {screen.name === "settings" && (
           <main className="main-scroll">
-            {isWeb ? <WebSettings onLogout={onLogout} /> : <SettingsScreen />}
+            <Suspense fallback={null}>{isWeb ? <WebSettings onLogout={onLogout} /> : <SettingsScreen />}</Suspense>
           </main>
         )}
         {screen.name === "meeting" && <MeetingScreen key={screen.id} id={screen.id} />}

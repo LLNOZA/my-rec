@@ -2,6 +2,7 @@
 // - 会議の文書（MeetingDoc v1）を取り込んで手元（IndexedDB）に控え、画面の命令をその上で行う。
 // - 直したら baseSeq つきで送る。衝突したら取り直して、同じ直しをもう一度当てて送る。
 // - ブラウザから呼んだボットは、このページが開いている間 5 秒ごとに状態を確かめ、終わったら録音をサーバーの置き場（R2）に移す。
+import { currentWebToken, setWebToken } from "./webAuth";
 import type { Backend, Unlisten } from "./api";
 import { WebCapture, type Recording, type TrackKind, type TrackState } from "./capture/capture";
 import { getRecMode } from "./recmode";
@@ -78,7 +79,6 @@ export interface MeetingDoc { [extra: string]: unknown; v: number; meeting: DocM
 
 interface Cached { id: string; seq: number; doc: MeetingDoc }
 
-const TOKEN_KEY = "myrec.webToken";
 const BOT_NAME_KEY = "myrec.webBotName";
 /** 17.5：会議を終えたら AI で会議名を付ける（既定はオン。この端末に覚える） */
 const AUTO_TITLE_KEY = "myrec.webAutoTitle";
@@ -93,26 +93,9 @@ const autoTitleOn = () => {
 const TITLE_MIN_CHARS = 120;
 const TERMINAL: BotState[] = ["done", "failed", "none"];
 
-export function getWebToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-export function setWebToken(t: string | null) {
-  try {
-    if (t) localStorage.setItem(TOKEN_KEY, t);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* 保存できない環境：このタブの間だけ */
-  }
-  memToken = t;
-}
-let memToken: string | null = null;
-const token = () => memToken ?? getWebToken();
-/** 今のトークン（ユーザー管理の画面などが直接サーバーを呼ぶとき） */
-export const currentWebToken = () => token();
+// トークンの置き場は webAuth.ts（Mac アプリに、ブラウザ版だけのこのファイルを入れないため）
+export { getWebToken, setWebToken, currentWebToken } from "./webAuth";
+const token = () => currentWebToken();
 
 // ---------------------------------------------------------------- IndexedDB（使えなければメモリだけ）
 
@@ -329,9 +312,27 @@ export function createWebBackend(): Backend {
   const deviceId = `web-${ulid()}`;
   /** ほかの端末から届いた変化を取り込んでいる最中（流し返さない） */
   let applyingRemote = false;
+  // 17.45 「話している」の入り切りは 1 秒に何度も変わる。0.5 秒ごとに、話者ごとの最後の状態だけを送る
+  const speakingPending = new Map<string, { meetingId: string; data: unknown }>();
+  let speakingTimer: number | null = null;
   const livePublish = (meetingId: string, kind: string, data: unknown) => {
     const t = token();
     if (!t || applyingRemote) return;
+    if (kind === "speaking") {
+      speakingPending.set(`${meetingId}|${(data as { speaker?: string })?.speaker ?? ""}`, { meetingId, data });
+      speakingTimer ??= window.setTimeout(() => {
+        speakingTimer = null;
+        const all = [...speakingPending.values()];
+        speakingPending.clear();
+        for (const x of all) sendLive(x.meetingId, "speaking", x.data);
+      }, 500);
+      return;
+    }
+    sendLive(meetingId, kind, data);
+  };
+  const sendLive = (meetingId: string, kind: string, data: unknown) => {
+    const t = token();
+    if (!t) return;
     void fetch(`/v1/live/${encodeURIComponent(meetingId)}`, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ kind, data, device: deviceId }) }).catch(() => {});
   };
   const LIVE_EVENTS: Record<string, (p: any) => [string, unknown] | null> = {

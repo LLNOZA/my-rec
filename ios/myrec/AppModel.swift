@@ -98,6 +98,8 @@ final class AppModel {
     /// ファイルの書き込みは裏で（画面を止めない）。消す・書くの順を守るため 1 本に並べる
     @ObservationIgnored private lazy var writer = DocWriter(dir: docsDir)
     var syncing = false
+    /// 手元の会議を読み終えたか（17.45）
+    @ObservationIgnored private(set) var ready = false
     var syncError: String?
     /// ログイン画面に出す知らせ（期限切れなど）
     var loginNote: String?
@@ -144,7 +146,6 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
         load()
-        recoverInterrupted()
     }
 
     var loggedIn: Bool { token != nil }
@@ -186,17 +187,35 @@ final class AppModel {
 
     // ---------------------------------------------------------------- 保存
 
+    /// 17.45 会議の文書は裏で読む（数百件の長い会議を読むあいだ、起動の画面を止めない）。
+    /// 読み終えるまでは同期しない（手元の文書を知らないまま取り込むと、古い版で上書きしてしまう）
     private func load() {
         if let d = try? Data(contentsOf: dir.appendingPathComponent("meta.json")), let m = try? JSONDecoder().decode(Meta.self, from: d) { meta = m }
+        let docsDir = docsDir
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let loaded = AppModel.readDocs(docsDir)
+            await MainActor.run {
+                guard let self else { return }
+                // 読んでいるあいだに作った・変えた会議は、そちらを残す
+                var merged = loaded
+                for (k, v) in self.docs { merged[k] = v }
+                self.replaceAll(merged)
+                self.ready = true
+                self.recoverInterrupted()
+                if self.loggedIn { Task { await self.sync() } }
+            }
+        }
+    }
+    nonisolated private static func readDocs(_ docsDir: URL) -> [String: Cached] {
         let files = (try? FileManager.default.contentsOfDirectory(at: docsDir, includingPropertiesForKeys: nil)) ?? []
         var loaded: [String: Cached] = [:]
-        defer { replaceAll(loaded) }
         for f in files where f.pathExtension == "json" {
             // JSONDecoder で JSON（値ごとに型を試す）を読むと遅いので、速い読み方で読んでから組み立てる
             if let d = try? Data(contentsOf: f), let j = try? JSON.parse(d), let id = j["id"].string {
                 loaded[id] = Cached(id: id, seq: j["seq"].int ?? 0, doc: j["doc"], dirty: j["dirty"].bool ?? false, deleted: j["deleted"].bool ?? false)
             }
         }
+        return loaded
     }
     private func saveMeta() {
         if let d = try? JSONEncoder().encode(meta) { try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic) }
@@ -352,7 +371,7 @@ final class AppModel {
     }
 
     func sync() async {
-        guard let api else { return }
+        guard let api, ready else { return }
         if syncing {
             syncAgain = true
             return
