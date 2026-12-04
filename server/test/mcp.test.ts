@@ -1,0 +1,139 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setup } from "./helpers.ts";
+
+const doc = (id: string, title: string, startedAt: string, utts: { s: string; ms: number; t: string; hidden?: string; name?: string }[], extra: Record<string, unknown> = {}) => ({
+  id, baseSeq: 0, deleted: false,
+  data: {
+    v: 1, meeting: { id, title, startedAt, endedAt: new Date(Date.parse(startedAt) + 30 * 60000).toISOString(), status: "ended" },
+    utterances: utts.map((u, i) => ({ id: `${id}-u${i}`, speaker: u.s, startMs: u.ms, endMs: u.ms + 2000, text: u.t, engine: "mac", finalizedAt: startedAt, revision: 1, hiddenReason: u.hidden ?? null, ...(u.name ? { speakerName: u.name } : {}) })),
+    ...extra,
+  },
+});
+
+async function rpc(base: string, path: string, body: unknown, headers: Record<string, string> = {}) {
+  const r = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify(body) });
+  const ct = r.headers.get("content-type") ?? "";
+  return { status: r.status, json: ct.includes("json") ? await r.json() : null };
+}
+
+test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・検索を読める。ほかの人の会議は見えない", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    await c.req("POST", "/v1/sync/push", { docs: [
+      doc("m1", "週次定例", "2026-11-20T01:00:00Z", [
+        { s: "browser", ms: 1000, t: "来週の締め切りは金曜日です。" },
+        { s: "mic", ms: 65000, t: "了解です、見積もりを送ります。" },
+        { s: "mic", ms: 70000, t: "消した発言", hidden: "deleted" },
+      ], { notes: "見積もりを金曜までに", highlights: [{ ms: 65000, text: "見積もり" }], participants: [{ name: "佐藤" }] }),
+      doc("m2", "顧客打ち合わせ", "2026-11-25T05:00:00Z", [{ s: "browser", ms: 0, t: "予算は三百万円です。", name: "田中" }]),
+    ] });
+    const other = c.otherUserToken();
+    await c.req("POST", "/v1/sync/push", { docs: [doc("x1", "ほかの人の会議", "2026-11-26T05:00:00Z", [{ s: "mic", ms: 0, t: "締め切り" }])] }, other);
+
+    // 発行
+    const issued = await c.req("POST", "/v1/mcp-tokens", { name: "Claude" });
+    assert.equal(issued.status, 201);
+    assert.match(issued.json.url, /\/mcp\/myrec_/);
+    const path = new URL(issued.json.url).pathname;
+    assert.equal((await c.req("GET", "/v1/mcp-tokens")).json.tokens.length, 1);
+    // MCP 用のトークンはほかの API には使えない
+    assert.equal((await c.req("GET", "/v1/sync/pull?since=0", undefined, issued.json.token)).status, 403);
+
+    // 初期化
+    const init = await rpc(c.base, path, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    assert.equal(init.status, 200);
+    assert.equal(init.json.result.protocolVersion, "2025-06-18");
+    assert.equal(init.json.result.serverInfo.name, "myrec");
+    assert.equal((await rpc(c.base, path, { jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
+    const tools = await rpc(c.base, path, { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.deepEqual(tools.json.result.tools.map((t: any) => t.name), ["list_meetings", "get_meeting", "get_transcript", "search_transcripts"]);
+
+    const call = async (name: string, args: Record<string, unknown>) => (await rpc(c.base, path, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json.result;
+    // 一覧：新しい順、ほかの人の会議は出ない
+    const list = await call("list_meetings", {});
+    assert.deepEqual(list.structuredContent.meetings.map((m: any) => m.id), ["m2", "m1"]);
+    assert.equal((await call("list_meetings", { query: "見積もり" })).structuredContent.meetings[0].id, "m1");
+    assert.equal((await call("list_meetings", { from: "2026-11-21" })).structuredContent.total, 1);
+    // 詳細
+    const m1 = await call("get_meeting", { id: "m1" });
+    assert.match(m1.content[0].text, /見積もりを金曜まで/);
+    assert.equal(m1.structuredContent.highlights[0].at, "01:05");
+    assert.deepEqual(m1.structuredContent.participants, ["佐藤"]);
+    // 字幕：消した発言は出ない。話者は自分・相手・名前
+    const tr = await call("get_transcript", { id: "m1" });
+    assert.match(tr.content[0].text, /\[00:01\] 相手: 来週の締め切りは金曜日です。/);
+    assert.match(tr.content[0].text, /\[01:05\] 自分: 了解です/);
+    assert.ok(!tr.content[0].text.includes("消した発言"));
+    assert.match((await call("get_transcript", { id: "m2" })).content[0].text, /田中: 予算は三百万円/);
+    // 検索
+    const s = await call("search_transcripts", { query: "締め切り" });
+    assert.deepEqual(s.structuredContent.hits.map((h: any) => h.meetingId), ["m1"]);
+    // ほかの人の会議は id を知っていても読めない
+    assert.equal((await call("get_meeting", { id: "x1" })).isError, true);
+
+    // ヘッダーでも使える。URL には MCP 用以外のトークンは使えない
+    assert.equal((await rpc(c.base, "/mcp", { jsonrpc: "2.0", id: 9, method: "ping" }, { Authorization: `Bearer ${issued.json.token}` })).status, 200);
+    assert.equal((await rpc(c.base, `/mcp/${c.token}`, { jsonrpc: "2.0", id: 9, method: "ping" })).status, 401);
+    assert.equal((await rpc(c.base, "/mcp/myrec_wrongwrongwrongwrongwrong", { jsonrpc: "2.0", id: 9, method: "ping" })).status, 401);
+
+    // 止めたら使えない
+    assert.equal((await c.req("DELETE", `/v1/mcp-tokens/${issued.json.id}`)).status, 200);
+    assert.equal((await rpc(c.base, path, { jsonrpc: "2.0", id: 9, method: "ping" })).status, 401);
+    assert.equal((await c.req("GET", "/v1/mcp-tokens")).json.tokens.length, 0);
+  } finally { await c.close(); }
+});
+
+test("17.38 MCP の書き込み：「書き込みも許す」トークンだけがメモを足し、予定の議題・前提を書ける。記録が残る", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    await c.req("POST", "/v1/sync/push", { docs: [doc("m1", "週次定例", "2026-11-20T01:00:00Z", [{ s: "mic", ms: 0, t: "はい" }], { notes: "最初のメモ" })] });
+    const other = c.otherUserToken();
+    await c.req("POST", "/v1/sync/push", { docs: [doc("x1", "ほかの人の会議", "2026-11-26T05:00:00Z", [{ s: "mic", ms: 0, t: "x" }])] }, other);
+    const call = (path: string, name: string, args: unknown, id = 1) => rpc(c.base, path, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+    const names = async (path: string) => (await rpc(c.base, path, { jsonrpc: "2.0", id: 9, method: "tools/list" })).json.result.tools.map((t: any) => t.name);
+
+    // 読むだけの URL：書く道具は出ず、呼んでも断る
+    const ro = new URL((await c.req("POST", "/v1/mcp-tokens", { name: "読むだけ" })).json.url).pathname;
+    assert.ok(!(await names(ro)).includes("add_meeting_note"));
+    const denied = await call(ro, "add_meeting_note", { id: "m1", text: "x" });
+    assert.equal(denied.json.result.isError, true);
+    assert.match(denied.json.result.content[0].text, /読むだけ/);
+
+    // 書き込みも許す URL
+    const issued = await c.req("POST", "/v1/mcp-tokens", { name: "Claude（書く）", write: true });
+    assert.equal(issued.json.write, true);
+    const rw = new URL(issued.json.url).pathname;
+    assert.ok((await names(rw)).includes("add_meeting_note"));
+    assert.ok((await names(rw)).includes("write_event_prep"));
+    assert.equal((await c.req("GET", "/v1/mcp-tokens")).json.tokens.find((t: any) => t.name === "Claude（書く）").write, true);
+
+    // メモを足す → 新しい版になり、端末が取り込める
+    const seq0 = (await c.req("GET", "/v1/sync/pull?since=0")).json.docs.find((d: any) => d.id === "m1").seq;
+    const r = await call(rw, "add_meeting_note", { id: "m1", text: "宿題：見積もりを送る" });
+    assert.equal(r.json.result.isError, false);
+    const pulled = (await c.req("GET", `/v1/sync/pull?since=${seq0}`)).json.docs.find((d: any) => d.id === "m1");
+    assert.ok(pulled, "新しい版として取れる");
+    assert.match(pulled.data.notes, /^最初のメモ\n\n（AI より .+ UTC）\n宿題：見積もりを送る$/);
+    // ほかの人の会議には書けない
+    assert.equal((await call(rw, "add_meeting_note", { id: "x1", text: "x" })).json.result.isError, true);
+
+    // 予定の議題・前提（繰り返しの回は uid|開始の分）
+    const w1 = await call(rw, "write_event_prep", { uid: "abc@google.com", start: "2026-12-05T10:00:00+09:00", recurring: true, agenda: "見積もり" });
+    assert.equal(w1.json.result.structuredContent.key, "abc@google.com|2026-12-05T01:00");
+    await call(rw, "write_event_prep", { uid: "abc@google.com", start: "2026-12-05T10:00:00+09:00", recurring: true, agenda: "導入時期", premises: "予算 300 万", append: true });
+    const prep = (await c.req("GET", `/v1/event-prep?key=${encodeURIComponent("abc@google.com|2026-12-05T01:00")}`)).json;
+    assert.equal(prep.agenda, "見積もり\n導入時期");
+    assert.equal(prep.premises, "予算 300 万");
+
+    // 記録
+    const log = (await c.req("GET", "/v1/mcp-writes")).json.writes;
+    assert.deepEqual(log.map((x: any) => x.tool).sort(), ["add_meeting_note", "write_event_prep", "write_event_prep"]);
+    assert.equal(log[0].tokenName, "Claude（書く）");
+    assert.equal((await c.req("GET", "/v1/mcp-writes", undefined, other)).json.writes.length, 0);
+
+    // 一括は 10 件まで
+    const many = await rpc(c.base, rw, Array.from({ length: 11 }, (_, i) => ({ jsonrpc: "2.0", id: i, method: "ping" })));
+    assert.equal(many.status, 400);
+  } finally { await c.close(); }
+});

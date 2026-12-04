@@ -1,0 +1,77 @@
+name: myrec
+options:
+  bundleIdPrefix: jp.myrec
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  myrec:
+    type: application
+    platform: iOS
+    sources: [myrec]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.myrec.ios
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      # 既定のサーバーの URL を、リポジトリ直下の .env.local（.gitignore 済み）から Info.plist に入れる。公開リポジトリには書かない
+      - name: 既定のサーバー
+        basedOnDependencyAnalysis: false
+        script: |
+          URL="${MYREC_SERVER_URL:-}"
+          ENV="$SRCROOT/../.env.local"
+          if [ -z "$URL" ] && [ -f "$ENV" ]; then URL=$(sed -n 's/^MYREC_SERVER_URL=//p' "$ENV" | tail -1 | tr -d '"' | sed 's:/*$::'); fi
+          /usr/libexec/PlistBuddy -c "Set :MyrecServer $URL" "$TARGET_BUILD_DIR/$INFOPLIST_PATH" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :MyrecServer string $URL" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+    info:
+      path: myrec/Info.plist
+      properties:
+        CFBundleDisplayName: myrec
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        MyrecServer: ""
+        NSMicrophoneUsageDescription: 会議の発言を録音して文字にするため、マイクの音を取り込みます。
+        NSSpeechRecognitionUsageDescription: iPhone 内蔵の音声認識で、録音した発言を文字にします。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  myrecTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [myrecTests]
+    dependencies:
+      - target: myrec
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: jp.myrec.ios.tests
+  myrecUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [myrecUITests]
+    dependencies:
+      - target: myrec
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: jp.myrec.ios.uitests
+schemes:
+  myrec:
+    build:
+      targets:
+        myrec: all
+        myrecTests: [test]
+        myrecUITests: [test]
+    test:
+      targets: [myrecTests, myrecUITests]

@@ -1,0 +1,35 @@
+# 依存とビルド結果
+node_modules/
+app/target/
+app/src-tauri/target/
+app/src-tauri/gen/
+app/ui/dist/
+app/dist-mac/
+app/helper/build/
+spikes/*/build/
+spikes/*/results/
+server/public/
+server/updates/
+server/.wrangler/
+server/data/
+.wrangler/
+
+# 秘密・手元の設定
+.env
+.env.*
+.dev.vars
+*.pem
+*.p12
+*.key
+
+# OS
+.DS_Store
+
+# 社内向けの資料（手元にだけ置く。公開しない）
+app/CODEX指示書.md
+ios/CODEX指示書.md
+reports/
+research_notes/
+参考資料-*.md
+GCP設定の指示書.md
+!.env.example

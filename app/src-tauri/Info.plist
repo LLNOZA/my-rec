@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>自分の発言を文字にするため、マイクの音を取り込みます。</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>会議の相手の発言を文字にするため、選んだブラウザの音だけを取り込みます。画面は保存しません。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Mac 内蔵の音声認識で、音声を外部に送らずに文字にします。</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>カレンダーの画面に予定を出し、予定を作ったり直したりするため、また会議の開始前にお知らせするために、Mac の「カレンダー」を使います。</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>カレンダーの画面に予定を出し、予定を作ったり直したりするため、また会議の開始前にお知らせするために、Mac の「カレンダー」を使います。</string>
+</dict>
+</plist>

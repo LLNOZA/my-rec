@@ -1,0 +1,41 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "myrec-ui",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Users/Shared/project_share/myrec/app/ui",
+        "run",
+        "dev"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "myrec-server-local",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/Shared/project_share/myrec/server && mkdir -p /tmp/myrec-local && DATABASE_PATH=/tmp/myrec-local/s.sqlite FILES_DIR=/tmp/myrec-local/files RECALL_MODE=mock LOGIN_PASSWORD=local-dev-pass PORT=8787 node --disable-warning=ExperimentalWarning src/main.ts"
+      ],
+      "port": 8787
+    },
+    {
+      "name": "myrec-web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Users/Shared/project_share/myrec/app/ui",
+        "run",
+        "dev",
+        "--",
+        "--mode",
+        "web",
+        "--port",
+        "5174"
+      ],
+      "port": 5174
+    }
+  ]
+}

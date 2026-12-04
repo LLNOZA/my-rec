@@ -1,0 +1,7 @@
+#!/bin/bash
+# Developer ID 版：署名が毎回同じなので、許可は消さない。インストール後に myrec を開くだけ。
+USER_NAME=$(/usr/bin/stat -f%Su /dev/console)
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+  /bin/launchctl asuser "$(/usr/bin/id -u "$USER_NAME")" /usr/bin/sudo -u "$USER_NAME" /usr/bin/open /Applications/myrec.app >/dev/null 2>&1 || true
+fi
+exit 0

@@ -1,0 +1,17 @@
+#!/bin/bash
+# インストールの最後に、自動で行う（root で動く）
+APP="/Applications/myrec.app"
+# 1) ダウンロードの印を消す（開くときの確認を出さない）
+/usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+# 2) いま画面を使っている人の、古い版に結びついた許可を消す（マイクなどを求め直せるように）
+USER_NAME=$(/usr/bin/stat -f%Su /dev/console)
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+  USER_ID=$(/usr/bin/id -u "$USER_NAME")
+  for svc in Microphone AudioCapture SpeechRecognition; do
+    /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$USER_NAME" /usr/bin/tccutil reset "$svc" jp.myrec.helper >/dev/null 2>&1 || true
+  done
+  /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$USER_NAME" /usr/bin/tccutil reset Microphone jp.myrec.desktop >/dev/null 2>&1 || true
+  # 3) myrec を開く
+  /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$USER_NAME" /usr/bin/open "$APP" >/dev/null 2>&1 || true
+fi
+exit 0

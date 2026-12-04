@@ -1,0 +1,273 @@
+// 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
+import type { AskAllAnswer, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
+  BotSession,
+  CalendarItem,
+  MediaRef,
+  Permissions,
+  BrowserApp,
+  CalendarEvent,
+  EngineId,
+  EventMap,
+  EventName,
+  ExportFormat,
+  FoundUrl,
+  InputDevice,
+  Meeting,
+  MeetingDetail,
+  MeetingSummary,
+  Notice,
+  ServerConfig,
+  Settings,
+  SyncStatus,
+  TranscriptionRun,
+  Usage,
+  Utterance, SummaryData, UpdateState, Speaker, QaItem, IssuesState, MinutesDoc, CaptureItem, CaptureTarget } from "./types";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+
+export type Unlisten = () => void;
+
+export interface Backend {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<K extends EventName>(event: K, handler: (payload: EventMap[K]) => void): Promise<Unlisten>;
+  audioSrc(path: string): string | null;
+}
+
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+/** ブラウザ版（vite build --mode web）。?web=1 でも試せる（開発用） */
+export const isWeb =
+  !isTauri && (import.meta.env.MODE === "web" || (typeof location !== "undefined" && new URLSearchParams(location.search).has("web")));
+
+function tauriBackend(): Backend {
+  return {
+    invoke: <T,>(cmd: string, args?: Record<string, unknown>) => tauriInvoke<T>(cmd, args),
+    listen: (event, handler) => tauriListen(event, (e) => handler(e.payload as never)),
+    audioSrc: (path) => convertFileSrc(path),
+  };
+}
+
+let backend: Backend | null = null;
+let backendPromise: Promise<Backend> | null = null;
+
+function getBackend(): Promise<Backend> {
+  if (backend) return Promise.resolve(backend);
+  if (!backendPromise) {
+    backendPromise = (
+      isTauri
+        ? Promise.resolve(tauriBackend())
+        : isWeb
+          ? import("./web").then((m) => m.createWebBackend())
+          : import("./mock").then((m) => m.createMockBackend())
+    ).then(
+      (b) => (backend = b),
+    );
+  }
+  return backendPromise;
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return (await getBackend()).invoke<T>(cmd, args);
+}
+
+/** list_inputs / list_browsers は「ヘルパーの結果そのまま」。配列でも {inputs:[…]} でも受ける */
+function pickList<T>(v: unknown, key: string): T[] {
+  if (Array.isArray(v)) return v as T[];
+  if (v && typeof v === "object" && Array.isArray((v as Record<string, unknown>)[key])) {
+    return (v as Record<string, T[]>)[key];
+  }
+  return [];
+}
+
+export const api = {
+  listMeetings: (query?: string) => call<MeetingSummary[]>("list_meetings", query ? { query } : {}),
+  getMeeting: (id: string) => call<MeetingDetail>("get_meeting", { id }),
+  createMeeting: (title?: string, meetingUrl?: string) =>
+    call<Meeting>("create_meeting", { title: title || undefined, meetingUrl: meetingUrl || undefined }),
+  startTranscription: (meetingId: string, engine?: EngineId) =>
+    call<TranscriptionRun>("start_transcription", { meetingId, engine }),
+  stopTranscription: (meetingId: string) => call<void>("stop_transcription", { meetingId }),
+  callBot: (meetingId: string, meetingUrl: string) => call<BotSession>("call_bot", { meetingId, meetingUrl }),
+  leaveBot: (meetingId: string) => call<void>("leave_bot", { meetingId }),
+  /** 17.33 ボットの録音を全部文字にし直す（Mac） */
+  retranscribeFromBot: (meetingId: string) => call<number>("retranscribe_from_bot", { meetingId }),
+  endMeeting: (meetingId: string) => call<void>("end_meeting", { meetingId }),
+  renameMeeting: (meetingId: string, title: string) => call<void>("rename_meeting", { meetingId, title }),
+  deleteMeeting: (meetingId: string) => call<void>("delete_meeting", { meetingId }),
+  updateUtterance: (id: string, text: string) => call<Utterance>("update_utterance", { id, text }),
+  exportMeeting: (meetingId: string, format: ExportFormat) => call<string>("export_meeting", { meetingId, format }),
+  getSettings: () => call<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
+  setOpenaiKey: (key: string | null) => call<void>("set_openai_key", { key }),
+  testOpenai: () => call<{ ok: boolean; message: string }>("test_openai"),
+  setServerToken: (token: string | null) => call<void>("set_server_token", { token }),
+  listInputs: async () => pickList<InputDevice>(await call<unknown>("list_inputs"), "inputs"),
+  listBrowsers: async () => pickList<BrowserApp>(await call<unknown>("list_browsers"), "browsers"),
+  listNotices: () => call<Notice[]>("list_notices"),
+  callPromptState: () => call<CallPrompt | null>("call_prompt_state"),
+  callPromptAction: (id: string, action: string) => call<void>("call_prompt_action", { id, action }),
+  noticeAction: (noticeId: string, actionId: string) => call<void>("notice_action", { noticeId, actionId }),
+  // 6.2
+  listUpcomingEvents: () => call<CalendarEvent[]>("list_upcoming_events"),
+  findMeetingUrl: () => call<FoundUrl>("find_meeting_url"),
+  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean) =>
+    call<Meeting>("start_from_event", { eventId, transcribe, bot }),
+  getUsage: () => call<Usage | null>("get_usage"),
+  // 6.4
+  testServer: () => call<{ ok: boolean; message: string }>("test_server"),
+  openDataDir: () => call<string>("open_data_dir"),
+  getSyncStatus: () => call<SyncStatus>("get_sync_status"),
+  syncNow: () => call<SyncStatus>("sync_now"),
+  // 8.1（ブラウザ版）
+  getServerConfig: () => call<ServerConfig>("get_server_config"),
+  saveServerConfig: (input: { openaiApiKey?: string | null; anthropicApiKey?: string | null; recallApiKey?: string | null; recallWebhookSecret?: string | null; recallRegion?: string; googleClientId?: string | null; googleClientSecret?: string | null }) =>
+    call<ServerConfig>("save_server_config", { input }),
+  testRecall: () => call<{ ok: boolean; message: string }>("test_recall"),
+  /** 9章：カレンダー（期間内の会議。CRM につないでいれば CRM の予定も） */
+  listCalendar: async (from: string, to: string): Promise<CalendarItem[]> => {
+    const ms = await call<MeetingSummary[]>("list_meetings", {});
+    const f = Date.parse(from), t = Date.parse(to);
+    const mine: CalendarItem[] = ms
+      .filter((m) => {
+        const x = Date.parse(m.startedAt);
+        return x >= f && x < t;
+      })
+      .map((m) => ({
+        id: m.id,
+        source: "myrec",
+        title: m.title,
+        start: m.startedAt,
+        end: null,
+        durationMin: m.durationMin,
+        meetingId: m.id,
+        hasTranscript: m.hasTranscript,
+        hasRecording: m.hasRecording,
+        hasVideo: !!m.hasVideo,
+        hasSummary: !!m.hasSummary,
+        people: m.people ?? null,
+        meetingUrl: m.meetingUrl ?? null,
+        status: m.status,
+        state: "ready",
+        link: m.calendarEvent ?? null,
+      }));
+    const crm = await call<CalendarItem[]>("list_crm_events", { from, to }).catch(() => [] as CalendarItem[]);
+    // 取り込み済みの CRM の予定は、myrec の会議と重ねない
+    const linked = new Set(crm.map((c) => c.meetingId).filter(Boolean));
+    return [...mine.filter((m) => !linked.has(m.id)), ...crm];
+  },
+  /** 9章：録画・音声の再生用 URL（なければ null） */
+  mediaUrl: (meetingId: string, ref: MediaRef) => call<string | null>("media_url", { meetingId, media: ref }).catch(() => (ref.url ?? null)),
+  /** 11章：Mac アプリのログイン（パスワード → この Mac 用の端末トークン） */
+  login: (serverUrl: string | null, email: string | null, password: string) => call<Settings>("login", { serverUrl, email, password }),
+  logout: () => call<Settings>("logout"),
+  /** 10章：音声の確認 */
+  permissions: () => call<Permissions>("permissions"),
+  requestPermission: (kind: "mic" | "speech") => call<Permissions>("request_permission", { kind }),
+  startAudioTest: () => call<void>("start_audio_test"),
+  stopAudioTest: () => call<{ mic: number; browser: number }>("stop_audio_test"),
+  audioTestTranscribe: () => call<{ text: string; engine: string }>("audio_test_transcribe"),
+  /** 17.8：画面収録の許可（Mac）。request なら macOS に尋ねさせる */
+  screenAccess: (request: boolean) => call<boolean>("screen_access", { request }),
+  /** myrec を開き直す（Mac。記録中の会議は終わりにする） */
+  relaunchApp: () => call<void>("relaunch_app"),
+  openPrivacy: (pane: "mic" | "speech" | "audio" | "calendar") => call<void>("open_privacy", { pane }),
+  /** 会議のメモ・印を保存する（同期で他の端末にも届く） */
+  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
+  /** 17.2：話者名を直す。from は今の話者名（名前のない発言なら null）、to が空なら名前を外す。直した発言の数を返す */
+  renameSpeaker: (meetingId: string, speaker: Speaker, from: string | null, to: string) => call<number>("rename_speaker", { meetingId, speaker, from, to }),
+  /** 15章：要約を作る（字幕を Claude に送る）。できた要約は会議に保存される */
+  summarizeMeeting: (meetingId: string) => call<SummaryData>("summarize_meeting", { meetingId }),
+  /** 17.5：字幕と参加者から AI で会議名を付け直す */
+  nameMeeting: (meetingId: string) => call<string | null>("name_meeting", { meetingId }),
+  /** 17.6：会議について Claude に質問する。答えは会議の extra.qa にも残る */
+  askMeeting: (meetingId: string, question: string) => call<QaItem>("ask_meeting", { meetingId, question }),
+  /** 17.12：すべての会議について Claude に質問する（クラウドに同期した会議から） */
+  askAll: (question: string, history: { q: string; a: string }[]) => call<AskAllAnswer>("ask_all", { question, history }),
+  /** 17.10：議事メモの共有リンク（ログインなしで読むだけ） */
+  getShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "get" }),
+  createShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "create" }),
+  revokeShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "revoke" }),
+  /** 17.9：自分のマイクをミュートする・戻す（記録中の会議だけ） */
+  setMicMuted: (meetingId: string, on: boolean) => call<void>("set_mic_muted", { meetingId, on }),
+  micMuted: () => call<boolean>("mic_muted"),
+  /** 17.8 キャプチャ：Mac は撮れるウィンドウの一覧から選ぶ。ブラウザ版は共有の選択画面で選ぶ（pickCaptureSurface） */
+  listCaptureTargets: () => call<{ targets: CaptureTarget[]; current: CaptureTarget | null }>("list_capture_targets"),
+  setCaptureTarget: (target: CaptureTarget | null) => call<void>("set_capture_target", { target }),
+  pickCaptureSurface: () => call<{ label: string }>("pick_capture_surface"),
+  captureNow: (meetingId: string) => call<CaptureItem>("capture_now", { meetingId }),
+  requestCalendarAccess: () => call<boolean>("request_calendar_access"),
+  listCalendars: () => call<{ calendars: MacCalendar[]; hidden: string[]; primary?: string | null; accountOrder?: string[]; google?: { accounts: GoogleAccount[]; errors: { account: string; message: string }[]; configured: boolean }; macReason?: string | null }>("list_calendars"),
+  listEventsRange: (start: string, end: string) => call<MacEvent[]>("list_events_range", { start, end }),
+  saveEvent: (event: Partial<MacEvent>, sendUpdates?: SendUpdates, scope?: RepeatScope) => call<MacEvent>("save_event", { event, sendUpdates, scope }),
+  deleteEvent: (eventId: string, sendUpdates?: SendUpdates, scope?: RepeatScope) => call<void>("delete_event", { eventId, sendUpdates, scope }),
+  rsvpEvent: (eventId: string, response: "accepted" | "tentative" | "declined") => call<MacEvent>("rsvp_event", { eventId, response }),
+  googleConnect: (loginHint?: string) => call<void>("google_connect", { loginHint }),
+  googleDisconnect: (id: string) => call<void>("google_disconnect", { id }),
+  setHiddenCalendars: (ids: string[]) => call<string[]>("set_hidden_calendars", { ids }),
+  setPrimaryCalendar: (id: string | null) => call<void>("set_primary_calendar", { id }),
+  setAccountOrder: (ids: string[]) => call<void>("set_account_order", { ids }),
+  // 17.37 予定の議題・前提と資料（keys は探す順。prepKeys で作る）
+  eventPrep: (keys: string[], eventId: string) => call<EventPrepData>("event_prep", { keys, eventId }),
+  setEventPrep: (key: string, eventId: string, prep: MeetingPrep, start?: string) => call<EventPrepData>("set_event_prep", { key, eventId, prep, start }),
+  addPrepFile: (key: string, name: string, data: string) => call<{ prep: EventPrepData; file: PrepFile }>("prep_file_add", { key, name, data }),
+  setPrepFileAi: (key: string, fileId: string, ai: boolean) => call<EventPrepData>("prep_file_ai", { key, fileId, ai }),
+  removePrepFile: (key: string, fileId: string) => call<EventPrepData>("prep_file_remove", { key, fileId }),
+  openPrepFile: (fileId: string) => call<void>("prep_file_open", { fileId }),
+  addTermInMeeting: (meetingId: string, term: string) => call<{ term: string; added: boolean; fixed: number; batch: string | null }>("add_term_in_meeting", { meetingId, term }),
+  undoTermFixes: (meetingId: string, batch?: string) => call<number>("undo_term_fixes", { meetingId, batch }),
+  addCaptureImage: (meetingId: string, data: string, width?: number, height?: number) => call<CaptureItem>("add_capture_image", { meetingId, data, width, height }),
+  /** 画像の場所：Mac の手元なら path（audioSrc で表示）、なければ url */
+  captureSrc: (meetingId: string, file: string) => call<{ path?: string; url?: string } | null>("capture_src", { meetingId, file }),
+  /** Mac：取り込むブラウザを選ぶ（録音中ならその場で切り替える） */
+  chooseCaptureBrowser: (name: string) => call<void>("choose_capture_browser", { name }),
+  /** ブラウザ版：録音中に会議のタブを（あとから・選び直して）共有する。ボタンを押した直後に呼ぶ */
+  shareTab: () => call<void>("share_tab"),
+  /** 17.7：論点整理モード */
+  setIssueMode: (meetingId: string, on: boolean) => call<void>("set_issue_mode", { meetingId, on }),
+  refreshIssues: (meetingId: string) => call<IssuesState | null>("refresh_issues", { meetingId }),
+  makeMinutes: (meetingId: string) => call<MinutesDoc>("make_minutes", { meetingId }),
+  /** 15章：単語登録 */
+  getVocabulary: () => call<string[]>("get_vocabulary"),
+  saveVocabulary: (terms: string[]) => call<string[]>("save_vocabulary", { terms }),
+  /** 単語登録の候補：同期した会議から Claude が挙げる */
+  suggestVocabulary: () => call<{ terms: { term: string; reason: string }[]; meetings: number }>("suggest_vocabulary"),
+  /** 16章：アプリの更新（Mac アプリだけ） */
+  getUpdateState: () => call<UpdateState>("get_update_state"),
+  checkUpdate: () => call<UpdateState>("check_update"),
+  installUpdate: () => call<void>("install_update"),
+  /** ブラウザ版：このタブで文字起こし中の会議 */
+  webLiveMeeting: () => call<string | null>("web_live_meeting"),
+  testServerOpenai: () => call<{ ok: boolean; message: string }>("test_server_openai"),
+  testServerAnthropic: () => call<{ ok: boolean; message: string }>("test_server_anthropic"),
+};
+
+/** listen の薄い包み。戻り値の関数で解除する（React の effect から同期的に呼べる） */
+export function on<K extends EventName>(event: K, handler: (payload: EventMap[K]) => void): Unlisten {
+  let un: Unlisten | null = null;
+  let cancelled = false;
+  void getBackend()
+    .then((b) => b.listen(event, handler))
+    .then((u) => {
+      if (cancelled) u();
+      else un = u;
+    });
+  return () => {
+    cancelled = true;
+    un?.();
+  };
+}
+
+/** 手元の録音ファイルのパスを <audio> の src にする。ダミーでは null（音は出ない） */
+export function audioSrc(path: string | null): string | null {
+  if (!path) return null;
+  return backend ? backend.audioSrc(path) : null;
+}
+
+export function errorMessage(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}

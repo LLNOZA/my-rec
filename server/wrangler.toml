@@ -1,0 +1,35 @@
+# Cloudflare に置くときの設定（README の「Cloudflare に置く」を参照）
+name = "myrec"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+preview_urls = false
+
+# デプロイの前に、Mac アプリの自動更新のファイル（server/updates/）を、配る場所（public/updates/）へ写す。
+# public/ はブラウザ版を作り直すと空になるので、毎回ここで写す（CONTRACTS.md 16章）
+[build]
+command = "rm -rf public/updates && mkdir -p public/updates updates && cp -f updates/* public/updates/ 2>/dev/null || true"
+
+[vars]
+RECALL_MODE = "live"
+# Recall のキー・シークレット・リージョンは、ブラウザ版の設定画面「Recall」から入れる（wrangler secret でも可）
+# MONTHLY_LIMIT_MINUTES = "600"
+
+# ブラウザ版の画面（app/ui を npm run build:web で作る）。API の道だけ Worker に回す
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/v1/*", "/webhooks/*", "/admin/*", "/healthz", "/mcp", "/mcp/*", "/s/*", "/about", "/privacy"]
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+# 音声もクラウドに保存するとき（R2 を有効にしてバケットを作ってから、下の3行の # を外す）
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "myrec-files"

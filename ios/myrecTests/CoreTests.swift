@@ -1,0 +1,193 @@
+import XCTest
+@testable import myrec
+
+final class CoreTests: XCTestCase {
+    private func tone(ms: Int, amp: Double) -> [Int16] {
+        (0..<(vadSampleRate * ms / 1000)).map { i in Int16(amp * 32767 * sin(Double(i) * 2 * .pi * 220 / Double(vadSampleRate))) }
+    }
+
+    func testSegmenterCutsOnSilence() {
+        var s = Segmenter()
+        var evs: [VadEvent] = []
+        evs += s.push(tone(ms: 500, amp: 0))
+        evs += s.push(tone(ms: 1200, amp: 0.3))
+        evs += s.push(tone(ms: 1000, amp: 0))
+        evs += s.push(tone(ms: 900, amp: 0.3))
+        evs += s.flush()
+        let segs: [(Int, Int)] = evs.compactMap { if case .segment(let a, let b, _) = $0 { return (a, b) } else { return nil } }
+        XCTAssertEqual(segs.count, 2)
+        // 1 つ目は 500ms 付近から始まり、前後の余白を入れて 1.2 秒強
+        XCTAssertTrue((300...520).contains(segs[0].0), "\(segs[0])")
+        XCTAssertTrue((1250...1650).contains(segs[0].1 - segs[0].0), "\(segs[0])")
+        XCTAssertGreaterThan(segs[1].0, 2500)
+    }
+
+    func testSegmenterDropsShortNoiseAndSplitsLongSpeech() {
+        var s = Segmenter()
+        var evs = s.push(tone(ms: 300, amp: 0)) + s.push(tone(ms: 60, amp: 0.3)) + s.push(tone(ms: 900, amp: 0))
+        XCTAssertFalse(evs.contains { if case .segment = $0 { return true } else { return false } })
+        evs = s.push(tone(ms: 32000, amp: 0.3)) + s.flush()
+        let lens: [Int] = evs.compactMap { if case .segment(let a, let b, _) = $0 { return b - a } else { return nil } }
+        XCTAssertEqual(lens.count, 3)
+        XCTAssertTrue(lens.allSatisfy { $0 <= 15000 })
+    }
+
+    func testWavHeader() {
+        let d = encodeWav([1, -2, 3])
+        XCTAssertEqual(d.count, 50)
+        XCTAssertEqual(String(data: d[0..<4], encoding: .ascii), "RIFF")
+        XCTAssertEqual(d[40], 6)
+    }
+
+    func testJsonRoundTripKeepsUnknownFieldsAndIntegers() throws {
+        let src = #"{"v":1,"meeting":{"id":"A","title":"t","meetingUrl":null,"startedAt":"2026-11-29T08:00:00.000Z","endedAt":null,"status":"active"},"summary":{"x":[1,2.5,true]},"utterances":[]}"#
+        let j = try JSON.parse(Data(src.utf8))
+        let back = try JSON.parse(j.data())
+        XCTAssertEqual(j, back)
+        XCTAssertEqual(back["summary"]["x"].array.count, 3)
+        XCTAssertTrue(String(data: j.data(), encoding: .utf8)!.contains("\"v\":1"))
+    }
+
+    func testEditKeepsOldTextAsRevision() {
+        var d = MeetingDoc.new(id: "M", title: "t", meetingUrl: nil, startedAt: Date())
+        d.appendUtterance(id: "U1", startMs: 0, endMs: 1000, text: "こんにちわ", engine: "mac")
+        d.editUtterance(id: "U1", text: "こんにちは")
+        XCTAssertEqual(d.utterances[0].text, "こんにちは")
+        XCTAssertEqual(d.utterances[0].revision, 1)
+        XCTAssertEqual(d.json["revisions"].array[0]["text"].string, "こんにちわ")
+        XCTAssertEqual(d.json["revisions"].array[0]["revision"].int, 0)
+    }
+
+    func testMergeKeepsBothSides() {
+        var base = MeetingDoc.new(id: "M", title: "元の題名", meetingUrl: nil, startedAt: Date())
+        base.appendUtterance(id: "U1", startMs: 0, endMs: 1000, text: "a", engine: "mac")
+        var local = base
+        local.appendUtterance(id: "U2", startMs: 2000, endMs: 3000, text: "手元で足した", engine: "mac")
+        local.title = "手元の題名"
+        var remote = base
+        remote.editUtterance(id: "U1", text: "ほかの端末で直した")
+        remote.json["summary"] = .str("要約")
+        let m = MeetingDoc.merge(local: local, remote: remote)
+        XCTAssertEqual(m.utterances.map(\.id), ["U1", "U2"])
+        XCTAssertEqual(m.utterances[0].text, "ほかの端末で直した")
+        XCTAssertEqual(m.title, "手元の題名")
+        XCTAssertEqual(m.json["summary"].string, "要約")
+        XCTAssertEqual(m.json["revisions"].array.count, 1)
+    }
+
+    func testHighlightSummaryAndReplace() throws {
+        var d = MeetingDoc.new(id: "M", title: "商談", meetingUrl: nil, startedAt: Date())
+        d.appendUtterance(id: "U1", startMs: 1000, endMs: 3000, text: "マイレックの見積もりを出します", engine: "mac")
+        d.appendUtterance(id: "U2", startMs: 9000, endMs: 12000, text: "マイレックは標準プランで", engine: "mac")
+        d.addHighlight(ms: 10000)
+        XCTAssertEqual(d.highlights.count, 1)
+        XCTAssertEqual(d.highlights[0].text, "マイレックは標準プランで")
+        XCTAssertEqual(d.replaceAll("マイレック", with: "myrec"), 2)
+        XCTAssertEqual(d.utterances.map(\.revision), [1, 1])
+        XCTAssertEqual(d.utterances[0].text, "myrecの見積もりを出します")
+        let req = d.summaryRequest(language: "ja-JP")
+        XCTAssertEqual(req["utterances"].array.count, 2)
+        XCTAssertEqual(req["highlights"].array[0]["ms"].int, 10000)
+        d.json["summaryData"] = try JSON.parse(Data(#"{"v":1,"overview":"話した","decisions":[{"text":"標準プラン","ms":9000}],"issues":[],"todos":[{"text":"見積もり","owner":"自分","due":"金曜","ms":null}],"generatedAt":"2026-11-29T09:00:00.000Z","model":"mock","truncated":false}"#.utf8))
+        let s = try XCTUnwrap(d.summary)
+        XCTAssertEqual(s.decisions[0].ms, 9000)
+        XCTAssertEqual(s.todos[0].who, "自分・金曜")
+        XCTAssertNil(s.todos[0].ms)
+        // 印は、ほかの端末のものと足し合わせる
+        var other = d
+        other.addHighlight(ms: 20000)
+        XCTAssertEqual(MeetingDoc.merge(local: d, remote: other).highlights.count, 2)
+    }
+
+    func testUlidShapeAndOrder() {
+        let a = ulid(now: Date(timeIntervalSince1970: 1_700_000_000))
+        let b = ulid(now: Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(a.count, 26)
+        XCTAssertLessThan(a, b)
+    }
+}
+
+final class FeatureTests: XCTestCase {
+    func testAiNotesCombinesPrepAndNotes() {
+        let doc: JSON = .obj(["prep": .obj(["agenda": .str("見積もり\n・導入時期"), "premises": .str("予算は300万円")]), "notes": .str("自分用")])
+        let n = aiNotes(doc).string ?? ""
+        XCTAssertTrue(n.contains("- 見積もり\n- 導入時期"), n)
+        XCTAssertTrue(n.contains("予算は300万円"))
+        XCTAssertTrue(n.contains("【利用者のメモ】\n自分用"))
+        XCTAssertEqual(aiNotes(.obj([:])), .null)
+        XCTAssertEqual(aiNotes(.obj(["notes": .str("だけ")])).string, "だけ")
+    }
+
+    func testHtmlNotesBecomeText() {
+        let h = "<blockquote>日時：12/4（金）14:00~14:30<br>meet url: https://meet.google.com/uzc-cfgu-uun</blockquote><p>cc <a href=\"https://x.example\">@清口 誠</a> &amp; 皆さま</p>"
+        XCTAssertEqual(htmlToText(h), "日時：12/4（金）14:00~14:30\nmeet url: https://meet.google.com/uzc-cfgu-uun\ncc @清口 誠 & 皆さま")
+        XCTAssertEqual(htmlToText("ふつうの文 a<b"), "ふつうの文 a<b")
+    }
+
+    func testGEventParsesTimedAndAllDay() throws {
+        let timed = try XCTUnwrap(GEvent(.obj([
+            "id": .str("g:a|c|e1"), "calendarId": .str("g:a|c"), "title": .str("定例"), "start": .str("2026-12-03T01:00:00.000Z"), "end": .str("2026-12-03T02:00:00.000Z"),
+            "allDay": .bool(false), "attendees": .arr([.obj(["name": .str("佐藤"), "email": .str("s@x.example"), "response": .str("needsAction")])]),
+            "organizerIsSelf": .bool(false), "myResponse": .str("needsAction"), "uid": .str("u1"), "url": .str("https://meet.google.com/abc-defg-hij"),
+        ])))
+        XCTAssertEqual(timed.end.timeIntervalSince(timed.start), 3600)
+        XCTAssertEqual(timed.attendees.first?.response, "needsAction")
+        XCTAssertEqual(timed.link["uid"].string, "u1")
+        // 終日は、この端末の日付の 0 時
+        let allDay = try XCTUnwrap(GEvent(.obj(["id": .str("x"), "calendarId": .str("c"), "start": .str("2026-12-04T00:00:00"), "end": .str("2026-12-05T00:00:00"), "allDay": .bool(true)])))
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour], from: allDay.start)
+        XCTAssertEqual([c.year, c.month, c.day, c.hour], [2026, 12, 4, 0])
+        XCTAssertNil(GEvent(.obj(["title": .str("ID なし")])))
+    }
+}
+
+/// 重さの直し：速い JSON の読み方が、前の読み方と同じ中身になるか・どれだけ速いか
+final class SpeedTests: XCTestCase {
+    private func bigDoc(_ n: Int) -> Data {
+        var utts: [JSON] = []
+        for i in 0..<n {
+            utts.append(.obj(["id": .str("u\(i)"), "speaker": .str("me"), "startMs": .num(Double(i * 1000)), "endMs": .num(Double(i * 1000 + 900)),
+                              "text": .str("これは \(i) 番目の発言です。テアトルの件について話しました。"), "engine": .str("device"), "revision": .num(0), "hiddenReason": .null, "final": .bool(true)]))
+        }
+        let doc = JSON.obj(["v": .num(1), "meeting": .obj(["id": .str("m1"), "title": .str("定例"), "startedAt": .str("2026-12-03T01:00:00.000Z"), "endedAt": .null, "status": .str("ended")]),
+                            "utterances": .arr(utts), "summaryData": .obj(["overview": .str("概要"), "decisions": .arr([]), "truncated": .bool(false)])])
+        return doc.data()
+    }
+
+    func testFastParseMatchesCodable() throws {
+        let d = bigDoc(50)
+        let old = try JSONDecoder().decode(JSON.self, from: d)
+        let new = try JSON.parse(d)
+        XCTAssertEqual(old, new)
+        XCTAssertEqual(new["utterances"].array[3]["final"], .bool(true))
+        XCTAssertEqual(new["utterances"].array[3]["startMs"].int, 3000)
+        XCTAssertEqual(try JSON.parse(Data("[true, 0, 1, false, null]".utf8)), .arr([.bool(true), .num(0), .num(1), .bool(false), .null]))
+    }
+
+    func testFastParseIsFaster() throws {
+        let d = bigDoc(3000)
+        var t = Date()
+        for _ in 0..<3 { _ = try JSONDecoder().decode(JSON.self, from: d) }
+        let old = Date().timeIntervalSince(t)
+        t = Date()
+        for _ in 0..<3 { _ = try JSON.parse(d) }
+        let new = Date().timeIntervalSince(t)
+        print("SPEED parse old=\(String(format: "%.3f", old))s new=\(String(format: "%.3f", new))s x\(String(format: "%.1f", old / max(new, 0.0001)))")
+        XCTAssertLessThan(new, old)
+    }
+
+    func testDurationWithoutSorting() {
+        let m = MeetingDoc(json: .obj(["meeting": .obj(["id": .str("x"), "startedAt": .str("2026-12-03T01:00:00.000Z")]),
+                                       "utterances": .arr([.obj(["id": .str("b"), "startMs": .num(120_000), "endMs": .num(180_000)]), .obj(["id": .str("a"), "startMs": .num(0), "endMs": .num(5000)])])]))
+        XCTAssertEqual(m.durationMin, 3)
+        XCTAssertEqual(MeetingRowInfo(m).durationMin, 3)
+    }
+
+    /// 17.40 Meet はその予定のアカウントで入る
+    func testJoinURLAddsAuthuserForMeetOnly() {
+        XCTAssertEqual(joinURL("https://meet.google.com/abc-defg-hij", "a@example.com"), "https://meet.google.com/abc-defg-hij?authuser=a@example.com")
+        XCTAssertEqual(joinURL("https://meet.google.com/abc-defg-hij?authuser=1", "a@example.com"), "https://meet.google.com/abc-defg-hij?authuser=1")
+        XCTAssertEqual(joinURL("https://zoom.us/j/123", "a@example.com"), "https://zoom.us/j/123")
+        XCTAssertEqual(joinURL("https://meet.google.com/abc-defg-hij", nil), "https://meet.google.com/abc-defg-hij")
+    }
+}

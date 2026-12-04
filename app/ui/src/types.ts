@@ -1,0 +1,614 @@
+// CONTRACTS.md 3.1 と同じ型（Rust 側は serde の camelCase）
+
+export type Speaker = "me" | "browser";
+export type EngineId = "mac" | "openai";
+export type RunState = "starting" | "running" | "degraded" | "reconnecting" | "stopping" | "stopped" | "failed";
+export type BotState = "none" | "preparing" | "waiting" | "joined" | "recording" | "ingesting" | "done" | "failed";
+export type MeetingStatus = "active" | "ended" | "interrupted";
+
+export interface MeetingSummary {
+  id: string;
+  title: string;
+  startedAt: string;
+  durationMin: number | null;
+  hasTranscript: boolean;
+  hasRecording: boolean;
+  /** 9章：録画（動画）がある */
+  hasVideo?: boolean;
+  hasSummary?: boolean;
+  /** 9章：相手（参加者の名前） */
+  people?: string | null;
+  /** 参加者のメールアドレス（「、」区切り） */
+  emails?: string | null;
+  meetingUrl?: string | null;
+  /** 一覧に出す要約の頭（要約の概要 ＞ 要約 ＞ 議事メモ。160 文字まで） */
+  summaryText?: string | null;
+  status: MeetingStatus;
+  /** 17.18 結び付けた予定（予定から始めた・あとから紐付けた）。detached は「時刻だけで結び付けない」 */
+  calendarEvent?: CalendarLink | null;
+}
+/** 17.18 記録と予定の結び付け */
+export interface CalendarLink {
+  id?: string;
+  uid?: string | null;
+  calendarId?: string | null;
+  title?: string;
+  start?: string;
+  end?: string;
+  detached?: boolean;
+}
+
+export interface Utterance {
+  id: string;
+  meetingId: string;
+  speaker: Speaker;
+  startMs: number;
+  endMs: number;
+  text: string;
+  engine: string;
+  finalizedAt: string;
+  revision: number;
+  hidden: boolean;
+}
+
+export interface Track {
+  kind: "mic" | "browser";
+  state: "running" | "failed" | "stopped";
+  device: string | null;
+  /** 録音の場所（Mac アプリは手元のファイル、ブラウザ版は期限つき URL）。なければ再生できない */
+  audioPath?: string | null;
+}
+
+export interface TranscriptionRun {
+  id: string;
+  engine: EngineId;
+  state: RunState;
+  startedMs: number;
+  stoppedMs: number | null;
+  tracks: Track[];
+}
+
+export interface BotSession {
+  state: BotState;
+  botId: string | null;
+  recordingStartedAt: string | null;
+  recordingOffsetMs: number | null;
+  audioPath: string | null;
+  error: string | null;
+}
+
+export interface Meeting {
+  id: string;
+  title: string;
+  meetingUrl: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  status: MeetingStatus;
+}
+
+/** 6.5：スリープなどで記録が途切れた区間（会議内の ms） */
+export interface Gap {
+  startMs: number;
+  endMs: number;
+}
+
+export interface MeetingDetail {
+  meeting: Meeting;
+  utterances: Utterance[];
+  runs: TranscriptionRun[];
+  bot: BotSession;
+  gaps?: Gap[];
+  /** 9章：会議の追加情報（CRM などが同期で足したもの） */
+  extra?: MeetingExtra;
+  /** 9章：発言 ID → 話者名 */
+  speakerNames?: Record<string, string>;
+}
+
+/** 録画・音声ファイルの参照（myrec の置き場のファイル名、または期限つき URL） */
+export interface MediaRef {
+  file?: string | null;
+  url?: string | null;
+  status?: "ready" | "processing" | "expired" | null;
+  expiresAt?: string | null;
+}
+
+/** 17.7：論点整理モードの論点 */
+export type IssueStatus = "decided" | "discussing" | "pending";
+export interface Issue {
+  id: string;
+  title: string;
+  status: IssueStatus;
+  summary: string;
+  todos: { text: string; owner: string }[];
+  open: string;
+  /** 話し始めた時刻（"13:28"） */
+  at: string;
+  edited?: boolean;
+}
+export interface IssuesState {
+  purpose: string;
+  current: string;
+  issues: Issue[];
+  updatedAt?: string;
+  count?: number;
+}
+/** 17.7：会議を終えたときの議事メモ */
+export interface MinutesData {
+  purpose: string;
+  decisions: { text: string; at: string }[];
+  todos: { text: string; owner: string; due: string }[];
+  topics: { title: string; status: IssueStatus; body: string }[];
+  pending: string[];
+  next: string;
+}
+export interface MinutesDoc {
+  data: MinutesData;
+  text: string;
+  generatedAt: string;
+  model?: string | null;
+}
+
+/** 17.8：会議中に撮った画面（字幕の流れの中に挟む） */
+export interface CaptureItem {
+  id: string;
+  /** 会議の開始からの ms */
+  ms: number;
+  /** 置き場のファイル名（cap-<id>.jpg） */
+  file: string;
+  width?: number;
+  height?: number;
+  /** 何を撮ったか（「zoom.us：ミーティング」など） */
+  source?: string;
+  uploaded?: boolean;
+}
+/** 17.8：撮る対象（Mac） */
+export interface CaptureTarget {
+  kind: "window" | "display";
+  id: number;
+  app: string;
+  bundleId?: string;
+  title: string;
+  width: number;
+  height: number;
+  onScreen?: boolean;
+}
+
+/** 17.6：会議について Claude に聞いた質問と答え */
+export interface QaItem {
+  id: string;
+  q: string;
+  a: string;
+  at: string;
+  model?: string | null;
+}
+
+/** 17.12：すべての会議への質問の答え */
+export interface AskAllSource {
+  n: number;
+  meetingId: string;
+  title: string;
+  startedAt: string;
+}
+export interface AskAllAnswer {
+  answer: string;
+  sources: AskAllSource[];
+  /** 目録に入った会議の数 */
+  meetings: number;
+  model?: string | null;
+}
+
+/** 17.15 前提・議題（利用者が myrec の AI に伝えること） */
+export interface MeetingPrep {
+  agenda: string;
+  premises: string;
+}
+
+export interface MeetingExtra {
+  /** 17.15 前提・議題 */
+  prep?: MeetingPrep;
+  /** 17.18 結び付けた予定 */
+  calendarEvent?: CalendarLink;
+  /** 会議名を付けたのは誰か（17.5）："ai"＝AI、"user"＝自分で直した。なければ予定の題名か既定の名前 */
+  titleSource?: "ai" | "user";
+  /** 17.6：この会議について Claude に聞いた質問と答え（古い順） */
+  qa?: QaItem[];
+  /** 17.8：会議中に撮った画面 */
+  captures?: CaptureItem[];
+  /** 17.7：論点整理モード（会議ごとに明示的にオン）・論点・議事メモ */
+  issueMode?: boolean;
+  issues?: IssuesState | null;
+  minutes?: MinutesDoc | null;
+  organizer?: { name: string; email?: string | null } | null;
+  participants?: { name: string; email?: string | null }[];
+  summary?: string | null;
+  /** 15章：myrec が作った要約（決まったこと・課題・次にやること。各項目に根拠の時刻） */
+  summaryData?: SummaryData | null;
+  video?: MediaRef | null;
+  audio?: MediaRef | null;
+  crm?: { eventId?: string | null; recordingId?: string | null } | null;
+  /** 自分のメモ（会議中・会議後に書く） */
+  notes?: string | null;
+  /** 印（会議の開始からの ms と、その時の発言） */
+  highlights?: Highlight[];
+}
+
+export interface SummaryItem {
+  text: string;
+  /** 根拠の発言の時刻（会議の開始からの ms）。なければ null */
+  ms: number | null;
+  /** 決まったこと・次にやること：はっきり合意されていない（要確認） */
+  tentative?: boolean;
+}
+export interface SummaryData {
+  v: number;
+  overview: string;
+  decisions: SummaryItem[];
+  issues: SummaryItem[];
+  todos: (SummaryItem & { owner: string | null; due: string | null })[];
+  generatedAt: string;
+  model: string;
+  truncated?: boolean;
+}
+
+export interface Highlight {
+  ms: number;
+  text?: string | null;
+}
+
+export interface Settings {
+  micDeviceUid: string | null;
+  browser: string;
+  voiceProcessing: boolean;
+  defaultEngine: EngineId;
+  fallbackToOpenai: boolean;
+  language: "ja-JP" | "en-US";
+  openaiKeySet: boolean;
+  /** この Mac にキーがなく、サーバー（ブラウザ版で入れたキー）を使っている */
+  openaiKeyFromServer?: boolean;
+  botName: string;
+  botChatMessage: boolean;
+  serverUrl: string;
+  serverTokenSet: boolean;
+  keepLocalAudioDays: number | null;
+  /** 6.2：既定 false。ON で予定を読み、開始1分前に通知 */
+  calendarEnabled: boolean;
+  /** 6.2：既定 true。⌃⌥R 文字起こしの開始・停止、⌃⌥B ボットを呼ぶ画面へ */
+  shortcutsEnabled: boolean;
+  /** 既定 false。Mac にログインしたとき自動で起動する（Mac アプリだけ） */
+  launchAtLogin: boolean;
+  /** 15章：既定 false。会議を終えたら自動で要約を作る（字幕を OpenAI に送る。Mac アプリだけ） */
+  autoSummary?: boolean;
+  /** 17.5：会議を終えたら AI で会議名を付ける（既定オン） */
+  autoTitle?: boolean;
+  /** 16章：既定 true。起動時と 6 時間ごとに新しい版を確かめる（Mac アプリだけ） */
+  autoUpdateCheck?: boolean;
+  /** 7章：既定 false。会議と字幕の控えをクラウド（ボット用サーバー）に置き、ほかの Mac と同期 */
+  cloudSync: boolean;
+  /** 7章：既定 false。音声ファイルもクラウドに置く（サーバーに R2 が要る） */
+  cloudSyncAudio: boolean;
+  /** クラウド同期のオン・オフをユーザーが決めたか（コアが管理） */
+  cloudSyncDecided?: boolean;
+  /** 13章 ログイン中のユーザー（表示用） */
+  accountUserId?: string;
+  accountEmail?: string;
+  accountName?: string;
+  accountRole?: string;
+  /** 17.13：ほかのアプリがマイクを使い始めたら、記録するか尋ねる（既定オン。Mac アプリだけ） */
+  detectEnabled?: boolean;
+  /** 17.13：アプリごと（zoom・teams・browser・slack・other など）の "off" | "notify" | "auto" */
+  detectModes?: Record<string, DetectMode>;
+  /** 17.13：会議が終わったようなとき */
+  detectEnd?: "ask" | "auto" | "off";
+  /** 17.16 カレンダーの画面で隠したカレンダー（ID） */
+  hiddenCalendars?: string[];
+}
+export type DetectMode = "off" | "notify" | "auto";
+
+/** 17.13 右上の知らせ */
+export interface CallPrompt {
+  id: string;
+  type: "start" | "end" | "error" | "join";
+  title: string;
+  body: string;
+  app?: string;
+  key?: string;
+  bundle?: string;
+  url?: string | null;
+  event?: { id: string; title: string; start: string; end: string } | null;
+  auto?: boolean;
+  /** 秒。start+auto なら記録を始めるまで、end なら止めるまで */
+  countdown?: number;
+  /** 秒。始まりの知らせを出しておく時間 */
+  showFor?: number;
+  meetingId?: string;
+}
+
+/** 7.5 クラウド同期の状態 */
+export interface SyncStatus {
+  state: "off" | "idle" | "syncing" | "error";
+  lastSyncedAt: string | null;
+  message: string | null;
+  pending: number;
+  filesAvailable: boolean | null;
+}
+
+// 6.2 カレンダーと利用量
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  url: string | null;
+  calendar: string | null;
+  /** 17.16 カレンダーの ID（17.40 参加のアカウントを引く） */
+  calendarId?: string | null;
+  attendees?: { name: string; email: string | null }[];
+  /** 17.18 予定の共通 ID（Google の iCalUID・Mac の外部 ID）。17.37 議題・前提の鍵にも使う */
+  uid?: string | null;
+  /** 繰り返しの予定の 1 回か（17.37 鍵を回ごとにする） */
+  recurring?: boolean;
+}
+/** 17.37 予定・会議に付けた資料 */
+export interface PrepFile {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  /** AI に渡すか */
+  ai: boolean;
+  /** 文字を取り出せた（Word・Excel・PowerPoint・テキスト） */
+  text?: boolean;
+  addedAt?: string;
+}
+/** 17.37 予定の議題・前提と資料（サーバーに置き、全端末で同じ） */
+export interface EventPrepData {
+  key?: string;
+  agenda: string;
+  premises: string;
+  files: PrepFile[];
+  updatedAt?: string | null;
+}
+export interface Usage {
+  /** "2026-11" */
+  month: string;
+  botMinutes: number;
+  limitMinutes: number | null;
+}
+/** find_meeting_url の戻り値 */
+export interface FoundUrl {
+  url: string | null;
+  title: string | null;
+  reason?: string;
+}
+
+export type NoticeKind =
+  | "permission"
+  | "track_failed"
+  | "reconnecting"
+  | "echo"
+  | "bot_waiting"
+  | "bot_failed"
+  | "ingesting"
+  | "recovered"
+  | "engine_unavailable"
+  | "openai_key"
+  | "upcoming"
+  | "upload"
+  /** 17.1：録音中にマイクの音がまったく来ない／どの音も小さいまま */
+  | "silence_mic"
+  | "silence_all"
+  /** 選んだブラウザが鳴らず、別のブラウザが鳴っていたので取り込み先を切り替えた（または切り替えられなかった） */
+  | "browser_switched"
+  /** AI の会議名を付けられなかった（17.5） */
+  | "title_failed"
+  /** これまでの会議から単語登録を自動で作った */
+  | "vocab_seeded"
+  /** 議事メモを作れなかった（17.7） */
+  | "minutes_failed"
+  /** 消えた知らせ（コアが dismiss したときに送る形） */
+  | "dismissed";
+
+export interface Notice {
+  id: string;
+  kind: NoticeKind;
+  meetingId: string | null;
+  title: string;
+  body: string;
+  actions: { id: string; label: string }[];
+}
+
+export type ExportFormat = "txt" | "md" | "srt" | "vtt";
+
+/** ヘルパーの list_inputs の要素 */
+export interface InputDevice {
+  uid: string;
+  name: string;
+  default: boolean;
+}
+/** ヘルパーの list_browsers の要素 */
+export interface BrowserApp {
+  name: string;
+  bundle_prefixes: string[];
+  running: boolean;
+}
+
+// 3.3 事件
+export interface EventMap {
+  /** 起動直後にキーチェーンを読み終えたときなど、設定の一部が変わった */
+  settings_changed: Record<string, never>;
+  utterance: Utterance;
+  speaking: { meetingId: string; speaker: Speaker; active: boolean };
+  levels: { meetingId: string; mic: number; browser: number };
+  run_state: { meetingId: string; run: TranscriptionRun };
+  bot_state: { meetingId: string; bot: BotSession };
+  queue: { meetingId: string; pending: number };
+  notice: Notice;
+  meeting_changed: { meetingId: string };
+  /** 15章：全体ショートカット（⌃⌥M）で印が付いた */
+  highlights_changed: { meetingId: string; highlights: Highlight[] };
+  /** 16章：新しい版の確認・入れ替えの状態 */
+  update_state: UpdateState;
+  /** 6.2：コアがショートカットや通知から画面を移す */
+  navigate: { route: string; focus?: "bot" | "url" };
+  call_prompt: CallPrompt | null;
+  calendar_changed: Record<string, never>;
+  terms_fixed: { meetingId: string; batch: string; count: number; pairs: { from: string; to: string }[] };
+  /** 6.5：記録の中断 */
+  gap: { meetingId: string; gap: Gap };
+  /** 7.5：クラウド同期の状態が変わった */
+  sync_state: SyncStatus;
+  /** 10章：音声の確認の音量（0〜1） */
+  audio_test: { mic: number; browser: number };
+  /** 10章：音声の確認で、取り込みの状態が変わった */
+  audio_test_track: { track: "mic" | "browser"; state: "running" | "failed" | "stopped"; detail: string | null };
+  /** 10章：音声の確認で文字になった（ブラウザ版は話すたびに届く） */
+  audio_test_text: { text: string; track: "mic" | "browser" };
+  /** 17.11：会議の追加情報が変わった（_remote：ほかの端末から届いた） */
+  extra_changed: { meetingId: string; key: string; value: unknown; _remote?: boolean };
+  /** 17.9：マイクのミュートが変わった */
+  mic_muted: { meetingId: string; muted: boolean };
+  /** 17.8：キャプチャが増えた */
+  captures_changed: { meetingId: string; captures: CaptureItem[] };
+  /** 17.8：⌃⌥S で撮れなかった（対象が未選択など） */
+  capture_failed: { meetingId: string; message: string };
+  /** 17.7：論点が更新された */
+  issues_changed: { meetingId: string; issues: IssuesState };
+  /** 17.7：論点の更新中・議事メモを作っている・失敗した */
+  issues_state: { meetingId: string; state: "updating" | "minutes" | "error"; message?: string };
+}
+export type EventName = keyof EventMap;
+
+/** 8.1 サーバーの設定（値は返らない。入っているかだけ） */
+export interface ServerConfig {
+  openaiKeySet: boolean;
+  /** 15章：Claude（Anthropic）の API キー（要約で使う）が入っているか */
+  anthropicKeySet?: boolean;
+  recallKeySet: boolean;
+  webhookSecretSet: boolean;
+  region: string;
+  fixedByEnv: ("recallApiKey" | "recallWebhookSecret" | "recallRegion")[];
+  webhookUrl: string;
+  mode: "live" | "mock";
+  /** キーを変えられるか（管理者だけ）。古いサーバーでは無い */
+  canEdit?: boolean;
+  /** 17.17 Google カレンダーと直接つなぐ設定 */
+  googleConfigured?: boolean;
+  googleClientId?: string | null;
+  googleRedirectUri?: string;
+}
+
+/** 13章 ユーザー */
+export interface AccountUser {
+  id: string;
+  email: string;
+  name: string;
+  role: "admin" | "member";
+  createdAt: string;
+  disabled: boolean;
+}
+
+/** 9章 カレンダーの1件（myrec の会議、または CRM の予定） */
+/** 17.16 Mac の「カレンダー」のカレンダー（Google などのアカウントごと） */
+export interface MacCalendar {
+  id: string;
+  title: string;
+  color: string;
+  /** アカウント（Google ならメールアドレス） */
+  account: string;
+  accountId: string;
+  kind: string;
+  writable: boolean;
+  default: boolean;
+  /** 17.17 Google と直接つないだアカウントのカレンダーなら "google" */
+  source?: "mac" | "google";
+}
+/** 17.17 Google と直接つないだアカウント */
+export interface GoogleAccount {
+  id: string;
+  email: string;
+  /** "reconnect"：許可が切れた（つなぎ直す） */
+  broken: string | null;
+}
+/** 17.16 Mac の「カレンダー」の予定（17.17 Google と直接つないだ予定も同じ形） */
+export interface MacEvent {
+  id: string;
+  calendarId: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string;
+  notes: string;
+  url: string | null;
+  attendees: { name: string; email: string | null; response?: string; self?: boolean; organizer?: boolean }[];
+  organizerIsSelf: boolean;
+  recurring: boolean;
+  writable: boolean;
+  /** 17.17 Google と直接つないだ予定なら "google"（招待を送るか選べる・参加者を足せる・Meet・出欠） */
+  source?: "mac" | "google";
+  htmlLink?: string;
+  meet?: string | null;
+  /** 自分の出欠（招かれた予定）：accepted・tentative・declined・needsAction */
+  myResponse?: string | null;
+  /** 保存のとき Google Meet を付ける */
+  addMeet?: boolean;
+  /** 予定の共通の ID（Google の iCalUID・Mac の外部 ID）。同じ予定をまとめるのに使う */
+  uid?: string | null;
+  /** まとめた同じ予定が、ほかに入っているカレンダー（画面だけ） */
+  alsoIn?: string[];
+  /** 17.23 予定あり（false なら空き） */
+  busy?: boolean;
+  /** 17.23 リマインダー（何分前）。null はカレンダーの既定（Google）、-1 はなし */
+  reminder?: number | null;
+}
+export type SendUpdates = "all" | "externalOnly" | "none";
+/** 17.20 繰り返しの予定：この予定・これ以降・すべて */
+export type RepeatScope = "this" | "following" | "all";
+
+export interface CalendarItem {
+  id: string;
+  source: "myrec" | "crm" | "mac";
+  /** 17.16 Mac の予定のとき：予定そのものと、カレンダーの色 */
+  event?: MacEvent;
+  color?: string;
+  title: string;
+  start: string;
+  end: string | null;
+  durationMin: number | null;
+  /** 開く会議（myrec に記録がある、または取り込み済みの CRM の予定） */
+  meetingId: string | null;
+  hasTranscript: boolean;
+  hasRecording: boolean;
+  hasVideo: boolean;
+  status: MeetingStatus | null;
+  /** 記録の状態（CRM）：ready / processing / expired / none */
+  state: "ready" | "processing" | "expired" | "none";
+  /** 相手（参加者の名前をつないだもの） */
+  people?: string | null;
+  hasSummary?: boolean;
+  /** 「参加」で開く会議の URL */
+  meetingUrl?: string | null;
+  /** 17.18 記録（myrec の会議）が結び付けた予定 */
+  link?: CalendarLink | null;
+}
+
+/** 10章：許可の状態 */
+export type PermState = "granted" | "denied" | "restricted" | "undetermined" | "not_needed" | "test" | "unknown" | "prompt";
+export interface Permissions {
+  mic?: PermState;
+  speech?: PermState;
+  calendar?: PermState;
+  systemAudio?: PermState;
+  error?: string;
+}
+
+/** 16章：アプリの更新 */
+export interface UpdateState {
+  /** idle：確かめていない／最新、available：新しい版がある、downloading：入れ替え中、error */
+  state: "idle" | "checking" | "available" | "downloading" | "error";
+  current: string;
+  version: string | null;
+  notes: string | null;
+  message: string | null;
+  checkedAt: string | null;
+}

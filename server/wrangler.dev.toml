@@ -1,0 +1,33 @@
+# Cloudflare に置くときの設定（README の「Cloudflare に置く」を参照）
+name = "myrec"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+RECALL_MODE = "mock"
+ADMIN_SECRET = "dev-admin"
+MOCK_STEP_MS = "500"
+MOCK_AUTO_END_SEC = "3"
+RECALL_WEBHOOK_SECRET = "whsec_ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2"
+# Recall のキー・シークレット・リージョンは、ブラウザ版の設定画面「Recall」から入れる（wrangler secret でも可）
+# MONTHLY_LIMIT_MINUTES = "600"
+
+# ブラウザ版の画面（app/ui を npm run build:web で作る）。API の道だけ Worker に回す
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/v1/*", "/webhooks/*", "/admin/*", "/healthz", "/mcp", "/mcp/*", "/about", "/privacy"]
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+# 手元の試験用（wrangler dev -c wrangler.dev.toml）
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "myrec-files"

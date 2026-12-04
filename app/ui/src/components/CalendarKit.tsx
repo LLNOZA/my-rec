@@ -1,0 +1,1217 @@
+// 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
+// 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, errorMessage, isWeb, on } from "../api";
+import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
+import { EventPrep } from "./Prep";
+import { toast } from "./Toast";
+import { isMeet, joinAccount, joinUrl, safeHref } from "../format";
+import { askConfirm } from "./askConfirm";
+
+const p2 = (n: number) => String(n).padStart(2, "0");
+const WD_MON = ["月", "火", "水", "木", "金", "土", "日"];
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const dayKey = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+
+export interface MacState {
+  /** 17.27 カレンダーの一覧と、表示している期間の予定を読み終えた */
+  loaded: boolean;
+  /** null：読み込み中、または使えない（reason） */
+  calendars: MacCalendar[] | null;
+  /** 17.17 Google と直接つないだアカウント */
+  google: { accounts: GoogleAccount[]; errors: { account: string; message: string }[]; configured: boolean };
+  /** Mac の「カレンダー」が使えない理由（Google だけ使っているとき） */
+  macReason: string | null;
+  /** メインのカレンダー（同じ予定をまとめるとき優先・新しい予定を作るところ） */
+  primary: string | null;
+  setPrimary: (id: string | null) => void;
+  /** 左の一覧のアカウントの並び（accountId の順） */
+  accountOrder: string[];
+  setAccountOrder: (ids: string[]) => void;
+  /** 書いた予定を、読み直しを待たずに画面へ（動かす・伸ばす・直す・消す） */
+  patchEvent: (id: string, next: Partial<MacEvent> | null) => void;
+  hidden: Set<string>;
+  events: MacEvent[];
+  reason: string | null;
+  setHidden: (ids: Set<string>) => void;
+  reload: () => void;
+}
+
+/**
+ * 読んだ期間の予定を覚えておく（週を移ったとき、すぐ出す）。表の前後の期間も裏で先に読んでおく。
+ * 予定が変わったら（calendar_changed・保存・消す）捨てる。
+ */
+type RangeCache<T> = Map<string, { at: number; data: T }>;
+const FRESH_MS = 60_000;
+export function rangeCache<T>(): RangeCache<T> {
+  return new Map();
+}
+export const macEventsCache = rangeCache<MacEvent[]>();
+/** カレンダーの一覧（最後に読んだもの）。開き直したとき、すぐ出す */
+let lastCalendars: Awaited<ReturnType<typeof api.listCalendars>> | null = null;
+/** 前後の期間を、まだ読んでいない（古い）ときだけ裏で読む */
+export function prefetchAround<T>(cache: RangeCache<T>, from: Date, to: Date, load: (f: Date, t: Date) => Promise<T>) {
+  const len = to.getTime() - from.getTime();
+  for (const f of [new Date(from.getTime() - len), new Date(to.getTime())]) {
+    const t = new Date(f.getTime() + len);
+    const k = `${f.toISOString()}|${t.toISOString()}`;
+    const c = cache.get(k);
+    if (c && Date.now() - c.at < FRESH_MS) continue;
+    load(f, t).then(
+      (d) => cache.set(k, { at: Date.now(), data: d }),
+      () => {},
+    );
+  }
+  // 古いものから捨てる（30 期間まで）
+  while (cache.size > 30) cache.delete(cache.keys().next().value!);
+}
+
+/** 表示している期間の予定と、カレンダーの一覧 */
+export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState {
+  const lc = lastCalendars;
+  const [calendars, setCalendars] = useState<MacCalendar[] | null>(lc?.calendars ?? null);
+  const [google, setGoogle] = useState<MacState["google"]>(lc?.google ?? { accounts: [], errors: [], configured: false });
+  const [macReason, setMacReason] = useState<string | null>(lc?.macReason ?? null);
+  const [primary, setPrimaryState] = useState<string | null>(lc?.primary ?? null);
+  const [accountOrder, setOrderState] = useState<string[]>(lc?.accountOrder ?? []);
+  const [hidden, setHiddenState] = useState<Set<string>>(new Set(lc?.hidden ?? []));
+  const [events, setEvents] = useState<MacEvent[]>([]);
+  const [reason, setReason] = useState<string | null>(null);
+  // 17.27 予定を読み終えた期間（読み終えるまで表を出さない。先に記録だけの表が一瞬出ないように）
+  const [eventsKey, setEventsKey] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(
+    () =>
+      on("calendar_changed", () => {
+        macEventsCache.clear();
+        setTick((t) => t + 1);
+      }),
+    [],
+  );
+  // Google のつなぎはブラウザで行うので、myrec に戻ってきたら読み直す
+  useEffect(() => {
+    const f = () => setTick((t) => t + 1);
+    window.addEventListener("focus", f);
+    return () => window.removeEventListener("focus", f);
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    api.listCalendars().then(
+      (r) => {
+        lastCalendars = r;
+        if (!alive) return;
+        setCalendars(r.calendars);
+        setHiddenState(new Set(r.hidden));
+        setGoogle(r.google ?? { accounts: [], errors: [], configured: false });
+        setMacReason(r.macReason ?? null);
+        setPrimaryState(r.primary ?? null);
+        setOrderState(r.accountOrder ?? []);
+        setReason(null);
+      },
+      (e) => alive && (setCalendars(null), setReason(errorMessage(e))),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [enabled, tick]);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    const key = `${from.toISOString()}|${to.toISOString()}`;
+    // 覚えていれば、すぐ出す（そのあと読み直して差し替える）
+    const hit = macEventsCache.get(key);
+    if (hit) {
+      setEvents(hit.data);
+      setEventsKey(key);
+    }
+    const load = (f: Date, t: Date) => api.listEventsRange(f.toISOString(), t.toISOString());
+    load(from, to).then(
+      (l) => {
+        macEventsCache.set(key, { at: Date.now(), data: l });
+        if (!alive) return;
+        setEvents(l);
+        setEventsKey(key);
+        // 前の週・次の週も裏で読んでおく
+        prefetchAround(macEventsCache, from, to, load);
+      },
+      (e) => {
+        if (!alive) return;
+        setEvents([]);
+        setEventsKey(key);
+        // 黙って空にしない（0.1.20 まで、日時の形が合わずに空のままだった）
+        toast(`予定を読めませんでした：${errorMessage(e).replace(/^calendar_(off|denied): /, "")}`);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [enabled, from.getTime(), to.getTime(), tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setHidden = (ids: Set<string>) => {
+    setHiddenState(ids);
+    api.setHiddenCalendars([...ids]).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
+  };
+  const setPrimary = (id: string | null) => {
+    setPrimaryState(id);
+    api.setPrimaryCalendar(id).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
+  };
+  const setAccountOrder = (ids: string[]) => {
+    setOrderState(ids);
+    api.setAccountOrder(ids).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
+  };
+  const patchEvent = (id: string, next: Partial<MacEvent> | null) => {
+    // 覚えている前後の週は、読み直すまで古い：捨てる
+    macEventsCache.clear();
+    patchEventNow(id, next);
+  };
+  const patchEventNow = (id: string, next: Partial<MacEvent> | null) => setEvents((l) => (next === null ? l.filter((x) => x.id !== id) : l.map((x) => (x.id === id ? { ...x, ...next } : x))));
+  // いちど読み終えたら、期間を移っても表を消さない（横スクロールで次の期間へ移るとき、読み込み中の表示を挟まない）
+  const everLoaded = useRef(false);
+  if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
+  const loaded = !enabled || everLoaded.current;
+  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, hidden, events, reason, setHidden, reload: () => setTick((t) => t + 1) };
+}
+
+/** 月曜はじまりの小さな月の表 */
+function MiniMonth({ anchor, onPick }: { anchor: Date; onPick: (d: Date) => void }) {
+  const [month, setMonth] = useState(() => new Date(anchor.getFullYear(), anchor.getMonth(), 1));
+  useEffect(() => setMonth(new Date(anchor.getFullYear(), anchor.getMonth(), 1)), [anchor.getFullYear(), anchor.getMonth()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const first = addDays(month, -((month.getDay() + 6) % 7));
+  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i));
+  const today = dayKey(new Date());
+  const a = dayKey(anchor);
+  return (
+    <div className="mini-month">
+      <div className="mini-month-head">
+        <b>
+          {month.getFullYear()}年{month.getMonth() + 1}月
+        </b>
+        <span>
+          <button type="button" className="mini-nav" aria-label="前の月" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>
+            ‹
+          </button>
+          <button type="button" className="mini-nav" aria-label="次の月" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>
+            ›
+          </button>
+        </span>
+      </div>
+      <div className="mini-grid">
+        {WD_MON.map((w) => (
+          <span key={w} className="mini-wd">
+            {w}
+          </span>
+        ))}
+        {days.map((d) => {
+          const k = dayKey(d);
+          return (
+            <button key={k} type="button" className={`mini-day${d.getMonth() !== month.getMonth() ? " out" : ""}${k === today ? " today" : ""}${k === a ? " sel" : ""}`} onClick={() => onPick(d)}>
+              {d.getDate()}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 左の一覧：小さな月、記録した会議、アカウントごとのカレンダー */
+export function CalSidebar({
+  anchor,
+  onPick,
+  mac,
+  meetingsOn,
+  setMeetingsOn,
+  enabled,
+}: {
+  anchor: Date;
+  onPick: (d: Date) => void;
+  mac: MacState;
+  meetingsOn: boolean;
+  setMeetingsOn: (v: boolean) => void;
+  enabled: boolean;
+}) {
+  const groups = useMemo(() => {
+    // Mac はどの Google アカウントも「Google」という名前で持つので、アカウントの ID で分け、メールアドレスの名前のカレンダーを見出しにする
+    const m = new Map<string, MacCalendar[]>();
+    for (const c of mac.calendars ?? []) {
+      const k = c.accountId || c.account || "このMac";
+      m.set(k, [...(m.get(k) ?? []), c]);
+    }
+    const list = [...m.entries()].map(([key, cals]) => {
+      // Google と直接つないだアカウントは、アカウントのメールアドレス。Mac は、メールアドレスの名前のカレンダー
+      const email = cals[0].source === "google" ? cals[0].account : cals.find((c) => /@/.test(c.title))?.title;
+      const label = email ?? (cals[0].account || "このMac");
+      return [label, [...cals].sort((a, b) => Number(b.title === email) - Number(a.title === email) || a.title.localeCompare(b.title, "ja")), key] as [string, MacCalendar[], string];
+    });
+    // 自分で決めた並び（アカウント名をドラッグ）。決めていないアカウントは後ろに、今の順のまま
+    const pos = (k: string) => {
+      const i = mac.accountOrder.indexOf(k);
+      return i === -1 ? 1000 : i;
+    };
+    return list.map((x, i) => ({ x, i })).sort((a, b) => pos(a.x[2]) - pos(b.x[2]) || a.i - b.i).map(({ x }) => x);
+  }, [mac.calendars, mac.accountOrder]);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [overKey, setOverKey] = useState<string | null>(null);
+  const dropOn = (target: string) => {
+    if (!dragKey || dragKey === target) return;
+    const keys = groups.map((g) => g[2]).filter((k) => k !== dragKey);
+    keys.splice(keys.indexOf(target), 0, dragKey);
+    mac.setAccountOrder(keys);
+  };
+  const toggle = (ids: string[], show: boolean) => {
+    const next = new Set(mac.hidden);
+    for (const id of ids) {
+      if (show) next.delete(id);
+      else next.add(id);
+    }
+    mac.setHidden(next);
+  };
+  return (
+    <aside className="cal-side" aria-label="カレンダーの一覧">
+      <MiniMonth anchor={anchor} onPick={onPick} />
+      <label className="cal-side-row mine">
+        <input type="checkbox" checked={meetingsOn} onChange={(e) => setMeetingsOn(e.target.checked)} />
+        <span className="cal-swatch" style={{ background: "var(--ink)" }} aria-hidden="true" />
+        <span className="cal-side-name">myrec の記録</span>
+      </label>
+      {!enabled && mac.calendars === null && !mac.reason ? (
+        <p className="muted small cal-side-note">読み込んでいます…</p>
+      ) : mac.reason ? (
+        <div className="cal-side-note">
+          <p className="muted small" style={{ margin: "0 0 8px" }}>
+            {mac.reason.replace(/^calendar_(off|denied): /, "")}
+          </p>
+          <GoogleAccounts mac={mac} />
+          {/denied|許可/.test(mac.reason) && (
+            <div className="cal-side-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() =>
+                  void api.requestCalendarAccess().then(
+                    (ok) => (ok ? mac.reload() : toast("許可されていません。「システム設定を開く」で myrec をオンにしてください")),
+                    (e) => toast(errorMessage(e)),
+                  )
+                }
+              >
+                許可を求める
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void api.openPrivacy("calendar")}>
+                システム設定を開く
+              </button>
+            </div>
+          )}
+        </div>
+      ) : mac.calendars === null ? (
+        <p className="muted small cal-side-note">読み込んでいます…</p>
+      ) : (
+        <>
+          {groups.map(([account, cals, key]) => {
+            const ids = cals.map((c) => c.id);
+            const shown = ids.filter((id) => !mac.hidden.has(id)).length;
+            return (
+              <div
+                key={key}
+                className={`cal-side-group${overKey === key && dragKey !== key ? " drop" : ""}${dragKey === key ? " dragging" : ""}`}
+                onDragOver={(e) => {
+                  if (!dragKey) return;
+                  e.preventDefault();
+                  setOverKey(key);
+                }}
+                onDragLeave={() => setOverKey((k) => (k === key ? null : k))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropOn(key);
+                  setDragKey(null);
+                  setOverKey(null);
+                }}
+              >
+                <button
+                  type="button"
+                  className="cal-side-account"
+                  draggable
+                  onDragStart={(e) => {
+                    setDragKey(key);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", account);
+                  }}
+                  onDragEnd={() => {
+                    setDragKey(null);
+                    setOverKey(null);
+                  }}
+                  title={`ドラッグで並びを変える。押すと${shown ? "このアカウントのカレンダーをすべて隠す" : "このアカウントのカレンダーをすべて出す"}`}
+                  onClick={() => toggle(ids, shown === 0)}
+                >
+                  <span className="cal-side-account-name">{account}</span>
+                  <span className="muted small">{shown === ids.length ? "" : shown === 0 ? "非表示" : `${shown}/${ids.length}`}</span>
+                </button>
+                {cals.map((c) => {
+                  const on = !mac.hidden.has(c.id);
+                  const main = mac.primary === c.id;
+                  return (
+                    <div key={c.id} className={`cal-side-row${on ? "" : " off"}${main ? " main" : ""}`}>
+                      <label className="cal-side-label">
+                        <input type="checkbox" checked={on} onChange={(e) => toggle([c.id], e.target.checked)} />
+                        <span className="cal-swatch" style={{ background: c.color }} aria-hidden="true" />
+                        <span className="cal-side-name">{c.title}</span>
+                      </label>
+                      {c.writable && (
+                        <button
+                          type="button"
+                          className={`cal-star${main ? " on" : ""}`}
+                          aria-pressed={main}
+                          title={main ? "メインのカレンダー（同じ予定はこのカレンダーのものを出し、新しい予定はここに作る）。押すと外す" : "メインのカレンダーにする"}
+                          onClick={() => mac.setPrimary(main ? null : c.id)}
+                        >
+                          {main ? "★" : "☆"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {mac.macReason && !/calendar_off/.test(mac.macReason) && <p className="muted small cal-side-note">{mac.macReason.replace(/^calendar_(off|denied): /, "")}</p>}
+          <GoogleAccounts mac={mac} />
+        </>
+      )}
+    </aside>
+  );
+}
+
+const RSVP: Record<string, string> = { accepted: "参加", tentative: "未定", declined: "不参加", needsAction: "未回答" };
+
+const toLocalInput = (iso: string) => {
+  const d = new Date(iso);
+  return { date: dayKey(d), time: `${p2(d.getHours())}:${p2(d.getMinutes())}` };
+};
+const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "00:00"}:00`).toISOString();
+
+/** 予定の詳細（右）。新しい予定（id が空）もここで作る */
+export function EventPanel({
+  event,
+  calendars,
+  meetingId,
+  meetings = [],
+  onLinked,
+  anchor,
+  onClose,
+  onOpenMeeting,
+  onStart,
+  onStep,
+}: {
+  event: MacEvent;
+  calendars: MacCalendar[];
+  meetingId: string | null;
+  /** 17.18 あとから紐付けられる記録（myrec の会議） */
+  meetings?: CalendarItem[];
+  /** 紐付けを変えたら（表を読み直す） */
+  onLinked?: () => void;
+  /** 押した予定の場所。その横に浮かせて出す（なければ画面の右上） */
+  anchor: DOMRect | null;
+  onClose: () => void;
+  onOpenMeeting: (id: string) => void;
+  onStart: (e: MacEvent, bot: boolean) => void;
+  /** 繰り返しの前・次の回へ移る */
+  onStep?: (e: MacEvent) => void;
+}) {
+  const isNew = !event.id;
+  // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
+  const notesText = useMemo(() => htmlToText(event.notes), [event.notes]);
+  const [e, setE] = useState<MacEvent>({ ...event, notes: notesText });
+  const box = useRef<HTMLElement>(null);
+  // 押した予定の右（入らなければ左）に置き、画面からはみ出さないようにする
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const place = () => {
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const a = anchor;
+      let left = a ? (a.right + 8 + w <= vw - 8 ? a.right + 8 : a.left - 8 - w) : vw - w - 24;
+      left = Math.max(8, Math.min(left, vw - w - 8));
+      let top = a ? a.top - 8 : 72;
+      top = Math.max(8, Math.min(top, vh - h - 8));
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    window.addEventListener("resize", place);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor]);
+  // 外を押す・Esc で閉じる（予定を押したときは、その予定が開く）
+  useEffect(() => {
+    const down = (x: MouseEvent) => {
+      const t = x.target as HTMLElement;
+      // 17.27 ほかの予定・枠を押しても、まず閉じるだけ（もう一度押すと開く・作る）
+      if (box.current?.contains(t) || t.closest("dialog")) return;
+      if (dirtyRef.current) {
+        void askConfirm("直した所を保存せずに閉じますか？", { ok: "閉じる" }).then((ok) => ok && onClose());
+        return;
+      }
+      onClose();
+    };
+    // 確かめる画面が出ているときの Esc は、その画面を閉じるだけ
+    const key = (x: KeyboardEvent) => x.key === "Escape" && !document.querySelector("dialog[open]") && onClose();
+    const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
+    document.addEventListener("keydown", key);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  }, [onClose]);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"event" | "prep">("event");
+  useEffect(() => {
+    setE({ ...event, notes: htmlToText(event.notes) });
+    setTab("event");
+  }, [event.id, event.start, event.end]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cal = calendars.find((c) => c.id === e.calendarId);
+  const writable = isNew || (event.writable && (cal?.writable ?? false));
+  const isGoogle = e.calendarId.startsWith("g:");
+  const [guest, setGuest] = useState("");
+  const addGuest = () => {
+    const v = guest.trim().replace(/[,、;\s]+$/, "");
+    if (!v) return;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return toast("メールアドレスを入れてください");
+    if (e.attendees.some((a) => a.email?.toLowerCase() === v.toLowerCase())) return setGuest("");
+    setE({ ...e, attendees: [...e.attendees, { name: v, email: v, response: "needsAction" }] });
+    setGuest("");
+  };
+  const rsvp = async (r: "accepted" | "tentative" | "declined") => {
+    try {
+      const next = await api.rsvpEvent(e.id, r);
+      setE({ ...e, myResponse: next.myResponse });
+      toast(r === "accepted" ? "参加と返事しました" : r === "declined" ? "不参加と返事しました" : "未定と返事しました");
+    } catch (err) {
+      toast(`返事できませんでした：${errorMessage(err)}`);
+    }
+  };
+  const others = e.attendees.filter((a) => a.email).length > 0;
+  const timeLocked = !isNew && others && !event.organizerIsSelf;
+  const s = toLocalInput(e.start);
+  const en = toLocalInput(e.end);
+  const dirty = JSON.stringify(e) !== JSON.stringify({ ...event, notes: notesText });
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty && !isNew;
+  // 17.25 カレンダー（アカウント）を変えた。Google の同じアカウント・Mac どうしはそのまま移す。別のアカウントへは作り直して元を消す
+  const fromCal = calendars.find((c) => c.id === event.calendarId);
+  const switched = !isNew && e.calendarId !== event.calendarId;
+  const crossAccount = switched && (event.calendarId.startsWith("g:") !== isGoogle || (isGoogle && fromCal?.accountId !== cal?.accountId));
+  const save = async () => {
+    if (new Date(e.end) <= new Date(e.start)) return toast("終わりは始まりより後にしてください");
+    if (crossAccount) {
+      if (event.recurring) return toast("繰り返しの予定は、別のアカウントへは移せません");
+      if (!(await askConfirm(`「${cal?.account ?? ""}」に作り直して、元の予定（${fromCal?.account ?? ""}）を消します。${others ? "ゲストには新しい招待と、元の予定の取り消しが届くことがあります。" : ""}移しますか？`, { title: "別のアカウントへ移す", ok: "移す" })))
+        return;
+    } else if (switched && event.recurring && !(await askConfirm("繰り返しの予定は、すべての回が別のカレンダーへ移ります。移しますか？", { title: "カレンダーを移す", ok: "移す" }))) return;
+    const moved = e.start !== event.start || e.end !== event.end;
+    let scope: RepeatScope = "this";
+    if (!isNew && event.recurring) {
+      const sc = await askRepeatScope("save", isGoogle);
+      if (!sc) return;
+      scope = sc;
+    }
+    let send: SendUpdates | undefined;
+    if (isGoogle) {
+      // Google と同じく、ゲストがいれば招待メールを送るか聞く
+      const s2 = await askSendUpdates("save", e.attendees, cal?.account);
+      if (s2 === null) return;
+      send = s2;
+    } else if (!isNew && others && moved && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return;
+    setBusy(true);
+    try {
+      // Google の終日は日付（この Mac の日付）で送る。時刻つきの UTC だと、日本では前の日になる
+      const day = (iso: string) => dayKey(new Date(iso));
+      const gTimes = isGoogle && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end };
+      const base = {
+        id: e.id || undefined,
+        calendarId: e.calendarId,
+        title: e.title,
+        ...gTimes,
+        allDay: e.allDay,
+        location: e.location,
+        ...(isNew || e.notes !== notesText ? { notes: e.notes } : {}),
+        // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）
+        ...(e.busy !== event.busy && e.busy !== undefined ? { busy: e.busy } : {}),
+        ...(e.reminder !== event.reminder && e.reminder !== undefined ? { reminder: e.reminder } : {}),
+      };
+      if (crossAccount) {
+        // 新しいアカウントに作り直す（中身はすべて写す）→ 元の予定を消す
+        const copy: Partial<MacEvent> = {
+          ...base,
+          id: undefined,
+          notes: e.notes,
+          ...(e.busy !== undefined ? { busy: e.busy } : {}),
+          ...(typeof e.reminder === "number" || (isGoogle && e.reminder === null) ? { reminder: e.reminder } : {}),
+        };
+        const guests = e.attendees.filter((a) => a.email && !a.self);
+        await api.saveEvent(isGoogle ? { ...copy, attendees: guests, addMeet: !!(e.addMeet || e.meet) } : { ...copy, url: e.url ?? e.meet ?? "" }, send, "this");
+        try {
+          await api.deleteEvent(event.id, event.calendarId.startsWith("g:") ? (send ?? "none") : undefined, "this");
+        } catch (err) {
+          toast(`新しい予定は作りましたが、元の予定を消せませんでした：${errorMessage(err)}`);
+          onClose();
+          return;
+        }
+        toast(`「${cal?.account ?? ""}」へ移しました`);
+        onClose();
+        return;
+      }
+      await api.saveEvent(isGoogle ? { ...base, attendees: e.attendees, addMeet: e.addMeet } : { ...base, url: e.url ?? "" }, send, scope);
+      toast(isNew ? "予定を作りました" : switched ? "カレンダーを移しました" : "予定を直しました");
+      onClose();
+    } catch (err) {
+      toast(`保存できませんでした：${errorMessage(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    const plan = await planDelete(e, cal?.account);
+    if (!plan) return;
+    setBusy(true);
+    try {
+      await api.deleteEvent(e.id, plan.send, plan.scope);
+      toast("予定を消しました");
+      onClose();
+    } catch (err) {
+      toast(`消せませんでした：${errorMessage(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const live = Date.now() > new Date(e.start).getTime() - 15 * 60000 && Date.now() < new Date(e.end).getTime();
+  // 17.40 参加：Meet ならこの予定のアカウントで入る
+  const rawJoin = e.meet || e.url || null;
+  const joinAs = isMeet(rawJoin) ? joinAccount(e.attendees, cal?.account) : null;
+  const join = rawJoin ? joinUrl(rawJoin, joinAs) : null;
+  // 繰り返しの前・次の回：同じ予定（uid）を前後に探す。近くになければ、1 年先まで探す
+  const [stepping, setStepping] = useState(false);
+  const step = async (dir: -1 | 1) => {
+    if (dirty && !(await askConfirm("直した所を保存せずに移りますか？", { ok: "移る" }))) return;
+    setStepping(true);
+    try {
+      const t = new Date(event.start).getTime();
+      const same = (x: MacEvent) => x.calendarId === event.calendarId && x.id !== event.id && x.start !== event.start && (event.uid ? x.uid === event.uid : x.title === event.title && x.recurring);
+      let found: MacEvent | undefined;
+      for (const days of [45, 400]) {
+        const from = dir > 0 ? new Date(t + 60000) : new Date(t - days * 86400000);
+        const to = dir > 0 ? new Date(t + days * 86400000) : new Date(t - 60000);
+        const list = (await api.listEventsRange(from.toISOString(), to.toISOString())).filter(same);
+        list.sort((a, b) => (new Date(a.start).getTime() - new Date(b.start).getTime()) * dir);
+        found = list[0];
+        if (found) break;
+      }
+      if (!found) return toast(dir > 0 ? "次の回はありません" : "前の回はありません");
+      onStep?.(found);
+    } catch (err) {
+      toast(`探せませんでした：${errorMessage(err)}`);
+    } finally {
+      setStepping(false);
+    }
+  };
+  const isTZ = tzLabel();
+  const mins = Math.round((new Date(e.end).getTime() - new Date(e.start).getTime()) / 60000);
+  const remOpts = reminderOptions(isGoogle, e.reminder);
+  const stepBtn = (dir: -1 | 1) => (
+    <button type="button" className="btn btn-sm btn-icon" disabled={stepping} aria-label={dir < 0 ? "前の回" : "次の回"} title={dir < 0 ? "前の回" : "次の回"} onClick={() => void step(dir)}>
+      {dir < 0 ? "‹" : "›"}
+    </button>
+  );
+  return (
+    <aside ref={box} className={`cal-panel card${tab === "prep" ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
+      <div className="cal-panel-head">
+        {!isNew ? (
+          <div className="seg" role="tablist" aria-label="予定の中身">
+            <button type="button" role="tab" aria-selected={tab === "event"} onClick={() => setTab("event")}>
+              予定
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "prep"} onClick={() => setTab("prep")}>
+              議題・前提
+            </button>
+          </div>
+        ) : (
+          <span className="muted small">新しい予定</span>
+        )}
+        <span style={{ flex: 1 }} />
+        {!isNew && e.htmlLink && (
+          <a className="btn btn-sm btn-icon" href={safeHref(e.htmlLink)} target="_blank" rel="noreferrer" title="Google カレンダーで開く" aria-label="Google カレンダーで開く">
+            <Ic n="open" />
+          </a>
+        )}
+        <button type="button" className="btn btn-sm btn-icon" aria-label="閉じる" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      {tab === "prep" ? (
+        <EventPrep event={{ id: e.id, title: e.title, start: e.start, end: e.end, url: e.url, calendar: cal?.title ?? null, attendees: e.attendees, uid: e.uid, recurring: e.recurring }} onClose={() => setTab("event")} />
+      ) : (
+        <>
+          <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew} />
+          {!isNew && join && (
+            <a className="btn btn-md btn-primary cal-join" href={join} target="_blank" rel="noreferrer" title={join}>
+              <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
+              {joinAs && <span className="cal-join-sub">{joinAs} で入る</span>}
+            </a>
+          )}
+          <div className="cal-rows">
+            <Row icon="clock" label="日時">
+              <div className="cal-when">
+                {!e.allDay ? (
+                  <>
+                    <input className="cal-bare cal-time" type="time" step={300} value={s.time} disabled={!writable || timeLocked} aria-label="始まり" onChange={(x) => {
+                      const ms = new Date(e.end).getTime() - new Date(e.start).getTime();
+                      const start = fromLocal(s.date, x.target.value);
+                      setE({ ...e, start, end: new Date(new Date(start).getTime() + ms).toISOString() });
+                    }} />
+                    <span className="muted">→</span>
+                    <input className="cal-bare cal-time" type="time" step={300} value={en.time} disabled={!writable || timeLocked} aria-label="終わり" onChange={(x) => {
+                      // 終わりが始まりより前なら、次の日の終わりにする（23:00 → 1:00 など）
+                      let end = fromLocal(s.date, x.target.value);
+                      if (new Date(end) <= new Date(e.start)) end = fromLocal(dayKey(addDays(new Date(e.start), 1)), x.target.value);
+                      setE({ ...e, end });
+                    }} />
+                    <span className="muted small">{fmtDur(mins)}</span>
+                  </>
+                ) : (
+                  <span>終日{mins > 1440 ? `（${Math.round(mins / 1440)}日）` : ""}</span>
+                )}
+              </div>
+              <div className="cal-when">
+                <input className="cal-bare" type="date" value={s.date} disabled={!writable || timeLocked} aria-label="日付" onChange={(x) => {
+                  const ms = new Date(e.end).getTime() - new Date(e.start).getTime();
+                  const start = fromLocal(x.target.value, s.time);
+                  setE({ ...e, start, end: new Date(new Date(start).getTime() + ms).toISOString() });
+                }} />
+                {en.date !== s.date && !e.allDay && <span className="muted small">→ {en.date.slice(5).replace("-", "/")}</span>}
+              </div>
+              <div className="cal-when muted small">
+                <label className="check small">
+                  <input type="checkbox" checked={e.allDay} disabled={!writable || timeLocked} onChange={(x) => setE({ ...e, allDay: x.target.checked })} />
+                  終日
+                </label>
+                {!e.allDay && <span title={isTZ.name}>{isTZ.label}</span>}
+              </div>
+              {timeLocked && <span className="muted small">ほかの人が主催する予定なので、日時は変えられません。</span>}
+            </Row>
+            {!isNew && event.recurring && (
+              <Row icon="repeat" label="繰り返し">
+                <div className="cal-when">
+                  <span style={{ flex: 1 }}>繰り返しの予定</span>
+                  {stepBtn(-1)}
+                  {stepBtn(1)}
+                </div>
+              </Row>
+            )}
+            {isGoogle ? (
+              <Row icon="people" label="ゲスト">
+                {e.attendees.length > 0 && (
+                  <>
+                    <span className="muted small">
+                      {e.attendees.length}人
+                      {(["accepted", "tentative", "declined", "needsAction"] as const)
+                        .map((r) => [r, e.attendees.filter((a) => (a.response ?? "needsAction") === r).length] as const)
+                        .filter(([, n]) => n > 0)
+                        .map(([r, n]) => `・${RSVP[r]} ${n}`)
+                        .join("")}
+                    </span>
+                    <ul className="cal-guests">
+                      {e.attendees.map((a) => (
+                        <li key={a.email ?? a.name}>
+                          <span className={`cal-rsvp ${a.response ?? "needsAction"}`} title={RSVP[a.response ?? "needsAction"]} aria-label={RSVP[a.response ?? "needsAction"]} />
+                          <span className="cal-side-name" title={a.email ?? undefined}>
+                            {a.name || a.email}
+                            {a.organizer ? <span className="muted">（主催）</span> : null}
+                          </span>
+                          {writable && !a.organizer && !a.self && (
+                            <button type="button" className="cal-google-x" aria-label={`${a.email} を外す`} onClick={() => setE({ ...e, attendees: e.attendees.filter((x) => x !== a) })}>
+                              ×
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {writable && (
+                  <input
+                    className="cal-bare"
+                    value={guest}
+                    placeholder="ゲストを追加（メールアドレス・Enter）"
+                    onChange={(x) => setGuest(x.target.value)}
+                    onKeyDown={(x) => {
+                      if (x.key === "Enter" && !x.nativeEvent.isComposing) {
+                        x.preventDefault();
+                        addGuest();
+                      }
+                    }}
+                    onBlur={addGuest}
+                  />
+                )}
+              </Row>
+            ) : (
+              e.attendees.length > 0 && (
+                <Row icon="people" label="参加者">
+                  <span className="muted small">{e.attendees.length}人</span>
+                  <span className="small">{e.attendees.map((a) => a.name || a.email).join("、")}</span>
+                </Row>
+              )
+            )}
+            {(e.meet || e.url || (isGoogle && writable)) && (
+              <Row icon="video" label="ビデオ会議">
+                {e.meet || e.url ? (
+                  <div className="cal-when">
+                    <a className="small cal-ellipsis" href={join ?? safeHref(e.meet || e.url)} target="_blank" rel="noreferrer">
+                      {e.meet ? "Google Meet" : (e.url ?? "").replace(/^https?:\/\//, "")}
+                    </a>
+                  </div>
+                ) : (
+                  <label className="check small">
+                    <input type="checkbox" checked={!!e.addMeet} onChange={(x) => setE({ ...e, addMeet: x.target.checked })} />
+                    Google Meet のビデオ会議を追加
+                  </label>
+                )}
+              </Row>
+            )}
+            <Row icon="pin" label="場所">
+              <input className="cal-bare" value={e.location} disabled={!writable} placeholder="場所を追加" onChange={(x) => setE({ ...e, location: x.target.value })} />
+            </Row>
+            <Row icon="text" label="説明">
+              <AutoText value={e.notes} disabled={!writable} placeholder="説明を追加" onChange={(v) => setE({ ...e, notes: v })} />
+            </Row>
+            <Row icon="calendar" label="カレンダー">
+              <div className="cal-when">
+                <span className="cal-swatch" style={{ background: cal?.color ?? "var(--line)" }} aria-hidden="true" />
+                <select className="cal-bare cal-select" value={e.calendarId} disabled={!writable || timeLocked} aria-label="カレンダー（押すと変えられます）" title="押すと、予定を入れるアカウント・カレンダーを変えられます" onChange={(x) => setE({ ...e, calendarId: x.target.value })}>
+                  {calendars
+                    .filter((c) => c.writable || c.id === e.calendarId)
+                    // 繰り返しの予定は、同じアカウントの中だけで移せる（Mac どうし・同じ Google アカウント）
+                    .filter((c) => isNew || !event.recurring || c.id === e.calendarId || (event.calendarId.startsWith("g:") ? c.accountId === fromCal?.accountId : !c.id.startsWith("g:")))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title === c.account ? c.title : `${c.account}・${c.title}`}
+                      </option>
+                    ))}
+                </select>
+                {writable && !timeLocked && <span className="cal-chev" aria-hidden="true">▾</span>}
+              </div>
+              {switched && <span className="muted small">{crossAccount ? `保存すると「${cal?.account ?? ""}」に作り直し、元の予定を消します` : "保存すると、このカレンダーへ移します"}</span>}
+              {e.alsoIn && e.alsoIn.length > 0 && <span className="muted small">ほかに入っているカレンダー：{e.alsoIn.join("、")}</span>}
+              {!writable && !timeLocked && cal && !cal.writable && <span className="muted small">このカレンダーは読むだけです。</span>}
+            </Row>
+            <Row icon="busy" label="予定あり／空き">
+              <select className="cal-bare cal-select" value={e.busy === false ? "free" : "busy"} disabled={!writable} aria-label="予定あり／空き" onChange={(x) => setE({ ...e, busy: x.target.value === "busy" })}>
+                <option value="busy">予定あり</option>
+                <option value="free">空き</option>
+              </select>
+            </Row>
+            <Row icon="bell" label="リマインダー">
+              <select
+                className="cal-bare cal-select"
+                value={e.reminder === null || e.reminder === undefined ? (isGoogle ? "default" : "-1") : String(e.reminder)}
+                disabled={!writable}
+                aria-label="リマインダー"
+                onChange={(x) => setE({ ...e, reminder: x.target.value === "default" ? null : Number(x.target.value) })}
+              >
+                {remOpts.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            {!isNew && (
+              <Row icon="rec" label="記録">
+                <LinkRow event={e} meetingId={meetingId} meetings={meetings} onOpenMeeting={onOpenMeeting} onDone={() => (onLinked?.(), onClose())} />
+                {!meetingId && live && !isWeb && (
+                  <div className="cal-when">
+                    <button type="button" className="btn btn-sm" onClick={() => onStart(e, false)}>
+                      記録する
+                    </button>
+                    {e.url && (
+                      <button type="button" className="btn btn-sm" onClick={() => onStart(e, true)}>
+                        ボットを呼ぶ
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!meetingId && !(live && !isWeb) && !hasLinkCands(e, meetings) && <span className="muted small">まだありません</span>}
+              </Row>
+            )}
+          </div>
+          {!isNew && e.myResponse && !e.organizerIsSelf && (
+            <div className="cal-rsvp-row">
+              <span className="small">参加しますか？</span>
+              <span style={{ flex: 1 }} />
+              {(
+                [
+                  ["accepted", "はい"],
+                  ["declined", "いいえ"],
+                  ["tentative", "未定"],
+                ] as const
+              ).map(([v, l]) => (
+                <button key={v} type="button" className={`btn btn-sm${e.myResponse === v ? " btn-primary" : ""}`} onClick={() => void rsvp(v)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          )}
+          {writable && (
+            <div className="cal-panel-actions">
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy || (!dirty && !isNew) || !e.title.trim()} onClick={() => void save()}>
+                {busy ? "保存しています…" : isNew ? "作る" : "保存"}
+              </button>
+              {!isNew && (
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void remove()}>
+                  消す
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </aside>
+  );
+}
+
+const IC: Record<string, string> = {
+  clock: "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8ZM8 4.6V8l2.3 1.5",
+  repeat: "M11.5 2.5 13.5 4.5 11.5 6.5M2.5 7.5V6.5a2 2 0 0 1 2-2h9M4.5 13.5 2.5 11.5 4.5 9.5M13.5 8.5v1a2 2 0 0 1-2 2h-9",
+  people: "M6 7.2a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8ZM1.8 13.6c.4-2.4 2.1-3.8 4.2-3.8s3.8 1.4 4.2 3.8M10.6 2.6a2.3 2.3 0 0 1 0 4.4M12 9.9c1.2.5 2 1.7 2.2 3.7",
+  video: "M2 4.5h8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM11 7l4-2.2v6.4L11 9",
+  pin: "M8 14.5s4.6-4.3 4.6-7.9A4.6 4.6 0 0 0 3.4 6.6c0 3.6 4.6 7.9 4.6 7.9ZM8 8.3a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z",
+  text: "M2.5 3.5h11M2.5 6.5h11M2.5 9.5h11M2.5 12.5h7",
+  calendar: "M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3",
+  busy: "M2 5h12v8H2zM5.8 5V3.4h4.4V5M2 8.6h12",
+  bell: "M4 11V7.2a4 4 0 0 1 8 0V11l1.2 1.4H2.8ZM6.6 14h2.8",
+  rec: "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8ZM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z",
+  open: "M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5H7",
+};
+function Ic({ n }: { n: keyof typeof IC }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={IC[n]} />
+    </svg>
+  );
+}
+/** Notion のような 1 行：左にアイコン、右に中身（枠なし） */
+function Row({ icon, label, children }: { icon: keyof typeof IC; label: string; children: ReactNode }) {
+  return (
+    <div className="cal-prop" role="group" aria-label={label}>
+      <span className="cal-prop-ic" title={label}>
+        <Ic n={icon} />
+      </span>
+      <div className="cal-prop-body">{children}</div>
+    </div>
+  );
+}
+/** 中身に合わせて高さが伸びる、枠なしの入力 */
+function AutoText({ value, disabled, placeholder, onChange }: { value: string; disabled?: boolean; placeholder?: string; onChange: (v: string) => void }) {
+  const r = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = r.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
+  }, [value]);
+  return <textarea ref={r} className="cal-bare cal-notes" rows={1} value={value} disabled={disabled} placeholder={placeholder} onChange={(x) => onChange(x.target.value)} />;
+}
+/** 長さ：45分・1時間30分・8時間 */
+export function fmtDur(min: number): string {
+  if (!(min > 0)) return "";
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? `${h}時間${m ? `${m}分` : ""}` : `${m}分`;
+}
+/** この端末の時間帯：GMT+9 Tokyo */
+function tzLabel(): { label: string; name: string } {
+  const off = -new Date().getTimezoneOffset();
+  const h = Math.trunc(off / 60);
+  const m = Math.abs(off % 60);
+  let name = "";
+  try {
+    name = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    /* */
+  }
+  const city = name.split("/").pop()?.replace(/_/g, " ") ?? "";
+  return { label: `GMT${off >= 0 ? "+" : "-"}${Math.abs(h)}${m ? `:${p2(m)}` : ""}${city ? ` ${city}` : ""}`, name };
+}
+function reminderOptions(google: boolean, cur: number | null | undefined): [string, string][] {
+  const base: [string, string][] = [
+    ...(google ? ([["default", "カレンダーの既定"]] as [string, string][]) : []),
+    ["-1", "なし"],
+    ["0", "予定の時刻"],
+    ["5", "5分前"],
+    ["10", "10分前"],
+    ["15", "15分前"],
+    ["30", "30分前"],
+    ["60", "1時間前"],
+    ["1440", "1日前"],
+  ];
+  if (typeof cur === "number" && !base.some(([v]) => v === String(cur))) base.push([String(cur), cur % 1440 === 0 ? `${cur / 1440}日前` : cur % 60 === 0 ? `${cur / 60}時間前` : `${cur}分前`]);
+  return base;
+}
+const hasLinkCands = (ev: MacEvent, meetings: CalendarItem[]) => meetings.some((m) => m.meetingId && new Date(m.start).toDateString() === new Date(ev.start).toDateString());
+
+/** 17.17 Google と直接つないだアカウント：つなぐ・つなぎ直す・外す */
+function GoogleAccounts({ mac }: { mac: MacState }) {
+  const [busy, setBusy] = useState(false);
+  const connect = async (hint?: string) => {
+    setBusy(true);
+    try {
+      await api.googleConnect(hint);
+      toast("ブラウザで Google にログインして許可してください。終わったら myrec に戻ると出ます", undefined);
+    } catch (e) {
+      toast(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (a: GoogleAccount) => {
+    if (!(await askConfirm(`${a.email} を myrec から外しますか？（Google カレンダーの予定は消えません）`, { ok: "外す", danger: true }))) return;
+    try {
+      await api.googleDisconnect(a.id);
+      toast(`${a.email} を外しました`);
+      mac.reload();
+    } catch (e) {
+      toast(errorMessage(e));
+    }
+  };
+  return (
+    <div className="cal-google">
+      <div className="cal-google-head">Google と直接つなぐ</div>
+      {mac.google.accounts.map((a) => (
+        <div key={a.id} className="cal-google-row">
+          <span className="cal-side-name" title={a.email}>
+            {a.email}
+          </span>
+          {a.broken ? (
+            <button type="button" className="btn btn-sm" onClick={() => void connect(a.email)}>
+              つなぎ直す
+            </button>
+          ) : (
+            <button type="button" className="cal-google-x" aria-label={`${a.email} を外す`} title="外す" onClick={() => void remove(a)}>
+              ×
+            </button>
+          )}
+        </div>
+      ))}
+      {mac.google.errors.length > 0 && <p className="error-text small" style={{ margin: "4px 6px" }}>{mac.google.errors.map((x) => x.message).join(" / ")}</p>}
+      {mac.google.configured ? (
+        <button type="button" className="btn btn-sm cal-google-add" disabled={busy} onClick={() => void connect()}>
+          ＋ Google アカウントをつなぐ
+        </button>
+      ) : (
+        <p className="muted small" style={{ margin: "4px 6px", lineHeight: 1.6 }}>
+          管理者がブラウザ版の設定の「Google カレンダー」を入れると、Google アカウントを直接つなげます（参加者の招待・Meet・出欠も使えます）。
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 17.17 参加者のいる Google の予定を保存・削除するとき、Google と同じく「招待メールを送るか」を聞く。null は取りやめ */
+export function askSendUpdates(kind: "save" | "delete", attendees: MacEvent["attendees"], ownEmail?: string): Promise<SendUpdates | null> {
+  const guests = attendees.filter((a) => a.email && !a.self);
+  if (!guests.length) return Promise.resolve("none");
+  const dom = (e: string) => e.split("@")[1]?.toLowerCase() ?? "";
+  const mine = ownEmail ? dom(ownEmail) : dom(attendees.find((a) => a.self || a.organizer)?.email ?? "");
+  const external = mine ? guests.filter((g) => dom(g.email!) !== mine).length : 0;
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = "confirm send-ask";
+    const title = kind === "delete" ? "ゲストにキャンセルのお知らせを送りますか？" : "Google カレンダーのゲストに招待メールを送りますか？";
+    const body = kind === "delete" ? `この予定には ${guests.length} 人のゲストがいます。` : `この予定には ${guests.length} 人のゲストがいます。変更をメールで知らせますか？`;
+    d.innerHTML = `<h2></h2><p></p><div class="dialog-actions" style="flex-wrap:wrap"></div>`;
+    d.querySelector("h2")!.textContent = title;
+    d.querySelector("p")!.textContent = body;
+    const box = d.querySelector(".dialog-actions")!;
+    const done = (v: SendUpdates | null) => {
+      d.close();
+      d.remove();
+      resolve(v);
+    };
+    const btn = (label: string, v: SendUpdates | null, primary = false) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `btn btn-md${primary ? " btn-primary" : ""}`;
+      b.textContent = label;
+      b.onclick = () => done(v);
+      box.appendChild(b);
+    };
+    btn("戻る", null);
+    btn("送らない", "none");
+    if (external > 0 && external < guests.length) btn("社外のゲストにだけ送る", "externalOnly");
+    btn("送る", "all", true);
+    d.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      done(null);
+    });
+    document.body.appendChild(d);
+    d.showModal();
+  });
+}
+
+/** 17.18 予定と記録の紐付け：結び付いていれば「記録を開く」「紐付けを外す」、なければその日の記録から選んで「紐付ける」 */
+function LinkRow({ event, meetingId, meetings, onOpenMeeting, onDone }: { event: MacEvent; meetingId: string | null; meetings: CalendarItem[]; onOpenMeeting: (id: string) => void; onDone: () => void }) {
+  const [pick, setPick] = useState("");
+  const day = new Date(event.start).toDateString();
+  // 予定と同じ日の記録。時刻が近い順
+  const cands = meetings
+    .filter((m) => m.meetingId && new Date(m.start).toDateString() === day)
+    .sort((a, b) => Math.abs(new Date(a.start).getTime() - new Date(event.start).getTime()) - Math.abs(new Date(b.start).getTime() - new Date(event.start).getTime()));
+  const linkVal = { id: event.id, uid: event.uid ?? null, calendarId: event.calendarId, title: event.title, start: event.start, end: event.end };
+  const link = async (mid: string) => {
+    try {
+      await api.setMeetingExtra(mid, "calendarEvent", linkVal);
+      toast("記録と紐付けました");
+      onDone();
+    } catch (e) {
+      toast(`紐付けられませんでした：${errorMessage(e)}`);
+    }
+  };
+  const unlink = async () => {
+    if (!meetingId) return;
+    try {
+      await api.setMeetingExtra(meetingId, "calendarEvent", { detached: true });
+      toast("紐付けを外しました");
+      onDone();
+    } catch (e) {
+      toast(errorMessage(e));
+    }
+  };
+  const hm2 = (iso: string) => `${p2(new Date(iso).getHours())}:${p2(new Date(iso).getMinutes())}`;
+  if (meetingId) {
+    return (
+      <div className="cal-link">
+        <span className="cal-link-dot" aria-hidden="true" />
+        <span className="small" style={{ flex: 1 }}>
+          記録あり
+        </span>
+        <button type="button" className="btn btn-sm" onClick={() => onOpenMeeting(meetingId)}>
+          記録を開く
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => void unlink()} title="この予定と記録の結び付けを外す">
+          紐付けを外す
+        </button>
+      </div>
+    );
+  }
+  if (!cands.length) return null;
+  return (
+    <div className="cal-link">
+      <select className="select" value={pick} onChange={(x) => setPick(x.target.value)} aria-label="紐付ける記録">
+        <option value="">記録と紐付ける…</option>
+        {cands.map((m) => (
+          <option key={m.id} value={m.meetingId!}>
+            {hm2(m.start)} {m.title}
+            {m.link && !m.link.detached ? "（ほかの予定と紐付け済み）" : ""}
+          </option>
+        ))}
+      </select>
+      <button type="button" className="btn btn-sm" disabled={!pick} onClick={() => void link(pick)}>
+        紐付ける
+      </button>
+    </div>
+  );
+}
+
+/** 17.20 繰り返しの予定を直す・消す・動かすとき、Google と同じく範囲を聞く。Mac の予定は「この予定」「これ以降」だけ。null は取りやめ */
+export function askRepeatScope(kind: "save" | "delete", google: boolean): Promise<RepeatScope | null> {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = "confirm send-ask";
+    d.innerHTML = `<h2></h2><div class="repeat-opts" role="radiogroup"></div><div class="dialog-actions"></div>`;
+    d.querySelector("h2")!.textContent = kind === "delete" ? "繰り返しの予定の削除" : "繰り返しの予定の変更";
+    const opts = d.querySelector(".repeat-opts")!;
+    const choices: [RepeatScope, string][] = [
+      ["this", "この予定"],
+      ["following", "これ以降のすべての予定"],
+      ...(google ? ([["all", "すべての予定"]] as [RepeatScope, string][]) : []),
+    ];
+    let picked: RepeatScope = "this";
+    choices.forEach(([v, label], i) => {
+      const l = document.createElement("label");
+      l.className = "check";
+      const r = document.createElement("input");
+      r.type = "radio";
+      r.name = "repeat-scope";
+      r.checked = i === 0;
+      r.onchange = () => (picked = v);
+      const t = document.createElement("span");
+      t.textContent = label;
+      l.append(r, t);
+      opts.appendChild(l);
+    });
+    const done = (v: RepeatScope | null) => {
+      d.close();
+      d.remove();
+      resolve(v);
+    };
+    const box = d.querySelector(".dialog-actions")!;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-md";
+    cancel.textContent = "キャンセル";
+    cancel.onclick = () => done(null);
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "btn btn-md btn-primary";
+    ok.textContent = "OK";
+    ok.onclick = () => done(picked);
+    box.append(cancel, ok);
+    d.addEventListener("cancel", (x) => {
+      x.preventDefault();
+      done(null);
+    });
+    document.body.appendChild(d);
+    d.showModal();
+    ok.focus();
+  });
+}
+
+/** 予定を消す前に聞くこと（繰り返しの範囲・ゲストへの知らせ・確認）。null は取りやめ */
+export async function planDelete(e: MacEvent, ownEmail?: string): Promise<{ scope: RepeatScope; send?: SendUpdates } | null> {
+  const isGoogle = e.calendarId.startsWith("g:");
+  const others = e.attendees.some((a) => a.email && !a.self);
+  let scope: RepeatScope = "this";
+  if (e.recurring) {
+    const sc = await askRepeatScope("delete", isGoogle);
+    if (!sc) return null;
+    scope = sc;
+  }
+  if (isGoogle && others) {
+    const s2 = await askSendUpdates("delete", e.attendees, ownEmail);
+    if (s2 === null) return null;
+    return { scope, send: s2 };
+  }
+  // 繰り返しの範囲を聞いたときは、それを確認とみなす
+  if (!e.recurring && !(await askConfirm(others ? `「${e.title || "（題名なし）"}」を消します。参加者に知らせが届くことがあります。消しますか？` : `「${e.title || "（題名なし）"}」を消しますか？`, { title: "予定を消す", ok: "消す", danger: true }))) return null;
+  return { scope };
+}
+
+/** Google カレンダーのメモ欄（HTML）を、読める文にする。HTML でなければそのまま */
+export function htmlToText(s: string): string {
+  if (!s || !/<\/?[a-z][^>]*>/i.test(s)) return s ?? "";
+  try {
+    const html = s
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|blockquote|li|h[1-6]|tr)>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "・");
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return (doc.body.textContent ?? "").replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  } catch {
+    return s.replace(/<[^>]+>/g, "");
+  }
+}
