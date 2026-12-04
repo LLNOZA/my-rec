@@ -117,6 +117,24 @@ export function migrateStore(db: SqlDb): void {
     /* もうある */
   }
   migrateUsers(db);
+  // 17.43 会議の目録（一覧・検索用）・開始日時・大きさ。文書をまるごと読まずに一覧を作るため
+  for (const col of ["meta TEXT", "started_at TEXT", "bytes INTEGER"]) {
+    try {
+      db.exec(`ALTER TABLE sync_docs ADD COLUMN ${col}`);
+    } catch {
+      /* もうある */
+    }
+  }
+  // 開始日時と大きさは SQL だけで埋められる（JS に読み込まない）。目録は使うときに 1 件ずつ埋める（mcp.ts の ensureMeta）
+  db.exec("UPDATE sync_docs SET started_at = json_extract(data, '$.meeting.startedAt'), bytes = LENGTH(data) WHERE started_at IS NULL AND data IS NOT NULL AND json_valid(data)");
+  db.exec(`CREATE INDEX IF NOT EXISTS sync_docs_user_started ON sync_docs(user_id, started_at);
+    CREATE INDEX IF NOT EXISTS sync_docs_user_updated ON sync_docs(user_id, updated_at);
+    CREATE INDEX IF NOT EXISTS bots_meeting ON bots(meeting_id);
+    CREATE INDEX IF NOT EXISTS bots_status ON bots(status);`);
+  // 増え続ける表を片づける（Recall の通知の控えは 30 日、止めたトークンは 90 日）
+  const ago = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
+  db.prepare("DELETE FROM webhook_events WHERE received_at < ?").run(ago(30));
+  db.prepare("DELETE FROM tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?").run(ago(90));
 }
 
 /** device：Mac アプリ、web：ブラウザ版、mcp：ほかの AI から会議を読むだけ（14章） */

@@ -90,7 +90,7 @@ export function loadIndex(db: SqlDb, uid: string): IndexEntry[] {
         json_extract(data, '$.summaryData.overview') AS overview, substr(json_extract(data, '$.summary'), 1, 800) AS summary, substr(json_extract(data, '$.minutes.text'), 1, 800) AS minutes,
         substr(json_extract(data, '$.notes'), 1, 300) AS notes, json_array_length(data, '$.utterances') AS n, substr(COALESCE(${firstUtts}, ''), 1, 300) AS head
        FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL
-       ORDER BY json_extract(data, '$.meeting.startedAt') DESC LIMIT ${INDEX_MAX}`,
+       ORDER BY started_at DESC LIMIT ${INDEX_MAX}`,
     )
     .all(uid) as any[];
   return rows

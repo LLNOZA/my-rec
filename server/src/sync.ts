@@ -9,6 +9,28 @@ import { HttpError } from "./service.ts";
 export const MAX_DOC_BYTES = 1_900_000;
 export const MAX_PUSH_DOCS = 50;
 export const MAX_PULL_DOCS = 200;
+/** 1 回の pull で返す文書の大きさの上限（少なくとも 1 件は返す）。大きな会議が 200 件だと 40MB を超え、サーバーのメモリ（128MB）があふれた */
+export const MAX_PULL_BYTES = 4_000_000;
+
+/** 17.43 一覧・検索用の小さな目録（文書を書くたびに作る）。会議の一覧のために、全部の文書を読まずに済む */
+export type DocMeta = { title: string; startedAt: string; endedAt: string | null; people: string[]; utterances: number; hasNotes: boolean; hasSummary: boolean; find: string };
+export function docMeta(doc: any): DocMeta {
+  const m = doc?.meeting ?? {};
+  const people = [...(doc?.organizer?.name ? [doc.organizer.name] : []), ...((Array.isArray(doc?.participants) ? doc.participants : []) as any[]).map((p) => p?.name)].filter((x): x is string => typeof x === "string" && !!x);
+  const utts = Array.isArray(doc?.utterances) ? doc.utterances : [];
+  const notes = typeof doc?.notes === "string" ? doc.notes : "";
+  const summary = typeof doc?.summary === "string" ? doc.summary : "";
+  return {
+    title: typeof m.title === "string" ? m.title : "",
+    startedAt: typeof m.startedAt === "string" ? m.startedAt : "",
+    endedAt: typeof m.endedAt === "string" ? m.endedAt : null,
+    people,
+    utterances: utts.filter((u: any) => !u?.hiddenReason && typeof u?.text === "string" && u.text.trim()).length,
+    hasNotes: !!notes.trim(),
+    hasSummary: !!doc?.summary,
+    find: [m.title ?? "", notes, summary, ...people].join("\n").toLowerCase(),
+  };
+}
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export interface PushDoc {
@@ -99,11 +121,13 @@ export class SyncStore {
       }
       const seq = this.nextSeq();
       const now = new Date(this.now()).toISOString();
+      const meta = data === null ? null : docMeta(d.data);
       this.db.prepare(
-        `INSERT INTO sync_docs (id, seq, deleted, data, updated_at, token_id, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sync_docs (id, seq, deleted, data, updated_at, token_id, user_id, meta, started_at, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, deleted = excluded.deleted, data = excluded.data,
-           updated_at = excluded.updated_at, token_id = excluded.token_id, user_id = excluded.user_id`,
-      ).run(d.id, seq, d.deleted ? 1 : 0, data, now, tokenId, userId);
+           updated_at = excluded.updated_at, token_id = excluded.token_id, user_id = excluded.user_id,
+           meta = excluded.meta, started_at = excluded.started_at, bytes = excluded.bytes`,
+      ).run(d.id, seq, d.deleted ? 1 : 0, data, now, tokenId, userId, meta && JSON.stringify(meta), meta?.startedAt ?? null, data?.length ?? null);
       if (d.deleted) deletedIds.push(d.id);
       results.push({ id: d.id, ok: true, seq });
     }
@@ -122,27 +146,36 @@ export class SyncStore {
     const data = JSON.stringify(doc);
     if (new TextEncoder().encode(data).length > MAX_DOC_BYTES) return true; // 呼んだ側が大きすぎを知らせる
     const seq = this.nextSeq();
-    this.db.prepare("UPDATE sync_docs SET seq = ?, data = ?, updated_at = ?, token_id = ? WHERE id = ?").run(seq, data, new Date(this.now()).toISOString(), tokenId, id);
+    const meta = docMeta(doc);
+    this.db.prepare("UPDATE sync_docs SET seq = ?, data = ?, updated_at = ?, token_id = ?, meta = ?, started_at = ?, bytes = ? WHERE id = ?")
+      .run(seq, data, new Date(this.now()).toISOString(), tokenId, JSON.stringify(meta), meta.startedAt, data.length, id);
     return true;
   }
 
   /** since より新しい文書を、版の順に返す。 */
   pull(userId: string, since: number, limit: number): { docs: PulledDoc[]; last: number; more: boolean } {
     const n = Math.max(1, Math.min(MAX_PULL_DOCS, Math.floor(limit) || MAX_PULL_DOCS));
-    const rows = this.db.prepare("SELECT id, seq, deleted, data, updated_at FROM sync_docs WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?")
-      .all(userId, since, n + 1) as unknown as DocRow[];
-    const more = rows.length > n;
-    const page = rows.slice(0, n);
-    const docs = page.map((r) => ({
-      id: r.id, seq: Number(r.seq), deleted: r.deleted === 1, updatedAt: r.updated_at,
-      data: r.data === null ? null : JSON.parse(r.data),
-    }));
+    // 先に大きさだけ見て、MAX_PULL_BYTES に収まる所までを返す（少なくとも 1 件）。残りは more: true で次の pull に回す
+    const heads = this.db.prepare("SELECT id, LENGTH(data) AS len FROM sync_docs WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(userId, since, n + 1) as { id: string; len: number | null }[];
+    let size = 0, take = 0;
+    for (; take < Math.min(n, heads.length); take++) {
+      const len = Number(heads[take].len ?? 0);
+      if (take > 0 && size + len > MAX_PULL_BYTES) break;
+      size += len;
+    }
+    const more = heads.length > take;
+    const get = this.db.prepare("SELECT id, seq, deleted, data, updated_at FROM sync_docs WHERE id = ?");
+    const docs = heads.slice(0, take).map((h) => {
+      const r = get.get(h.id) as DocRow;
+      return { id: r.id, seq: Number(r.seq), deleted: r.deleted === 1, updatedAt: r.updated_at, data: r.data === null ? null : JSON.parse(r.data) };
+    });
     return { docs, last: docs.length ? docs[docs.length - 1].seq : since, more };
   }
 
   /** 保存している会議の数と大きさ（設定画面の表示用）。 */
   stats(userId: string): { meetings: number; bytes: number; seq: number } {
-    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)), 0) AS b FROM sync_docs WHERE deleted = 0 AND user_id = ?").get(userId) as { n: number; b: number };
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(bytes, LENGTH(data))), 0) AS b FROM sync_docs WHERE deleted = 0 AND user_id = ?").get(userId) as { n: number; b: number };
     return { meetings: Number(r.n), bytes: Number(r.b), seq: this.currentSeq() };
   }
 }

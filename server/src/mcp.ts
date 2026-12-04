@@ -2,6 +2,7 @@
 // Streamable HTTP の最小限：POST に JSON-RPC を受け、JSON で返す（セッションも SSE も使わない）。
 // 中身はそのユーザーの同期した会議（sync_docs）。17.38「書き込みも許す」トークンだけ書く道具（mcpwrite.ts）も使える。
 import type { SqlDb } from "./sql.ts";
+import { docMeta, type DocMeta } from "./sync.ts";
 import type { Google } from "./google.ts";
 import { WRITE_TOOLS, WRITE_CAL_TOOLS, callWriteTool, callWriteCalTool, type WriteCtx } from "./mcpwrite.ts";
 
@@ -122,18 +123,35 @@ function rpcError(id: unknown, code: number, message: string) {
   return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
 }
 
-function loadDocs(db: SqlDb, userId: string): Doc[] {
-  const rows = db.prepare("SELECT data FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL").all(userId) as { data: string }[];
-  const docs: Doc[] = [];
-  for (const r of rows) {
+/**
+ * 17.43 会議の目録（新しい順）。文書そのものは読まない。
+ * 以前は全部の会議を一度に読んでいたので、長い会議が数百あるとサーバーのメモリ（128MB）を超えた。
+ * 目録がまだない会議（17.43 より前に置いたもの）は、ここで 1 件ずつ作って残す
+ */
+function loadMetas(db: SqlDb, userId: string): (DocMeta & { id: string })[] {
+  const missing = db.prepare("SELECT id FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL AND meta IS NULL").all(userId) as { id: string }[];
+  const get = db.prepare("SELECT data FROM sync_docs WHERE id = ?");
+  const put = db.prepare("UPDATE sync_docs SET meta = ?, started_at = ?, bytes = ? WHERE id = ?");
+  for (const { id } of missing) {
+    const r = get.get(id) as { data: string | null } | undefined;
+    if (!r?.data) continue;
     try {
-      const d = JSON.parse(r.data) as Doc;
-      if (d?.meeting?.id) docs.push(d);
+      const m = docMeta(JSON.parse(r.data));
+      put.run(JSON.stringify(m), m.startedAt, r.data.length, id);
     } catch {
       /* 壊れた文書は飛ばす */
     }
   }
-  return docs.sort((a, b) => (b.meeting.startedAt ?? "").localeCompare(a.meeting.startedAt ?? ""));
+  const rows = db.prepare("SELECT id, meta FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL AND meta IS NOT NULL ORDER BY started_at DESC").all(userId) as { id: string; meta: string }[];
+  const out: (DocMeta & { id: string })[] = [];
+  for (const r of rows) {
+    try {
+      out.push({ ...(JSON.parse(r.meta) as DocMeta), id: r.id });
+    } catch {
+      /* 飛ばす */
+    }
+  }
+  return out;
 }
 
 function loadDoc(db: SqlDb, userId: string, id: string): Doc | null {
@@ -196,14 +214,16 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json) {
       const to = str("to") ? Date.parse(str("to")) : Infinity;
       if (Number.isNaN(from) || Number.isNaN(to)) return toolError("from / to は ISO 8601 の日時で指定してください（例 2026-11-01）");
       const limit = Math.max(1, int("limit", 20, 100));
-      const hits = loadDocs(db, userId).filter((d) => {
-        const t = Date.parse(d.meeting.startedAt);
+      const hits = loadMetas(db, userId).filter((m) => {
+        const t = Date.parse(m.startedAt);
         if (!(t >= from && t < to)) return false;
-        if (!q) return true;
-        const hay = [d.meeting.title, d.notes ?? "", d.summary ?? "", ...people(d)].join("\n").toLowerCase();
-        return hay.includes(q);
+        return !q || m.find.includes(q);
       });
-      const meetings = hits.slice(0, limit).map(summaryOf);
+      const meetings = hits.slice(0, limit).map((m) => ({
+        id: m.id, title: m.title, startedAt: m.startedAt, endedAt: m.endedAt,
+        durationMin: m.endedAt && Number.isFinite(Date.parse(m.startedAt)) ? Math.round((Date.parse(m.endedAt) - Date.parse(m.startedAt)) / 60000) : null,
+        utterances: m.utterances, participants: m.people, hasNotes: m.hasNotes, hasSummary: m.hasSummary,
+      }));
       const lines = meetings.map((m) => `- ${m.title}（id: ${m.id}）${m.startedAt}${m.durationMin != null ? `・${m.durationMin}分` : ""}・発言 ${m.utterances}件${m.participants.length ? `・${m.participants.join("、")}` : ""}`);
       return text(meetings.length ? `${hits.length}件中 ${meetings.length}件\n${lines.join("\n")}` : "該当する会議はありません。", { total: hits.length, meetings });
     }
@@ -248,7 +268,16 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json) {
       if (!q) return toolError("query を入れてください");
       const limit = Math.max(1, int("limit", 50, 200));
       const hits: { meetingId: string; title: string; startedAt: string; at: string; speaker: string; text: string }[] = [];
-      for (const d of loadDocs(db, userId)) {
+      // 文字を含む会議だけを SQL で選び（文書を JS に読み込まない）、1 件ずつ読む
+      // SQLite の lower は英字だけ。全角の英字など、大文字・小文字のある英字以外を含むときは絞らず全部を 1 件ずつ見る
+      const orig = str("query").trim();
+      const all = /[^\x00-\x7f]/.test(orig) && orig !== q ? 1 : 0;
+      const raw = JSON.stringify(q).slice(1, -1);
+      const ids = db.prepare("SELECT id FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL AND (? = 1 OR instr(lower(data), ?) > 0) ORDER BY started_at DESC")
+        .all(userId, all, raw) as { id: string }[];
+      for (const { id } of ids) {
+        const d = loadDoc(db, userId, id);
+        if (!d) continue;
         for (const u of visible(d)) {
           if (u.text.toLowerCase().includes(q)) {
             hits.push({ meetingId: d.meeting.id, title: d.meeting.title, startedAt: d.meeting.startedAt, at: clock(u.startMs), speaker: speaker(u), text: u.text.trim() });
