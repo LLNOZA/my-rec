@@ -30,6 +30,12 @@ function useNow(intervalMs = 1000) {
   return now;
 }
 
+/** 17.43 経過時間。1 秒ごとに変わるのはここだけ（以前は画面ぜんたいと字幕の一覧を毎秒描き直していた） */
+function Elapsed({ since }: { since: string }) {
+  const now = useNow();
+  return <>{hms((now - new Date(since).getTime()) / 1000)}</>;
+}
+
 /** 音量メーター（10回/秒で更新されるので、ここだけで再描画する） */
 function Levels({ meetingId, run }: { meetingId: string; run: TranscriptionRun }) {
   const [lv, setLv] = useState({ mic: 0, browser: 0 });
@@ -93,7 +99,6 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   const [busy, setBusy] = useState<string | null>(null);
   const [botUrl, setBotUrl] = useState(meeting.meetingUrl ?? "");
   const [botForm, setBotForm] = useState(false);
-  const now = useNow();
   const [consentDialog, askConsent] = useConsent();
 
   // ---- 印とメモ（P0）：同期で他の端末にも届く ----
@@ -257,17 +262,20 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     );
 
   const start = new Date(meeting.startedAt);
-  const elapsed = (now - start.getTime()) / 1000;
 
   // ---- ボットの表示 ----
   const stepIdx = BOT_STEPS.indexOf(bot.state as (typeof BOT_STEPS)[number]);
   const botActive = stepIdx >= 0;
-  let botMsg = "";
+  let botMsg: React.ReactNode = "";
   if (bot.state === "preparing") botMsg = "参加の準備をしています";
   else if (bot.state === "waiting") botMsg = "主催者の入室許可を待っています";
   else if (bot.state === "joined") botMsg = "入室済み・まだ録音していません";
   else if (bot.state === "recording" && bot.recordingStartedAt)
-    botMsg = `${hms((now - new Date(bot.recordingStartedAt).getTime()) / 1000)} ・ ${hm(bot.recordingStartedAt)} から保存`;
+    botMsg = (
+      <>
+        <Elapsed since={bot.recordingStartedAt} /> ・ {hm(bot.recordingStartedAt)} から保存
+      </>
+    );
   else if (bot.state === "ingesting") botMsg = "録音を取り込んでいます";
   else if (bot.state === "done") botMsg = "録音を取り込みました";
 
@@ -451,7 +459,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
           />
         </h1>
         <span className="meta">
-          開始 {hm(meeting.startedAt)} ・ 経過 {hms(elapsed)}
+          開始 {hm(meeting.startedAt)} ・ 経過 <Elapsed since={meeting.startedAt} />
         </span>
         {transcribing ? (
           <span className="rec-ind" role="status">

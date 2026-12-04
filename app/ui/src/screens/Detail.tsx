@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InlineTitle, type InlineTitleHandle } from "../components/InlineTitle";
 import { api, audioSrc, errorMessage, isTauri, isWeb, on } from "../api";
 import type { BotSession, ExportFormat, Gap, Highlight, MediaRef, MeetingDetail, MeetingExtra, Utterance, SummaryData } from "../types";
@@ -257,7 +257,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   const sorted = useMemo(() => utts.filter((u) => !isNoiseText(u.text)).sort((a, b) => a.startMs - b.startMs), [utts]);
   const hiddenCount = sorted.filter((u) => u.hidden).length;
   // ---- 話者（17.2）：同じ話者・同じ名前の発言をまとめる。名前を押すと、まとめて直せる ----
-  const names = initial.speakerNames ?? {};
+  const names = useMemo(() => initial.speakerNames ?? {}, [initial.speakerNames]);
   const nameOf = (u: Utterance) => names[u.id] || null;
   const keyOf = (u: Utterance) => `${u.speaker}|${nameOf(u) ?? ""}`;
   const labelOf = (u: Utterance) => nameOf(u) ?? speakerLabel(u.speaker);
@@ -309,12 +309,60 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   const [q, setQ] = useState("");
   const [qi, setQi] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
-  const shown = sorted.filter((u) => (showHidden || !u.hidden) && (filter === "all" || keyOf(u) === filter));
+  // 17.43 再生中は 1 秒に 4 回描き直すので、ここは覚えておく（毎回全部をなめない）
+  const shown = useMemo(() => sorted.filter((u) => (showHidden || !u.hidden) && (filter === "all" || keyOf(u) === filter)), [sorted, showHidden, filter, names]); // eslint-disable-line react-hooks/exhaustive-deps
   const qHits = useMemo(() => {
     const t = q.trim().toLowerCase();
     return t ? shown.filter((u) => u.text.toLowerCase().includes(t) || labelOf(u).toLowerCase().includes(t)).map((u) => u.id) : [];
   }, [q, shown]); // eslint-disable-line react-hooks/exhaustive-deps
   const curHit = qHits.length ? qHits[Math.min(qi, qHits.length - 1)] : null;
+  // 17.43 行と行の間に入る「途切れ」と画像を、1 回の通り抜けで行ごとに分けておく（行ごとに全部を filter しない）
+  const buckets = useMemo(() => {
+    const m = new Map<string, { gaps: Gap[]; caps: typeof captures }>();
+    let gi = 0, ci = 0;
+    const gs = [...gaps].sort((a, b) => a.startMs - b.startMs);
+    const cs = [...captures].sort((a, b) => a.ms - b.ms);
+    let prev = -Infinity;
+    for (const u of shown) {
+      while (gi < gs.length && gs[gi].startMs <= prev) gi++;
+      while (ci < cs.length && cs[ci].ms <= prev) ci++;
+      const g0 = gi, c0 = ci;
+      while (gi < gs.length && gs[gi].startMs <= u.startMs) gi++;
+      while (ci < cs.length && cs[ci].ms <= u.startMs) ci++;
+      if (gi > g0 || ci > c0) m.set(u.id, { gaps: gs.slice(g0, gi), caps: cs.slice(c0, ci) });
+      prev = u.startMs;
+    }
+    return m;
+  }, [shown, gaps, captures]);
+  // 行に渡す操作。中身は毎回入れ替えるが、渡す入れ物は同じ（行が描き直さずに済む）
+  const rowActRef = useRef<RowAct | null>(null);
+  rowActRef.current = {
+    register: (id, el) => {
+      if (el) rowRefs.current.set(id, el);
+      else rowRefs.current.delete(id);
+    },
+    seek: (sec) => {
+      setFollowPaused(false);
+      player.seek(sec, true);
+    },
+    rename: (u) => setRenaming(groups.find((g) => g.key === keyOf(u)) ?? { key: keyOf(u), speaker: u.speaker, name: nameOf(u), label: labelOf(u), count: 1 }),
+    edit: (u) => {
+      setDraft(u.text);
+      setEditing(u.id);
+    },
+    setDraft: (t) => setDraft(t),
+    cancel: () => setEditing(null),
+    save: (u) => void saveEdit(u),
+  };
+  const rowAct = useMemo<RowAct>(() => ({
+    register: (id, el) => rowActRef.current!.register(id, el),
+    seek: (sec) => rowActRef.current!.seek(sec),
+    rename: (u) => rowActRef.current!.rename(u),
+    edit: (u) => rowActRef.current!.edit(u),
+    setDraft: (t) => rowActRef.current!.setDraft(t),
+    cancel: () => rowActRef.current!.cancel(),
+    save: (u) => rowActRef.current!.save(u),
+  }), []);
   const goHit = (d: number) => {
     if (!qHits.length) return;
     const n = (Math.min(qi, qHits.length - 1) + d + qHits.length) % qHits.length;
@@ -782,98 +830,29 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
           {shown.length === 0 ? (
             <p className="empty">{utts.length === 0 ? "この会議には字幕がありません。" : "該当する発言はありません。"}</p>
           ) : (
-            shown.map((u, i) => {
-              const prevStart = i === 0 ? -Infinity : shown[i - 1].startMs;
-              const gapsHere = gaps.filter((g) => g.startMs > prevStart && g.startMs <= u.startMs);
-              const recPos = (u.startMs - offset) / 1000;
-              const beforeRec = hasRecording && recPos < 0;
+            shown.map((u) => {
+              const b = buckets.get(u.id);
               const isEditing = editing === u.id;
               return (
-                <Fragment key={u.id}>
-                {gapsHere.map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
-                {captures.filter((c) => c.ms > prevStart && c.ms <= u.startMs).map((c) => (
-                  <div className="tx-cap" key={c.id}>
-                    <CaptureImage meetingId={mid} item={c} start={start} />
-                  </div>
-                ))}
-                <div
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(u.id, el);
-                    else rowRefs.current.delete(u.id);
-                  }}
-                  className={`tx-row${activeId === u.id ? " playing" : ""}${u.hidden ? " hidden-utt" : ""}${curHit === u.id ? " search-cur" : ""}`}
-                  aria-current={activeId === u.id ? "true" : undefined}
-                >
-                  <span className="tx-time">
-                    {hasRecording && !beforeRec ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFollowPaused(false);
-                          player.seek(recPos, true);
-                        }}
-                        aria-label={`${clock(start, u.startMs)} から再生`}>
-                        {clock(start, u.startMs)}
-                      </button>
-                    ) : (
-                      <span className="plain">{clock(start, u.startMs)}</span>
-                    )}
-                    {beforeRec && <span className="pre">録音前</span>}
-                  </span>
-                  <button
-                    type="button"
-                    className={`chip chip-btn ${speakerChipClass(u.speaker, nameOf(u))}`}
-                    title="押すと、この話者の名前をまとめて直せます"
-                    aria-label={`話者「${labelOf(u)}」の名前を直す`}
-                    onClick={() => setRenaming(groups.find((g) => g.key === keyOf(u)) ?? { key: keyOf(u), speaker: u.speaker, name: nameOf(u), label: labelOf(u), count: 1 })}
-                  >
-                    <Mark text={labelOf(u)} q={q} />
-                  </button>
-                  {isEditing ? (
-                    <div className="tx-editor">
-                      <textarea
-                        className="textarea"
-                        aria-label="発言の本文"
-                        value={draft}
-                        autoFocus
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") setEditing(null);
-                          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void saveEdit(u);
-                        }}
-                      />
-                      <div className="tx-editor-actions">
-                        <button type="button" className="btn btn-primary btn-sm" onClick={() => saveEdit(u)} disabled={saving}>
-                          保存
-                        </button>
-                        <button type="button" className="btn btn-sm" onClick={() => setEditing(null)}>
-                          やめる
-                        </button>
-                        <span className="hint">⌘Enter で保存、Esc でやめる</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <span className={`tx-text ${speakerTextClass(u.speaker, nameOf(u))}`}>
-                      <Mark text={u.text} q={q} />
-                      {u.revision > 1 && <span className="edited">（手直し済み）</span>}
-                      {u.hidden && <span className="tx-hidden-tag">（回り込みのため非表示）</span>}
-                    </span>
-                  )}
-                  {!isEditing && (
-                    <button
-                      type="button"
-                      className="tx-edit-btn"
-                      onClick={() => {
-                        setDraft(u.text);
-                        setEditing(u.id);
-                      }}
-                      aria-label={`${clock(start, u.startMs)} の発言を直す`}
-                    >
-                      直す
-                    </button>
-                  )}
-                </div>
-                </Fragment>
+                <TxRow
+                  key={u.id}
+                  u={u}
+                  gapsHere={b?.gaps ?? NONE_GAPS}
+                  capsHere={b?.caps ?? NONE_CAPS}
+                  startIso={meeting.startedAt}
+                  mid={mid}
+                  offset={offset}
+                  hasRecording={hasRecording}
+                  active={activeId === u.id}
+                  cur={curHit === u.id}
+                  q={q}
+                  name={nameOf(u)}
+                  label={labelOf(u)}
+                  editing={isEditing}
+                  draft={isEditing ? draft : ""}
+                  saving={isEditing && saving}
+                  act={rowAct}
+                />
               );
             })
           )}
@@ -1175,6 +1154,100 @@ function MeetingInfo({ meetingId, extra, hideMedia = false, onChanged }: { meeti
 }
 
 /** 一致した部分をすべて強調する */
+type RowAct = {
+  register: (id: string, el: HTMLDivElement | null) => void;
+  seek: (sec: number) => void;
+  rename: (u: Utterance) => void;
+  edit: (u: Utterance) => void;
+  setDraft: (t: string) => void;
+  cancel: () => void;
+  save: (u: Utterance) => void;
+};
+const NONE_GAPS: Gap[] = [];
+const NONE_CAPS: never[] = [];
+
+/** 17.43 字幕の 1 行。中身が変わった行だけ描き直す（再生中の位置が動いても、強調が移る 2 行だけ） */
+const TxRow = memo(function TxRow(p: {
+  u: Utterance; gapsHere: Gap[]; capsHere: ReturnType<typeof useCaptures>; startIso: string; mid: string; offset: number; hasRecording: boolean;
+  active: boolean; cur: boolean; q: string; name: string | null; label: string; editing: boolean; draft: string; saving: boolean; act: RowAct;
+}) {
+  const { u, act } = p;
+  const start = new Date(p.startIso);
+  const recPos = (u.startMs - p.offset) / 1000;
+  const beforeRec = p.hasRecording && recPos < 0;
+  const at = clock(start, u.startMs);
+  return (
+    <>
+      {p.gapsHere.map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
+      {p.capsHere.map((c) => (
+        <div className="tx-cap" key={c.id}>
+          <CaptureImage meetingId={p.mid} item={c} start={start} />
+        </div>
+      ))}
+      <div
+        ref={(el) => act.register(u.id, el)}
+        className={`tx-row${p.active ? " playing" : ""}${u.hidden ? " hidden-utt" : ""}${p.cur ? " search-cur" : ""}`}
+        aria-current={p.active ? "true" : undefined}
+      >
+        <span className="tx-time">
+          {p.hasRecording && !beforeRec ? (
+            <button type="button" onClick={() => act.seek(recPos)} aria-label={`${at} から再生`}>
+              {at}
+            </button>
+          ) : (
+            <span className="plain">{at}</span>
+          )}
+          {beforeRec && <span className="pre">録音前</span>}
+        </span>
+        <button
+          type="button"
+          className={`chip chip-btn ${speakerChipClass(u.speaker, p.name)}`}
+          title="押すと、この話者の名前をまとめて直せます"
+          aria-label={`話者「${p.label}」の名前を直す`}
+          onClick={() => act.rename(u)}
+        >
+          <Mark text={p.label} q={p.q} />
+        </button>
+        {p.editing ? (
+          <div className="tx-editor">
+            <textarea
+              className="textarea"
+              aria-label="発言の本文"
+              value={p.draft}
+              autoFocus
+              onChange={(e) => act.setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") act.cancel();
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) act.save(u);
+              }}
+            />
+            <div className="tx-editor-actions">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => act.save(u)} disabled={p.saving}>
+                保存
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => act.cancel()}>
+                やめる
+              </button>
+              <span className="hint">⌘Enter で保存、Esc でやめる</span>
+            </div>
+          </div>
+        ) : (
+          <span className={`tx-text ${speakerTextClass(u.speaker, p.name)}`}>
+            <Mark text={u.text} q={p.q} />
+            {u.revision > 1 && <span className="edited">（手直し済み）</span>}
+            {u.hidden && <span className="tx-hidden-tag">（回り込みのため非表示）</span>}
+          </span>
+        )}
+        {!p.editing && (
+          <button type="button" className="tx-edit-btn" onClick={() => act.edit(u)} aria-label={`${at} の発言を直す`}>
+            直す
+          </button>
+        )}
+      </div>
+    </>
+  );
+});
+
 function Mark({ text, q }: { text: string; q: string }) {
   const t = q.trim();
   if (!t) return <>{text}</>;

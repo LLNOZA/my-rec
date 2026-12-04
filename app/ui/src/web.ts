@@ -924,7 +924,8 @@ export function createWebBackend(): Backend {
       live = null;
       throw e;
     }
-    l.flushTimer = window.setInterval(() => void flushLive(), 4000);
+    // 17.43 会議をまるごと送るので 15 秒ごと（4 秒ごとだと長い会議ほど重かった）。閉じる前と終えるときにも送る
+    l.flushTimer = window.setInterval(() => void flushLive(), 15000);
     window.addEventListener("beforeunload", beforeUnload);
     await mutate(meetingId, (d) => {
       if (d.meeting.status !== "active") {

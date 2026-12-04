@@ -78,6 +78,25 @@ function pickList<T>(v: unknown, key: string): T[] {
   return [];
 }
 
+/**
+ * 17.43 カレンダーは見ている期間と前後の期間を同時に読むので、全会議の一覧を 1 回だけ取って分け合う。
+ * 2 秒たつか、会議が変わったら取り直す
+ */
+let calMeetings: { at: number; p: Promise<MeetingSummary[]> } | null = null;
+let calWatch = false;
+function allMeetingsForCalendar(): Promise<MeetingSummary[]> {
+  if (!calWatch) {
+    calWatch = true;
+    on("meeting_changed", () => { calMeetings = null; });
+  }
+  if (!calMeetings || Date.now() - calMeetings.at > 2000) {
+    const p = call<MeetingSummary[]>("list_meetings", {});
+    calMeetings = { at: Date.now(), p };
+    p.catch(() => { if (calMeetings?.p === p) calMeetings = null; });
+  }
+  return calMeetings.p;
+}
+
 export const api = {
   listMeetings: (query?: string) => call<MeetingSummary[]>("list_meetings", query ? { query } : {}),
   getMeeting: (id: string) => call<MeetingDetail>("get_meeting", { id }),
@@ -124,7 +143,7 @@ export const api = {
   testRecall: () => call<{ ok: boolean; message: string }>("test_recall"),
   /** 9章：カレンダー（期間内の会議。CRM につないでいれば CRM の予定も） */
   listCalendar: async (from: string, to: string): Promise<CalendarItem[]> => {
-    const ms = await call<MeetingSummary[]>("list_meetings", {});
+    const ms = await allMeetingsForCalendar();
     const f = Date.parse(from), t = Date.parse(to);
     const mine: CalendarItem[] = ms
       .filter((m) => {
