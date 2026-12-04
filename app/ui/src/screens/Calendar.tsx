@@ -332,6 +332,10 @@ export function CalendarScreen({ day }: { day?: string }) {
               onLinked={() => (meetingsCache.clear(), setTick((t) => t + 1))}
               anchor={selected.anchor}
               onClose={() => setSelected(null)}
+              onCreated={(id) => {
+                // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
+                if (mac.primary !== id) mac.setPrimary(id);
+              }}
               onStep={(ev) => {
                 // 繰り返しの前・次の回：その週を出して、その回を開く（記録との紐付けは、表を読み直したあと合わせる）
                 // その回が今の表に見えていれば動かさない
@@ -724,6 +728,9 @@ function WeekView({
     mac?.calendars?.find((c) => c.source === "google" && c.default && c.writable && !mac.hidden.has(c.id)) ??
     mac?.calendars?.find((c) => c.default && c.writable) ??
     mac?.calendars?.find((c) => c.writable && !mac.hidden.has(c.id));
+  // ドラッグを離したときの処理は、ドラッグを始めたときに作られる。そこから今の既定を読めるよう、入れ物に入れておく
+  const defaultCalRef = useRef(defaultCal);
+  defaultCalRef.current = defaultCal;
   const minOf = (e: React.MouseEvent | MouseEvent, col: HTMLElement) => {
     const r = col.getBoundingClientRect();
     return Math.max(0, Math.min(24 * 60, ((e.clientY - r.top) / HOUR_PX) * 60));
@@ -754,9 +761,10 @@ function WeekView({
         if (b - a < SNAP_MIN) b = a + 60;
         const st = new Date(d.day.getTime() + a * 60000);
         const en = new Date(d.day.getTime() + Math.min(b, 24 * 60) * 60000);
-        if (!defaultCal) return toast("書き込めるカレンダーがありません");
+        const dc = defaultCalRef.current;
+        if (!dc) return toast("書き込めるカレンダーがありません");
         const ghost = document.querySelector(".cal-ghost")?.getBoundingClientRect() ?? null;
-        onCreate({ id: "", calendarId: defaultCal.id, title: "", start: st.toISOString(), end: en.toISOString(), allDay: false, location: "", notes: "", url: null, attendees: [], organizerIsSelf: true, recurring: false, writable: true }, ghost);
+        onCreate({ id: "", calendarId: dc.id, title: "", start: st.toISOString(), end: en.toISOString(), allDay: false, location: "", notes: "", url: null, attendees: [], organizerIsSelf: true, recurring: false, writable: true }, ghost);
         return;
       }
       if (!d.moved) {

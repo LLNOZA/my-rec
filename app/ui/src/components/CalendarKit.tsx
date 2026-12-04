@@ -80,6 +80,8 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   // 17.27 予定を読み終えた期間（読み終えるまで表を出さない。先に記録だけの表が一瞬出ないように）
   const [eventsKey, setEventsKey] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  // メインを変えた回数。変える前に頼んだ読み直しの答えで、変えたメインを古い値に戻さない
+  const primarySeq = useRef(0);
   useEffect(
     () =>
       on("calendar_changed", () => {
@@ -97,15 +99,16 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
+    const seq0 = primarySeq.current;
     api.listCalendars().then(
       (r) => {
-        lastCalendars = r;
+        lastCalendars = primarySeq.current === seq0 ? r : { ...r, primary: lastCalendars?.primary ?? r.primary };
         if (!alive) return;
         setCalendars(r.calendars);
         setHiddenState(new Set(r.hidden));
         setGoogle(r.google ?? { accounts: [], errors: [], configured: false });
         setMacReason(r.macReason ?? null);
-        setPrimaryState(r.primary ?? null);
+        if (primarySeq.current === seq0) setPrimaryState(r.primary ?? null);
         setOrderState(r.accountOrder ?? []);
         setReason(null);
       },
@@ -152,7 +155,9 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     api.setHiddenCalendars([...ids]).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
   };
   const setPrimary = (id: string | null) => {
+    primarySeq.current++;
     setPrimaryState(id);
+    if (lastCalendars) lastCalendars = { ...lastCalendars, primary: id };
     api.setPrimaryCalendar(id).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
   };
   const setAccountOrder = (ids: string[]) => {
@@ -400,6 +405,7 @@ export function EventPanel({
   onOpenMeeting,
   onStart,
   onStep,
+  onCreated,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -415,6 +421,8 @@ export function EventPanel({
   onStart: (e: MacEvent, bot: boolean) => void;
   /** 繰り返しの前・次の回へ移る */
   onStep?: (e: MacEvent) => void;
+  /** 17.44 新しい予定を作ったら、そのカレンダーを次の既定（メイン）にする */
+  onCreated?: (calendarId: string) => void;
 }) {
   const isNew = !event.id;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
@@ -569,6 +577,7 @@ export function EventPanel({
       }
       await api.saveEvent(isGoogle ? { ...base, attendees: e.attendees, addMeet: e.addMeet } : { ...base, url: e.url ?? "" }, send, scope);
       toast(isNew ? "予定を作りました" : switched ? "カレンダーを移しました" : "予定を直しました");
+      if (isNew) onCreated?.(e.calendarId);
       onClose();
     } catch (err) {
       toast(`保存できませんでした：${errorMessage(err)}`);
