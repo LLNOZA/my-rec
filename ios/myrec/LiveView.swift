@@ -37,7 +37,7 @@ struct LiveView: View {
                     Text(live.interrupted ? "中断中（電話やほかのアプリが音を使っています）" : live.stopping ? "仕上げています…" : live.speaking ? "聞き取っています" : "録音中")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                LevelMeter(level: live.interrupted ? 0 : live.level)
+                LevelMeter(state: live)
             }
             .padding(.bottom, 12)
 
@@ -117,9 +117,11 @@ struct LiveView: View {
 }
 
 /// マイクの音の大きさ
+/// 音の大きさは 1 秒に何度も変わる。ここだけで読むので、録音画面ぜんたい（字幕の一覧）は描き直さない
 struct LevelMeter: View {
-    var level: Float
+    let state: LiveState
     var body: some View {
+        let level = state.interrupted ? 0 : state.level
         // 小さな声でも動きが見えるよう、対数に近い形でのばす
         let v = min(1, max(0, (log10(max(Double(level), 0.0005)) + 3.3) / 2.6))
         HStack(spacing: 3) {

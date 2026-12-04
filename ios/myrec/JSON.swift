@@ -65,7 +65,22 @@ enum JSON: Codable, Equatable {
         default: self = .null
         }
     }
-    func data() -> Data { (try? JSONEncoder().encode(self)) ?? Data("null".utf8) }
+    /// Foundation の値に戻す（JSONSerialization で書くため）。整数は整数のまま
+    var any: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let b): return b
+        case .num(let n): return n.rounded() == n && abs(n) < 9e15 ? NSNumber(value: Int64(n)) : NSNumber(value: n)
+        case .str(let s): return s
+        case .arr(let a): return a.map(\.any)
+        case .obj(let o): return o.mapValues(\.any)
+        }
+    }
+    /// 速い書き方。JSONEncoder は値ごとにコンテナを作るので、長い会議の文書だと重い
+    func data() -> Data {
+        if case .obj = self {} else if case .arr = self {} else { return (try? JSONEncoder().encode(self)) ?? Data("null".utf8) }
+        return (try? JSONSerialization.data(withJSONObject: any, options: [.withoutEscapingSlashes])) ?? Data("null".utf8)
+    }
 }
 
 /// ULID（ブラウザ版・Mac アプリと同じ形：時刻 10 文字 + 乱数 16 文字）

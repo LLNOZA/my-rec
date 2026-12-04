@@ -64,23 +64,39 @@ final class AppModel {
     var userEmail: String
     var userId: String
 
-    /// 会議の文書（画面が見る元）。直接は触らず docs を通す
+    /// 会議の文書（画面が見る元）。書くときは put / replaceAll を通す（覚え直しをその会議の分だけ直すため）
     private var docStore: [String: Cached] = [:]
-    /// @Observable では docs[id] = … の書き換えで didSet が呼ばれないので、get / set で必ず覚え直しを捨てる
-    var docs: [String: Cached] {
-        get { docStore }
-        set {
-            docStore = newValue
-            listCache = nil
-            uttCache = [:]
+    var docs: [String: Cached] { docStore }
+    /// 1 件を書き換える（nil で消す）。字幕の覚え直しはその会議の分だけ捨て、一覧はその行だけ入れ替える。
+    /// 以前はどの会議が変わっても全部を作り直していた（録音中は字幕が 1 つ入るたびに、全会議を読み直して並べ直していた）
+    func put(_ id: String, _ c: Cached?) {
+        docStore[id] = c
+        uttCache[id] = nil
+        guard var l = listCache else { return }
+        if let i = l.meetings.firstIndex(where: { $0.id == id }) {
+            l.meetings.remove(at: i)
+            l.rows.remove(at: i)
         }
+        if let c, !c.deleted {
+            let m = MeetingDoc(json: c.doc)
+            let at = m.startedAt
+            let i = l.meetings.firstIndex(where: { $0.startedAt < at }) ?? l.meetings.count
+            l.meetings.insert(m, at: i)
+            l.rows.insert(MeetingRowInfo(m), at: i)
+        }
+        listCache = l
+    }
+    private func replaceAll(_ d: [String: Cached]) {
+        docStore = d
+        listCache = nil
+        uttCache = [:]
     }
     /// 一覧（新しい順）と、一覧の行に出す中身。会議が変わるまで作り直さない（毎回すべての会議を並べ直すと重い）
     /// 会議ごとの、並べた字幕（隠したものを除く）。会議が変わるまで作り直さない
     @ObservationIgnored private var uttCache: [String: [Utterance]] = [:]
     @ObservationIgnored private var listCache: (meetings: [MeetingDoc], rows: [MeetingRowInfo])?
     /// ファイルの書き込みは裏で（画面を止めない）。消す・書くの順を守るため 1 本に並べる
-    @ObservationIgnored private let io = DispatchQueue(label: "myrec.io", qos: .utility)
+    @ObservationIgnored private lazy var writer = DocWriter(dir: docsDir)
     var syncing = false
     var syncError: String?
     /// ログイン画面に出す知らせ（期限切れなど）
@@ -174,7 +190,7 @@ final class AppModel {
         if let d = try? Data(contentsOf: dir.appendingPathComponent("meta.json")), let m = try? JSONDecoder().decode(Meta.self, from: d) { meta = m }
         let files = (try? FileManager.default.contentsOfDirectory(at: docsDir, includingPropertiesForKeys: nil)) ?? []
         var loaded: [String: Cached] = [:]
-        defer { docs = loaded }
+        defer { replaceAll(loaded) }
         for f in files where f.pathExtension == "json" {
             // JSONDecoder で JSON（値ごとに型を試す）を読むと遅いので、速い読み方で読んでから組み立てる
             if let d = try? Data(contentsOf: f), let j = try? JSON.parse(d), let id = j["id"].string {
@@ -185,17 +201,12 @@ final class AppModel {
     private func saveMeta() {
         if let d = try? JSONEncoder().encode(meta) { try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic) }
     }
-    private func saveDoc(_ c: Cached) {
-        let url = docsDir.appendingPathComponent("\(c.id).json")
-        io.async {
-            if let d = try? JSONEncoder().encode(c) { try? d.write(to: url, options: .atomic) }
-        }
-    }
+    private func saveDoc(_ c: Cached) { writer.save(c) }
     private func removeDoc(_ id: String) {
-        docs[id] = nil
+        put(id, nil)
         revs[id] = nil
         let files = [docsDir.appendingPathComponent("\(id).json"), recDir.appendingPathComponent(id)]
-        io.async { for f in files { try? FileManager.default.removeItem(at: f) } }
+        writer.remove(id, files)
         if meta.uploads.contains(where: { $0.meetingId == id }) {
             meta.uploads.removeAll { $0.meetingId == id }
             saveMeta()
@@ -216,7 +227,7 @@ final class AppModel {
         guard d.json != c.doc else { return }
         c.doc = d.json
         c.dirty = true
-        docs[id] = c
+        put(id, c)
         revs[id, default: 0] += 1
         saveDoc(c)
         scheduleSync(after: pushAfter)
@@ -224,7 +235,7 @@ final class AppModel {
 
     func create(_ d: MeetingDoc) {
         let c = Cached(id: d.id, seq: 0, doc: d.json, dirty: true, deleted: false)
-        docs[d.id] = c
+        put(d.id, c)
         revs[d.id, default: 0] += 1
         saveDoc(c)
         scheduleSync(after: 0.8)
@@ -238,7 +249,7 @@ final class AppModel {
         }
         c.deleted = true
         c.dirty = true
-        docs[id] = c
+        put(id, c)
         revs[id, default: 0] += 1
         saveDoc(c)
         scheduleSync(after: 0.3)
@@ -313,16 +324,18 @@ final class AppModel {
             var n = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if n % 3 == 0 { await self.sync() }
+                // 裏に回っている間（録音中だけ動く）は、同期を 1 分ごとにし、ボットの確かめはしない（電池のため）
+                let front = UIApplication.shared.applicationState == .active
+                if n % (front ? 3 : 12) == 0 { await self.sync() }
                 if n % 60 == 0 { await self.loadVocabulary(); await self.loadPrefs() }
-                await self.checkBots()
+                if front { await self.checkBots() }
                 n += 1
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
     }
     /// 裏で書いているファイルを書き終える（アプリが裏に回るとき。止められる前に残す）
-    func flushWrites() { io.sync {} }
+    func flushWrites() { writer.flush() }
 
     func stopLoop() {
         loop?.cancel()
@@ -385,7 +398,7 @@ final class AppModel {
         guard var local = docs[id] else {
             if !deleted {
                 let c = Cached(id: id, seq: seq, doc: d["data"], dirty: false, deleted: false)
-                docs[id] = c
+                put(id, c)
                 saveDoc(c)
             }
             return
@@ -396,7 +409,7 @@ final class AppModel {
             if live?.meetingId == id {
                 local.seq = seq
                 local.dirty = true
-                docs[id] = local
+                put(id, local)
                 saveDoc(local)
             } else {
                 removeDoc(id)
@@ -411,7 +424,7 @@ final class AppModel {
         } else {
             local.doc = d["data"]
         }
-        docs[id] = local
+        put(id, local)
         saveDoc(local)
     }
 
@@ -435,7 +448,7 @@ final class AppModel {
                 c.seq = res["seq"].int ?? c.seq
                 // 送っている間に変わっていたら、次の回でもう一度送る
                 if (revs[id] ?? 0) == sent[id] { c.dirty = false } else { again = true }
-                docs[id] = c
+                put(id, c)
                 saveDoc(c)
             } else if res["reason"].string == "conflict" {
                 meta.lastSeq = min(meta.lastSeq, c.seq)
@@ -443,7 +456,7 @@ final class AppModel {
             } else {
                 // ほかのユーザーの会議と同じ ID など：送るのをやめる
                 c.dirty = false
-                docs[id] = c
+                put(id, c)
                 saveDoc(c)
                 syncError = "一部の会議を保存できませんでした"
             }
@@ -525,7 +538,8 @@ final class AppModel {
         let state = LiveState(meetingId: id, runId: runId, startedAt: now, engine: engine)
         let rec = Recorder()
         rec.onSegment = { [weak self] seg in Task { @MainActor in self?.onSegment(seg, state) } }
-        rec.onLevel = { lv in Task { @MainActor in state.level = lv } }
+        // 画面が見えていない間は、音の大きさを画面に渡さない（電池のため）
+        rec.onLevel = { lv in Task { @MainActor in if UIApplication.shared.applicationState == .active { state.level = lv } } }
         rec.onSpeaking = { on in Task { @MainActor in state.speaking = on } }
         rec.onInterrupted = { on in Task { @MainActor in state.interrupted = on } }
         rec.onGap = { [weak self] a, b in Task { @MainActor in
@@ -835,6 +849,46 @@ struct MeetingRowInfo: Identifiable, Equatable {
         let raw = m.json["summaryData"]["overview"].string ?? m.summaryText ?? m.json["minutes"]["text"].string
         if let t = raw?.replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
             snippet = String(t.replacingOccurrences(of: "\n", with: " ").prefix(120))
+        }
+    }
+}
+
+/// 会議の文書をファイルに書く係（画面の外の列で動く）。
+/// 録音中は字幕が入るたびに文書が変わるので、2 秒ごとにまとめて書く（毎回まるごと書くと、長い会議ほど重くなる）
+final class DocWriter: @unchecked Sendable {
+    private let q = DispatchQueue(label: "myrec.io", qos: .utility)
+    private let dir: URL
+    private var pending: [String: Cached] = [:]
+    private var scheduled = false
+
+    init(dir: URL) { self.dir = dir }
+
+    func save(_ c: Cached) {
+        q.async {
+            self.pending[c.id] = c
+            if self.scheduled { return }
+            self.scheduled = true
+            self.q.asyncAfter(deadline: .now() + 2) { self.writeAll() }
+        }
+    }
+    func remove(_ id: String, _ files: [URL]) {
+        q.async {
+            self.pending[id] = nil
+            for f in files { try? FileManager.default.removeItem(at: f) }
+        }
+    }
+    /// 待っている分を今すぐ書き終える（アプリが裏に回るとき）
+    func flush() { q.sync { writeAll() } }
+
+    private func writeAll() {
+        scheduled = false
+        let all = pending
+        pending = [:]
+        for c in all.values {
+            let obj: [String: Any] = ["id": c.id, "seq": c.seq, "doc": c.doc.any, "dirty": c.dirty, "deleted": c.deleted]
+            if let d = try? JSONSerialization.data(withJSONObject: obj) {
+                try? d.write(to: dir.appendingPathComponent("\(c.id).json"), options: .atomic)
+            }
         }
     }
 }
