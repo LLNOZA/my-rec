@@ -1916,6 +1916,19 @@ impl Core {
     /// 論点の一覧を更新する（force でなければ、新しい字幕が 20 件以上か、2 分たって 1 件以上増えたときだけ）
     pub async fn update_issues(self: &Arc<Self>, id: &str, force: bool) -> Result<Option<Value>> {
         let c = self.bot_client().map_err(|_| anyhow!("論点整理にはサーバーへのログインが必要です（設定の「アカウント」）"))?;
+        // 17.43 まだ更新の時でないなら、会議をまるごと読む前にやめる（記録中は 15 秒ごとに呼ばれる）。
+        // 数えるのは隠した発言も含む数なので、本当の増え方より多めになる。多めでも「時でない」と言えるときだけやめる
+        if !force {
+            let all = self.db.utterance_count(id)? as usize;
+            let runs = self.issue_runs.lock().unwrap();
+            if let Some(e) = runs.get(id) {
+                let grown = all.saturating_sub(e.0);
+                let waiting = e.1.is_some_and(|t| std::time::Instant::now() < t);
+                if e.2 || grown == 0 || (waiting && grown < 20) {
+                    return Ok(None);
+                }
+            }
+        }
         let (body, n) = self.issues_body(id)?;
         {
             let mut runs = self.issue_runs.lock().unwrap();
@@ -2758,7 +2771,7 @@ impl Core {
         if let Some(a) = &active {
             let mut lp = self.live_pushed.lock().unwrap();
             match &*lp {
-                Some((id, t)) if id == a && t.elapsed() < Duration::from_secs(60) => {
+                Some((id, t)) if id == a && t.elapsed() < Duration::from_secs(300) => {
                     skip.insert(a.clone());
                 }
                 _ => *lp = Some((a.clone(), std::time::Instant::now())),

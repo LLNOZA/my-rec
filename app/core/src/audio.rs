@@ -83,14 +83,24 @@ impl ChunkWriter {
 /// 5分ごとの WAV をつないで、1つの圧縮ファイル（AAC .m4a）にする。成功したら WAV を消す。
 /// macOS は afconvert（OS 標準）を使う。失敗したら WAV を1つにまとめて残す。
 pub fn finalize_track(chunks: &[PathBuf], out_m4a: &Path) -> Result<PathBuf> {
-    let mut all: Vec<i16> = Vec::new();
-    for c in chunks {
-        if let Ok(mut r) = hound::WavReader::open(c) {
-            all.extend(r.samples::<i16>().filter_map(|s| s.ok()));
-        }
-    }
+    // 17.43 1 つずつ読みながら書く（以前は全部をメモリに読んでいたので、2 時間の会議で 1 トラック約 230MB 使った）
     let joined = out_m4a.with_extension("wav");
-    write_wav(&joined, &all)?;
+    if let Some(p) = joined.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let tmp = joined.with_extension("wav.part");
+    {
+        let mut w = hound::WavWriter::create(&tmp, spec())?;
+        for c in chunks {
+            if let Ok(mut r) = hound::WavReader::open(c) {
+                for s in r.samples::<i16>().filter_map(|s| s.ok()) {
+                    w.write_sample(s)?;
+                }
+            }
+        }
+        w.finalize()?;
+    }
+    std::fs::rename(&tmp, &joined)?;
     let ok = std::process::Command::new("/usr/bin/afconvert")
         .args(["-f", "m4af", "-d", "aac", "-b", "32000"])
         .arg(&joined)
@@ -121,5 +131,22 @@ mod tests {
         let p = &w.files[0];
         let r = hound::WavReader::open(p).unwrap();
         assert_eq!(r.len(), 16000);
+    }
+
+    #[test]
+    fn finalize_track_joins_chunks_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.wav");
+        let b = d.path().join("b.wav");
+        write_wav(&a, &[1, 2, 3]).unwrap();
+        write_wav(&b, &[4, 5]).unwrap();
+        let out = finalize_track(&[a.clone(), b.clone()], &d.path().join("t.m4a")).unwrap();
+        assert!(!a.exists() && !b.exists());
+        if out.extension().and_then(|e| e.to_str()) == Some("wav") {
+            let got: Vec<i16> = hound::WavReader::open(&out).unwrap().samples::<i16>().map(|s| s.unwrap()).collect();
+            assert_eq!(got, vec![1, 2, 3, 4, 5]);
+        } else {
+            assert!(out.exists());
+        }
     }
 }

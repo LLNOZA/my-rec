@@ -15,6 +15,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
 type R<T> = Result<T, String>;
+
+/// 17.43 データベースを読む・書くコマンドは、画面の列（メインスレッド）でなく別の列で動かす。
+/// 同期が大きな会議を書いている間などに、窓やメニューが固まらないように
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|x| x.to_string())?.map_err(e)
+}
 fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
@@ -100,12 +106,14 @@ fn update_tray(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn list_meetings(core: State<'_, Arc<Core>>, query: Option<String>) -> R<Vec<MeetingSummary>> {
-    core.list_meetings(query.as_deref()).map_err(e)
+async fn list_meetings(core: State<'_, Arc<Core>>, query: Option<String>) -> R<Vec<MeetingSummary>> {
+    let c = core.inner().clone();
+    blocking(move || c.list_meetings(query.as_deref())).await
 }
 #[tauri::command]
-fn get_meeting(core: State<'_, Arc<Core>>, id: String) -> R<MeetingDetail> {
-    core.get_meeting(&id).map_err(e)
+async fn get_meeting(core: State<'_, Arc<Core>>, id: String) -> R<MeetingDetail> {
+    let c = core.inner().clone();
+    blocking(move || c.get_meeting(&id)).await
 }
 #[tauri::command]
 fn create_meeting(core: State<'_, Arc<Core>>, title: Option<String>, meeting_url: Option<String>) -> R<Meeting> {
@@ -137,20 +145,23 @@ async fn end_meeting(core: State<'_, Arc<Core>>, meeting_id: String) -> R<()> {
     core.inner().clone().end_meeting(&meeting_id).await.map_err(e)
 }
 #[tauri::command]
-fn rename_meeting(core: State<'_, Arc<Core>>, meeting_id: String, title: String) -> R<()> {
-    core.rename_meeting(&meeting_id, &title).map_err(e)
+async fn rename_meeting(core: State<'_, Arc<Core>>, meeting_id: String, title: String) -> R<()> {
+    let c = core.inner().clone();
+    blocking(move || c.rename_meeting(&meeting_id, &title)).await
 }
 #[tauri::command]
 async fn delete_meeting(core: State<'_, Arc<Core>>, meeting_id: String) -> R<()> {
     core.inner().clone().delete_meeting(&meeting_id).await.map_err(e)
 }
 #[tauri::command]
-fn update_utterance(core: State<'_, Arc<Core>>, id: String, text: String) -> R<Utterance> {
-    core.update_utterance(&id, &text).map_err(e)
+async fn update_utterance(core: State<'_, Arc<Core>>, id: String, text: String) -> R<Utterance> {
+    let c = core.inner().clone();
+    blocking(move || c.update_utterance(&id, &text)).await
 }
 #[tauri::command]
-fn export_meeting(core: State<'_, Arc<Core>>, meeting_id: String, format: String) -> R<String> {
-    core.export_meeting(&meeting_id, &format).map_err(e)
+async fn export_meeting(core: State<'_, Arc<Core>>, meeting_id: String, format: String) -> R<String> {
+    let c = core.inner().clone();
+    blocking(move || c.export_meeting(&meeting_id, &format)).await
 }
 #[tauri::command]
 fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
@@ -248,13 +259,15 @@ async fn relaunch_app(app: AppHandle, core: State<'_, Arc<Core>>) -> R<()> {
 }
 
 #[tauri::command]
-fn rename_speaker(core: State<'_, Arc<Core>>, meeting_id: String, speaker: String, from: Option<String>, to: String) -> R<usize> {
-    core.rename_speaker(&meeting_id, &speaker, from.as_deref(), &to).map_err(e)
+async fn rename_speaker(core: State<'_, Arc<Core>>, meeting_id: String, speaker: String, from: Option<String>, to: String) -> R<usize> {
+    let c = core.inner().clone();
+    blocking(move || c.rename_speaker(&meeting_id, &speaker, from.as_deref(), &to)).await
 }
 
 #[tauri::command]
-fn set_meeting_extra(core: State<'_, Arc<Core>>, meeting_id: String, key: String, value: Value) -> R<()> {
-    core.set_meeting_extra(&meeting_id, &key, value).map_err(e)
+async fn set_meeting_extra(core: State<'_, Arc<Core>>, meeting_id: String, key: String, value: Value) -> R<()> {
+    let c = core.inner().clone();
+    blocking(move || c.set_meeting_extra(&meeting_id, &key, value)).await
 }
 #[tauri::command]
 async fn media_url(core: State<'_, Arc<Core>>, meeting_id: String, media: Value) -> R<Option<String>> {
@@ -638,8 +651,9 @@ async fn add_term_in_meeting(core: State<'_, Arc<Core>>, meeting_id: String, ter
     core.inner().add_term_in_meeting(&meeting_id, &term).await.map_err(e)
 }
 #[tauri::command]
-fn undo_term_fixes(core: State<'_, Arc<Core>>, meeting_id: String, batch: Option<String>) -> R<usize> {
-    core.inner().undo_term_fixes(&meeting_id, batch.as_deref()).map_err(e)
+async fn undo_term_fixes(core: State<'_, Arc<Core>>, meeting_id: String, batch: Option<String>) -> R<usize> {
+    let c = core.inner().clone();
+    blocking(move || c.undo_term_fixes(&meeting_id, batch.as_deref())).await
 }
 #[tauri::command]
 async fn add_capture_image(core: State<'_, Arc<Core>>, meeting_id: String, data: String, width: Option<i64>, height: Option<i64>) -> R<Value> {

@@ -34,6 +34,8 @@ pub struct MeetingRow {
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode=WAL;
+-- WAL なら NORMAL でもアプリが落ちて消えることはない（電源断で最後の書き込みだけ失いうる）。字幕 1 つごとの fsync をやめる
+PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS meetings(
   id TEXT PRIMARY KEY, title TEXT NOT NULL, meeting_url TEXT,
@@ -77,6 +79,11 @@ CREATE TABLE IF NOT EXISTS gaps(
   start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS utterances_fts USING fts5(id UNINDEXED, meeting_id UNINDEXED, text, tokenize='trigram');
+-- 17.43 会議ごとの子の表を引く索引（一覧の数え上げと、会議を消すときの全件なめを避ける）
+CREATE INDEX IF NOT EXISTS runs_meeting ON transcription_runs(meeting_id);
+CREATE INDEX IF NOT EXISTS tracks_run ON tracks(run_id);
+CREATE INDEX IF NOT EXISTS segments_meeting ON segments(meeting_id);
+CREATE INDEX IF NOT EXISTS gaps_meeting ON gaps(meeting_id);
 "#;
 
 /// クラウド同期（CONTRACTS.md 7章）のための表と、変更を見張るトリガー。
