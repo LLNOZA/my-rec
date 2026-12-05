@@ -17,6 +17,9 @@ struct CalendarTab: View {
     @State private var showFilter = false
     @State private var hidden: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "gcal.hidden") ?? [])
     @State private var path: [String] = []
+    /// 17.48 横のページ：pageAnchor の前後 1 年。page は今見ているページの日
+    @State private var pageAnchor = Calendar.current.startOfDay(for: Date())
+    @State private var page: Date?
 
     private var week: [Date] {
         let cal = Calendar.current
@@ -24,7 +27,11 @@ struct CalendarTab: View {
         let mon = cal.date(byAdding: .day, value: -wd, to: day)!
         return (0..<7).map { cal.date(byAdding: .day, value: $0, to: mon)! }
     }
-    private var dayEvents: [GEvent] {
+    private var pages: [Date] {
+        let cal = Calendar.current
+        return (-365...365).map { cal.date(byAdding: .day, value: $0, to: pageAnchor)! }
+    }
+    private func eventsOn(_ day: Date) -> [GEvent] {
         let cal = Calendar.current
         return events.filter { e in
             !hidden.contains(e.calendarId) && (e.allDay ? (e.start <= day && day < e.end) || cal.isDate(e.start, inSameDayAs: day) : cal.isDate(e.start, inSameDayAs: day))
@@ -49,17 +56,34 @@ struct CalendarTab: View {
                     .padding()
                     Spacer()
                 } else {
-                    // 17.39 1 日の時間割。左右に払うと前の日・次の日
-                    DayTimeline(
-                        day: day,
-                        events: dayEvents,
-                        loading: loading,
-                        color: color,
-                        rec: { model.meetingFor($0) != nil },
-                        onTap: { selected = $0 },
-                        onSwipe: { n in withAnimation(.easeInOut(duration: 0.2)) { day = Calendar.current.date(byAdding: .day, value: n, to: day)! } },
-                        onRefresh: { await load(force: true) }
-                    )
+                    // 17.39 1 日の時間割。17.48 指に付いて横に動く（1 日ずつのページ）。縦のスクロールとは向きで分かれる
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(pages, id: \.self) { d in
+                                DayTimeline(
+                                    day: d,
+                                    events: eventsOn(d),
+                                    loading: loading,
+                                    color: color,
+                                    rec: { model.meetingFor($0) != nil },
+                                    onTap: { selected = $0 },
+                                    onRefresh: { await load(force: true) }
+                                )
+                                .containerRelativeFrame(.horizontal)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.paging)
+                    .scrollIndicators(.hidden)
+                    .scrollPosition(id: $page)
+                    .onAppear { if page == nil { page = day } }
+                    .onChange(of: page) { _, p in if let p, p != day { day = p } }
+                    .onChange(of: day) { _, d in
+                        // 週の帯・「今日」で日を変えたとき。ページの範囲の外なら、範囲を作り直す
+                        if !pages.contains(d) { pageAnchor = d; page = d; return }
+                        if page != d { withAnimation(.easeInOut(duration: 0.25)) { page = d } }
+                    }
                 }
             }
             .navigationTitle(dayTitle)
@@ -171,8 +195,10 @@ struct CalendarTab: View {
             configured = a.configured
             guard !a.accounts.isEmpty else { events = []; return }
             if calendars.isEmpty || force { calendars = try await model.googleCalendars() }
-            let w1 = Calendar.current.date(byAdding: .day, value: 7, to: w0)!
-            events = try await model.googleEvents(from: w0, to: w1, calendars: calendars)
+            // 17.48 前後 1 日も読む（週の境目で横に払ったとき、となりのページにも予定が出るように）
+            let from = Calendar.current.date(byAdding: .day, value: -1, to: w0)!
+            let to = Calendar.current.date(byAdding: .day, value: 8, to: w0)!
+            events = try await model.googleEvents(from: from, to: to, calendars: calendars)
             loadedWeek = w0
             error = nil
         } catch {
@@ -348,7 +374,6 @@ struct DayTimeline: View {
     let color: (GEvent) -> Color
     let rec: (GEvent) -> Bool
     let onTap: (GEvent) -> Void
-    let onSwipe: (Int) -> Void
     let onRefresh: () async -> Void
 
     static let hourH: CGFloat = 60
@@ -415,17 +440,10 @@ struct DayTimeline: View {
                 }
                 .refreshable { await onRefresh() }
                 .onAppear { scroll(proxy, animated: false) }
-                .onChange(of: day) { _, _ in scroll(proxy, animated: true) }
-                .onChange(of: events.map(\.id)) { _, _ in scroll(proxy, animated: true) }
+                // 予定が読めたとき（はじめは空）だけ合わせる。読み直しのたびに縦の位置が跳ねないように
+                .onChange(of: events.isEmpty) { was, now in if was && !now { scroll(proxy, animated: true) } }
             }
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 30).onEnded { v in
-                let dx = v.translation.width, dy = v.translation.height
-                guard abs(dx) > 70, abs(dx) > abs(dy) * 1.5 else { return }
-                onSwipe(dx < 0 ? 1 : -1)
-            }
-        )
     }
 
     /// 時刻の目盛り（1 時間ごとの線と時刻）
