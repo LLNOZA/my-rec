@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "./helpers.ts";
+import { toEvent } from "../src/google.ts";
 
 const doc = (id: string, title: string, startedAt: string, utts: { s: string; ms: number; t: string; hidden?: string; name?: string }[], extra: Record<string, unknown> = {}) => ({
   id, baseSeq: 0, deleted: false,
@@ -141,7 +142,7 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     assert.equal(badStart.status, 200);
     assert.equal(badStart.json.result.isError, true);
 
-    for (const invalidIso of ["2026-02-30", "2026-02-29T10:00:00Z", "04/05/2026", "2026-12-05T10:00:00"]) {
+    for (const invalidIso of ["2026-02-30", "2026-02-29T10:00:00Z", "04/05/2026"]) {
       const rBad = await call(rw, "write_event_prep", { uid: "x", start: invalidIso, recurring: true, agenda: "a" });
       assert.equal(rBad.status, 200);
       assert.equal(rBad.json.result.isError, true, `expected tool error for ${invalidIso}`);
@@ -151,6 +152,15 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     assert.equal(okDateOnly.status, 200);
     assert.equal(okDateOnly.json.result.isError, false);
     assert.equal(okDateOnly.json.result.structuredContent.key, "all-day@google.com|2024-02-29T00:00");
+
+    const allDay = toEvent("account", "calendar", {
+      id: "event", iCalUID: "all-day@google.com", recurringEventId: "series",
+      start: { date: "2026-12-05" }, end: { date: "2026-12-06" },
+    }, true);
+    assert.equal(allDay.start, "2026-12-05T00:00:00");
+    const allDayPrep = await call(rw, "write_event_prep", { uid: allDay.uid, start: allDay.start, recurring: allDay.recurring, agenda: "予定" });
+    assert.equal(allDayPrep.json.result.isError, false);
+    assert.equal(allDayPrep.json.result.structuredContent.key, `${allDay.uid}|${new Date(allDay.start).toISOString().slice(0, 16)}`);
 
     const badBatch = await rpc(c.base, rw, [
       { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "write_event_prep", arguments: { uid: "x", start: "2026-99-99", recurring: true, agenda: "a" } } },
