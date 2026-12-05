@@ -68,10 +68,10 @@ struct RootView: View {
 /// 会議・AI に聞く・カレンダー（Mac アプリ・ブラウザ版の左のメニューと同じ）
 struct MainTabs: View {
     #if DEBUG
-    // 画面の確認用：MYREC_TAB=calendar で、はじめからカレンダーを開く
-    @State private var tab = ProcessInfo.processInfo.environment["MYREC_TAB"] ?? "home"
+    // 17.49 はじめはカレンダーを開く。画面の確認用：MYREC_TAB=home などで別のタブから
+    @State private var tab = ProcessInfo.processInfo.environment["MYREC_TAB"] ?? "calendar"
     #else
-    @State private var tab = "home"
+    @State private var tab = "calendar"
     #endif
     var body: some View {
         TabView(selection: $tab) {

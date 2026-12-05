@@ -18,6 +18,7 @@ final class FlowTests: XCTestCase {
         guard let server = env["MYREC_SERVER"], let password = env["MYREC_PASSWORD"] else { throw XCTSkip("MYREC_SERVER がありません") }
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ja)"]
+        app.launchEnvironment["MYREC_TAB"] = "home"  // 17.49 はじめはカレンダーなので、会議の一覧から始める
         app.launch()
 
         // ログイン（前の回のログインが残っていれば飛ばす）
