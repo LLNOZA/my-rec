@@ -1245,7 +1245,10 @@ html.call-window, html.call-window body, html.call-window #root { background: tr
 .cal-ev:hover .cal-ev-resize::after, .cal-ev.dragging .cal-ev-resize::after { opacity: .7; }
 .cal-ev-time-live { font-weight: 700; color: var(--ink) !important; }
 .cal-col.can-create { cursor: crosshair; }
-.cal-ghost { position: absolute; left: 2px; right: 2px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 10%, transparent); border: 1.5px dashed var(--ink-muted); font-size: 11px; padding: 2px 4px; pointer-events: none; z-index: 4; font-variant-numeric: tabular-nums; }
+/* 17.47 右端の空き：予定の入っている時間にも、ここを押して新しい予定を作れる。乗せると色づく */
+.cal-add-strip { position: absolute; top: 0; bottom: 0; right: 0; cursor: copy; border-radius: 4px; }
+.cal-add-strip:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.cal-ghost { position: absolute; left: 2px; right: 2px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 10%, transparent); border: 1.5px dashed var(--ink-muted); font-size: 11px; padding: 2px 4px; pointer-events: none; z-index: 60; font-variant-numeric: tabular-nums; }
 .cal-allday { display: grid; grid-template-columns: 52px repeat(7, minmax(0, 1fr)); grid-auto-rows: 22px; row-gap: 2px; border-bottom: 1px solid var(--line); padding: 4px 0; align-items: stretch; }
 .cal-allday > .muted { padding: 2px 6px; }
 .cal-allday-col { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; min-width: 0; }
