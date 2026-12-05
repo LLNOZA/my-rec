@@ -25,6 +25,35 @@ import { cleanTerms, getVocabulary, parseSummaryInput, parseTitleInput, pastTitl
 const MAX_BODY = 1024 * 1024;
 /** 文字起こしの 1 区間（15 秒 + 余白の 16kHz モノラル WAV は約 0.5MB） */
 const TRANSCRIBE_MAX = 2 * 1024 * 1024;
+const isWavHeader = (b: Uint8Array) => {
+  if (
+    b.length < 44 ||
+    b[0] !== 0x52 || b[1] !== 0x49 || b[2] !== 0x46 || b[3] !== 0x46 ||
+    b[8] !== 0x57 || b[9] !== 0x41 || b[10] !== 0x56 || b[11] !== 0x45
+  ) return false;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let sawFmt = false;
+  let sawData = false;
+  for (let off = 12; off + 8 <= b.length;) {
+    const size = view.getUint32(off + 4, true);
+    if (size > b.length - off - 8) return false;
+    const isFmt = b[off] === 0x66 && b[off + 1] === 0x6d && b[off + 2] === 0x74 && b[off + 3] === 0x20;
+    const isData = b[off] === 0x64 && b[off + 1] === 0x61 && b[off + 2] === 0x74 && b[off + 3] === 0x61;
+    if (isFmt) {
+      if (size < 16) return false;
+      const fmt = view.getUint16(off + 8, true);
+      const ch = view.getUint16(off + 10, true);
+      const sr = view.getUint32(off + 12, true);
+      if (fmt === 0 || ch === 0 || sr === 0) return false;
+      sawFmt = true;
+    } else if (isData) {
+      if (size === 0) return false;
+      sawData = true;
+    }
+    off += 8 + size + (size & 1);
+  }
+  return sawFmt && sawData;
+};
 /** パスワードの試行の制限：15 分に、1 つの IP から 5 回、全体で 30 回まで失敗できる */
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_PER_IP = 5;
@@ -448,8 +477,10 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const len = Number(req.headers.get("content-length") ?? "0");
     if (len > TRANSCRIBE_MAX) throw new HttpError(413, "too_large", "区間が長すぎます");
     const wav = new Uint8Array(await req.arrayBuffer());
-    if (wav.length < 44 || wav.length > TRANSCRIBE_MAX) throw new HttpError(400, "bad_request", "WAV ではありません");
-    const lang = (url.searchParams.get("language") ?? "ja").slice(0, 5);
+    if (!isWavHeader(wav) || wav.length > TRANSCRIBE_MAX) throw new HttpError(400, "bad_request", "WAV ではありません");
+    const rawLang = url.searchParams.get("language");
+    const lang = rawLang ?? "ja";
+    if (rawLang !== null && !/^[a-z]{2}(-[A-Z]{2})?$/.test(lang)) throw new HttpError(400, "bad_request", "language が正しくありません");
     // 単語登録（固有名詞）を、認識のヒントとして渡す
     const r = await (d.transcribe ?? transcribeWithOpenai)(key, wav, lang, undefined, vocabularyPrompt(getVocabulary(d.db, uid).terms.map(termWord)));
     if (r.ok) return json(200, { text: r.text, engine: "openai" });
