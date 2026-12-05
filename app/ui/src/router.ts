@@ -7,7 +7,13 @@ export function parseHash(hash: string): Route {
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "ask") return { name: "ask" };
   if (parts[0] === "calendar") return { name: "calendar", day: /^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? "") ? parts[1] : undefined };
-  if (parts[0] === "meeting" && parts[1]) return { name: "meeting", id: decodeURIComponent(parts[1]) };
+  if (parts[0] === "meeting" && parts[1]) {
+    try {
+      return { name: "meeting", id: decodeURIComponent(parts[1]) };
+    } catch {
+      return { name: "home" };
+    }
+  }
   return { name: "home" };
 }
 
