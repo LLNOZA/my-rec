@@ -135,5 +135,29 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     // 一括は 10 件まで
     const many = await rpc(c.base, rw, Array.from({ length: 11 }, (_, i) => ({ jsonrpc: "2.0", id: i, method: "ping" })));
     assert.equal(many.status, 400);
+
+    // 不正な start は 500 にせずツールエラーを返し、同じ batch 内の要求を巻き込まない
+    const badStart = await call(rw, "write_event_prep", { uid: "x", start: "garbage", recurring: true, agenda: "a" });
+    assert.equal(badStart.status, 200);
+    assert.equal(badStart.json.result.isError, true);
+
+    for (const invalidIso of ["2026-02-30", "2026-02-29T10:00:00Z", "04/05/2026", "2026-12-05T10:00:00"]) {
+      const rBad = await call(rw, "write_event_prep", { uid: "x", start: invalidIso, recurring: true, agenda: "a" });
+      assert.equal(rBad.status, 200);
+      assert.equal(rBad.json.result.isError, true, `expected tool error for ${invalidIso}`);
+    }
+
+    const okDateOnly = await call(rw, "write_event_prep", { uid: "all-day@google.com", start: "2024-02-29", recurring: true, agenda: "閏年" });
+    assert.equal(okDateOnly.status, 200);
+    assert.equal(okDateOnly.json.result.isError, false);
+    assert.equal(okDateOnly.json.result.structuredContent.key, "all-day@google.com|2024-02-29T00:00");
+
+    const badBatch = await rpc(c.base, rw, [
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "write_event_prep", arguments: { uid: "x", start: "2026-99-99", recurring: true, agenda: "a" } } },
+      { jsonrpc: "2.0", id: 11, method: "ping" },
+    ]);
+    assert.equal(badBatch.status, 200);
+    assert.equal(badBatch.json[0].result.isError, true);
+    assert.deepEqual(badBatch.json[1].result, {});
   } finally { await c.close(); }
 });

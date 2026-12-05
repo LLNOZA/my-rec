@@ -146,6 +146,32 @@ function toolError(t: string) {
   return { content: [{ type: "text", text: t }], isError: true };
 }
 
+const ISO_START_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:([Zz])|([+-])(\d{2}):?(\d{2})))?$/;
+
+function isValidIsoStart(s: string): boolean {
+  const m = ISO_START_RE.exec(s);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > maxDay) return false;
+  if (m[4] !== undefined) {
+    const hour = Number(m[4]);
+    const min = Number(m[5]);
+    const sec = m[6] !== undefined ? Number(m[6]) : 0;
+    if (hour > 23 || min > 59 || sec > 59) return false;
+    if (m[8] !== undefined) {
+      const offH = Number(m[9]);
+      const offM = Number(m[10]);
+      if (offH > 23 || offM > 59) return false;
+    }
+  }
+  return !Number.isNaN(Date.parse(s));
+}
+
 /** 予定の議題・前提の鍵（Mac・ブラウザ版・iPhone の prepKeys と同じ） */
 export function prepKeyOf(uid: string, start: string, recurring: boolean): string {
   if (!recurring) return uid;
@@ -183,7 +209,10 @@ export function callWriteTool(c: WriteCtx, name: string, args: Json) {
       const start = str("start").trim();
       let key: string;
       if (uid) {
-        if (args.recurring === true && !start) return toolError("繰り返しの予定には start も入れてください");
+        if (args.recurring === true) {
+          if (!start) return toolError("繰り返しの予定には start も入れてください");
+          if (!isValidIsoStart(start)) return toolError("start は ISO 8601 の日時で指定してください");
+        }
         key = prepKeyOf(uid, start, args.recurring === true);
       } else if (id) key = `id:${id}`;
       else return toolError("uid（なければ id）で予定を指定してください");
