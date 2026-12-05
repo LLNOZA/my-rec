@@ -631,7 +631,9 @@ function allDayBars(list: CalendarItem[], days: Date[]): { it: CalendarItem; fro
 
 /** Google カレンダーと同じ並べ方：開始が 30 分以内で重なる予定は横に並べ、あとから始まる予定は少し右にずらして上に重ねる（題名が読めるように） */
 const STACK_MS = 30 * 60000;
-function layout(list: CalendarItem[]): Map<string, { left: number; width: number; z: number }> {
+/** 17.47 書けるときは右端を少し空けておく（Google と同じ）。予定の入っている時間にも、そこを押す・ドラッグして新しい予定を作れる */
+const CREATE_GUTTER = 12;
+function layout(list: CalendarItem[], gutter = 0): Map<string, { left: number; width: number; z: number }> {
   const sorted = [...list].sort((a, b) => a.start.localeCompare(b.start) || endOf(b).getTime() - endOf(a).getTime());
   type G = { start: number; end: number; indent: number; items: CalendarItem[] };
   const groups: G[] = [];
@@ -651,7 +653,7 @@ function layout(list: CalendarItem[]): Map<string, { left: number; width: number
   const out = new Map<string, { left: number; width: number; z: number }>();
   for (const g of groups) {
     const left = Math.min(g.indent * 12, 60);
-    const area = 100 - left;
+    const area = 100 - gutter - left;
     g.items.forEach((it, i) => out.set(it.id, { left: left + (area * i) / g.items.length, width: area / g.items.length, z: 1 + g.indent }));
   }
   return out;
@@ -1003,7 +1005,7 @@ function WeekView({
         </div>
         {strip.map((d) => {
           const list = items.filter((i) => dayKey(new Date(i.start)) === dayKey(d));
-          const place = layout(list);
+          const place = layout(list, canWrite ? CREATE_GUTTER : 0);
           const isToday = dayKey(d) === todayKey;
           return (
             <div
