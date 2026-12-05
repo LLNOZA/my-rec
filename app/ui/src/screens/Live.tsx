@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { InlineTitle } from "../components/InlineTitle";
 import { api, errorMessage, isWeb, on } from "../api";
 import { GapRow } from "./Detail";
-import type { BotSession, MeetingDetail, Speaker, TranscriptionRun, Utterance, Gap } from "../types";
+import type { BotSession, CaptureItem, MeetingDetail, Speaker, TranscriptionRun, Utterance, Gap } from "../types";
 import { botStateLabel, clock, engineLabel, hm, hms, isNoiseText, runStateLabel, speakerLabel, speakerTextClass } from "../format";
 import { href } from "../router";
 import { Sparkle } from "../components/Sparkle";
@@ -293,6 +293,31 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   // ブラウザ版：会議のタブの音を取り込めているか（選ばなかった・共有が止まったときは、会議中にあとから選べる）
   const tabLive = !!run?.tracks.some((t) => t.kind === "browser" && t.state === "running");
   const captures = useCaptures(mid, initial.extra?.captures);
+  // 字幕の行ごとに gap / capture を filter せず、時刻順の1回の走査で行ごとに振り分ける。
+  const captionBuckets = useMemo(() => {
+    const byUtterance = new Map<string, { gaps: Gap[]; captures: CaptureItem[] }>();
+    const sortedGaps = [...gaps].sort((a, b) => a.startMs - b.startMs);
+    const sortedCaptures = [...captures].sort((a, b) => a.ms - b.ms);
+    let gi = 0;
+    let ci = 0;
+    let previousStart = -Infinity;
+    for (const utterance of visible) {
+      while (gi < sortedGaps.length && sortedGaps[gi].startMs <= previousStart) gi++;
+      while (ci < sortedCaptures.length && sortedCaptures[ci].ms <= previousStart) ci++;
+      const gapStart = gi;
+      const captureStart = ci;
+      while (gi < sortedGaps.length && sortedGaps[gi].startMs <= utterance.startMs) gi++;
+      while (ci < sortedCaptures.length && sortedCaptures[ci].ms <= utterance.startMs) ci++;
+      if (gi > gapStart || ci > captureStart) {
+        byUtterance.set(utterance.id, {
+          gaps: sortedGaps.slice(gapStart, gi),
+          captures: sortedCaptures.slice(captureStart, ci),
+        });
+      }
+      previousStart = utterance.startMs;
+    }
+    return { byUtterance, trailingGaps: sortedGaps.slice(gi), trailingCaptures: sortedCaptures.slice(ci) };
+  }, [visible, gaps, captures]);
   useTermFixToasts(mid);
   // 自分で撮った画像（⌘⇧⌃4 など）を ⌘V で貼る。会議の画面のどこにいても、メモ欄でも。文字の貼り付けはそのまま
   const canPaste = !remote && !isWeb;
@@ -401,20 +426,20 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
               <div className="captions captions-side">
                 <div className="captions-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} aria-label="字幕の一覧">
                   <div role="log" aria-live="polite" aria-relevant="additions text">
-                    {visible.map((u, i) => {
-                      const prevStart = i === 0 ? -Infinity : visible[i - 1].startMs;
+                    {visible.map((u) => {
+                      const bucket = captionBuckets.byUtterance.get(u.id);
                       return (
                         <Fragment key={u.id}>
-                          {gaps.filter((g) => g.startMs > prevStart && g.startMs <= u.startMs).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
-                          {captures.filter((c) => c.ms > prevStart && c.ms <= u.startMs).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
+                          {(bucket?.gaps ?? []).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
+                          {(bucket?.captures ?? []).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
                           <p className={`cap-line ${speakerTextClass(u.speaker)}`}>
                             <span className="cap-time">{clock(start, u.startMs).slice(0, 5)}</span> <b className="cap-who">{speakerLabel(u.speaker)}</b> {u.text}
                           </p>
                         </Fragment>
                       );
                     })}
-                    {gaps.filter((g) => visible.length === 0 || g.startMs > visible[visible.length - 1].startMs).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
-                    {captures.filter((c) => visible.length === 0 || c.ms > visible[visible.length - 1].startMs).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
+                    {captionBuckets.trailingGaps.map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
+                    {captionBuckets.trailingCaptures.map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
                   </div>
                   {transcribing &&
                     speakers.map((s) => (

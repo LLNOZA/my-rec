@@ -1366,6 +1366,7 @@ dialog.send-ask { width: min(460px, calc(100vw - 32px)); }
 /* 17.25 カレンダーの行：押すとアカウント・カレンダーを変えられることがわかるように */
 .cal-select:not(:disabled) { padding-right: 4px; field-sizing: content; }
 .cal-chev { color: var(--ink-muted); font-size: 14px; margin-left: -2px; pointer-events: none; }
+.cal-account { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cal-when:has(.cal-select:not(:disabled)):hover .cal-select { background: var(--surface-sunken); }
 
 /* ダークの色：グレー（設定「表示」。ほかのウィンドウと見分けやすく） */

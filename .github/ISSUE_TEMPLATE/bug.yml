@@ -1,0 +1,35 @@
+name: 不具合 / Bug report
+description: うまく動かないところを知らせる / Report something that doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きたか / What happened
+      description: 期待したことと、実際に起きたこと / What you expected and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現する手順 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: dropdown
+    id: where
+    attributes:
+      label: どこで / Where
+      multiple: true
+      options: [Mac アプリ / Mac app, ブラウザ版 / Web, iPhone アプリ / iPhone app, サーバー / Server]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版と OS / Version and OS
+      placeholder: "myrec 0.1.47, macOS 26.1"
+  - type: markdown
+    attributes:
+      value: 会議の中身・メールアドレス・キー・サーバーの URL は貼らないでください / Please don't paste meeting content, emails, keys or server URLs.

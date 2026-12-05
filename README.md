@@ -1,5 +1,16 @@
 # myrec
 
+会議の文字起こし・録音・要約を、自分で持てるサーバーで動かすアプリです。Mac アプリ・ブラウザ版・iPhone アプリが同じサーバーで同期します。
+
+- **Mac アプリ：** 自分のマイクと、ブラウザ（Meet・Zoom など）の音を分けて文字にします。Mac 内蔵の音声認識なら無料で、端末の中だけで処理します。
+- **録音ボット：** 会議の URL を渡すと、ボットが参加して録音します（Recall）。
+- **要約・AI に聞く：** 会議の内容から、決まったこと・次にやることをまとめます（Claude）。
+- **サーバー：** Cloudflare Worker 1 つ（Durable Object の SQLite）。自分の Cloudflare アカウントに置きます。
+
+**English:** myrec is a self-hostable meeting transcription app. The Mac app transcribes your microphone and the meeting audio from your browser as separate tracks (on-device with Apple's speech recognition, or with OpenAI), a recording bot can join calls via Recall, and summaries are generated with Claude. A single Cloudflare Worker syncs meetings between the Mac app, the web version and the iPhone app.
+
+**貢献 / Contributing:** PR・issue を歓迎します。手元での動かし方と PR の出し方は [CONTRIBUTING.md](./CONTRIBUTING.md) にあります。小さく始めるなら [`good first issue`](https://github.com/LLNOZA/my-rec/labels/good%20first%20issue) から。 / PRs welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) to get started.
+
 ## 設計の決定（2026-11-28）
 
 myrec は、tl;dv や Tactiq の代替を目指すデスクトップアプリ。ブラウザ拡張は使わない。開始・停止と会議履歴はアプリに集約する。
