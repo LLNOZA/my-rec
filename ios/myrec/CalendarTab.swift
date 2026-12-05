@@ -9,8 +9,11 @@ struct CalendarTab: View {
     @State private var accounts: [(id: String, email: String, broken: Bool)] = []
     @State private var configured = true
     @State private var calendars: [GCalendar] = []
-    @State private var events: [GEvent] = []
-    @State private var loadedWeek: Date?
+    /// 17.49 週の月曜 → その週の予定。読んだ週は覚えておき、前後の週も先に読んでおく
+    @State private var weekEvents: [Date: [GEvent]] = [:]
+    @State private var fetchedAt: [Date: Date] = [:]
+    @State private var cache = GCalCache()
+    @State private var restored = false
     @State private var loading = false
     @State private var error: String?
     @State private var selected: GEvent?
@@ -23,9 +26,13 @@ struct CalendarTab: View {
 
     private var week: [Date] {
         let cal = Calendar.current
-        let wd = (cal.component(.weekday, from: day) + 5) % 7  // 月曜はじまり
-        let mon = cal.date(byAdding: .day, value: -wd, to: day)!
+        let mon = monday(day)
         return (0..<7).map { cal.date(byAdding: .day, value: $0, to: mon)! }
+    }
+    private func monday(_ d: Date) -> Date {
+        let cal = Calendar.current
+        let wd = (cal.component(.weekday, from: d) + 5) % 7  // 月曜はじまり
+        return cal.startOfDay(for: cal.date(byAdding: .day, value: -wd, to: d)!)
     }
     private var pages: [Date] {
         let cal = Calendar.current
@@ -33,7 +40,7 @@ struct CalendarTab: View {
     }
     private func eventsOn(_ day: Date) -> [GEvent] {
         let cal = Calendar.current
-        return events.filter { e in
+        return (weekEvents[monday(day)] ?? []).filter { e in
             !hidden.contains(e.calendarId) && (e.allDay ? (e.start <= day && day < e.end) || cal.isDate(e.start, inSameDayAs: day) : cal.isDate(e.start, inSameDayAs: day))
         }
         .sorted { ($0.allDay ? 0 : 1, $0.start) < ($1.allDay ? 0 : 1, $1.start) }
@@ -63,7 +70,7 @@ struct CalendarTab: View {
                                 DayTimeline(
                                     day: d,
                                     events: eventsOn(d),
-                                    loading: loading,
+                                    loading: weekEvents[monday(d)] == nil,
                                     color: color,
                                     rec: { model.meetingFor($0) != nil },
                                     onTap: { selected = $0 },
@@ -106,8 +113,8 @@ struct CalendarTab: View {
             }
             .sheet(isPresented: $showFilter) { filterSheet }
         }
-        .task(id: Calendar.current.startOfDay(for: week[0])) { await load(force: false) }
-        .onChange(of: phase) { _, p in if p == .active { Task { await load(force: true) } } }
+        .task(id: week[0]) { await load(force: false) }
+        .onChange(of: phase) { _, p in if p == .active { Task { await load(force: false, stale: 60) } } }
     }
 
     private func message(_ t: String) -> some View {
@@ -123,11 +130,11 @@ struct CalendarTab: View {
 
     private var weekStrip: some View {
         HStack(spacing: 4) {
-            Button { day = Calendar.current.date(byAdding: .day, value: -7, to: day)! } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless)
+            Button { day = Calendar.current.date(byAdding: .day, value: -7, to: day)! } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless).accessibilityLabel("前の週")
             ForEach(week, id: \.self) { d in
                 let sel = Calendar.current.isDate(d, inSameDayAs: day)
                 let today = Calendar.current.isDateInToday(d)
-                let has = events.contains { !hidden.contains($0.calendarId) && Calendar.current.isDate($0.start, inSameDayAs: d) }
+                let has = (weekEvents[week[0]] ?? []).contains { !hidden.contains($0.calendarId) && Calendar.current.isDate($0.start, inSameDayAs: d) }
                 Button { day = d } label: {
                     VStack(spacing: 2) {
                         Text(["月", "火", "水", "木", "金", "土", "日"][(Calendar.current.component(.weekday, from: d) + 5) % 7]).font(.caption2).foregroundStyle(.secondary)
@@ -141,7 +148,7 @@ struct CalendarTab: View {
                 }
                 .buttonStyle(.borderless)
             }
-            Button { day = Calendar.current.date(byAdding: .day, value: 7, to: day)! } label: { Image(systemName: "chevron.right") }.buttonStyle(.borderless)
+            Button { day = Calendar.current.date(byAdding: .day, value: 7, to: day)! } label: { Image(systemName: "chevron.right") }.buttonStyle(.borderless).accessibilityLabel("次の週")
         }
     }
 
@@ -176,34 +183,96 @@ struct CalendarTab: View {
         do { openURL(try await model.googleConnectURL()) } catch { self.error = error.localizedDescription }
     }
 
-    private func load(force: Bool) async {
+    /// 17.49 読み込みの順番：
+    /// 1. 端末に置いた前回の分をすぐ出す（初めて開いたとき）
+    /// 2. 今の週を読む（アカウント・カレンダー・予定は同時に頼む）
+    /// 3. 前後の週を裏で読む（横に払って週をまたいでも、すぐ予定が出る）
+    /// 読んでから stale 秒たっていない週は読み直さない。force（引っぱって更新・予定を変えたとき）は必ず読む
+    private func load(force: Bool, stale: TimeInterval = 300) async {
+        if !restored {
+            restored = true
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["MYREC_CLEAR_CACHE"] == "1" { try? FileManager.default.removeItem(at: GCalCache.url(model.userId)) }
+            #endif
+            if let c = GCalCache.load(model.userId) { cache = c; applyCache() }
+        }
         let w0 = week[0]
-        if !force, loadedWeek == w0 { return }
-        loading = true
-        defer { loading = false }
+        let cal = Calendar.current
+        let fresh = { (w: Date) in fetchedAt[w].map { Date().timeIntervalSince($0) < stale } ?? false }
+        if force || !fresh(w0) {
+            if weekEvents[w0] == nil && accounts.isEmpty { loading = true }
+            defer { loading = false }
+            do {
+                try await fetch(w0, meta: force || calendars.isEmpty || !fresh(w0))
+                error = nil
+            } catch {
+                if Task.isCancelled { return }  // 週を変えて読むのをやめたとき
+                self.error = error.localizedDescription
+                return
+            }
+        }
+        guard !accounts.isEmpty else { return }
+        let around = [7, -7].map { cal.date(byAdding: .day, value: $0, to: w0)! }.filter { force || !fresh($0) }
+        await withTaskGroup(of: Void.self) { g in
+            for w in around { g.addTask { try? await fetch(w, meta: false) } }
+        }
+        saveCache(around: w0)
+    }
+
+    /// 1 週ぶんを読む。meta のときはアカウントとカレンダーも同時に読む
+    private func fetch(_ w: Date, meta: Bool) async throws {
+        let to = Calendar.current.date(byAdding: .day, value: 7, to: w)!
         #if DEBUG
-        // 自動試験・画面の確認用：Google なしで予定を出す
+        // 自動試験・画面の確認用：Google なしで予定を出す（MYREC_DEMO_DELAY_MS で読むのを遅らせる）
         if ProcessInfo.processInfo.environment["MYREC_DEMO_CALENDAR"] == "1" {
-            (accounts, configured, calendars, events) = demoCalendar(w0)
-            loadedWeek = w0
+            if let ms = Double(ProcessInfo.processInfo.environment["MYREC_DEMO_DELAY_MS"] ?? "") { try await Task.sleep(for: .milliseconds(ms)) }
+            let d = demoCalendar(w)
+            cache.accounts = d.accounts
+            cache.calendars = d.calendars
+            (accounts, configured) = AppModel.parseGoogleAccounts(d.accounts)
+            calendars = AppModel.parseGoogleCalendars(d.calendars)
+            cache.weeks[GCalCache.key(w)] = d.events
+            weekEvents[w] = AppModel.mergeGoogleEvents(d.events, calendars: calendars)
+            fetchedAt[w] = Date()
             return
         }
         #endif
-        do {
-            let a = try await model.googleAccounts()
-            accounts = a.accounts
-            configured = a.configured
-            guard !a.accounts.isEmpty else { events = []; return }
-            if calendars.isEmpty || force { calendars = try await model.googleCalendars() }
-            // 17.48 前後 1 日も読む（週の境目で横に払ったとき、となりのページにも予定が出るように）
-            let from = Calendar.current.date(byAdding: .day, value: -1, to: w0)!
-            let to = Calendar.current.date(byAdding: .day, value: 8, to: w0)!
-            events = try await model.googleEvents(from: from, to: to, calendars: calendars)
-            loadedWeek = w0
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
+        async let ev = model.googleEventsRaw(from: w, to: to)
+        if meta {
+            async let a = model.googleAccountsRaw()
+            async let c = model.googleCalendarsRaw()
+            let (ar, cr) = try await (a, c)
+            cache.accounts = ar
+            cache.calendars = cr
+            (accounts, configured) = AppModel.parseGoogleAccounts(ar)
+            calendars = AppModel.parseGoogleCalendars(cr)
+            if accounts.isEmpty {
+                _ = try? await ev
+                weekEvents = [:]
+                cache.weeks = [:]
+                return
+            }
         }
+        let er = try await ev
+        cache.weeks[GCalCache.key(w)] = er
+        weekEvents[w] = AppModel.mergeGoogleEvents(er, calendars: calendars)
+        fetchedAt[w] = Date()
+    }
+
+    private func applyCache() {
+        (accounts, configured) = AppModel.parseGoogleAccounts(cache.accounts)
+        calendars = AppModel.parseGoogleCalendars(cache.calendars)
+        let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"; f.timeZone = .current
+        for (k, r) in cache.weeks { if let d = f.date(from: k) { weekEvents[monday(d)] = AppModel.mergeGoogleEvents(r, calendars: calendars) } }
+        if cache.accounts == .null { configured = true }
+    }
+
+    /// 端末に置くのは今の週の前後 4 週まで（ファイルが大きくならないように）
+    private func saveCache(around w0: Date) {
+        let cal = Calendar.current
+        let keep = Set((-4...4).map { GCalCache.key(cal.date(byAdding: .day, value: $0 * 7, to: w0)!) })
+        cache.weeks = cache.weeks.filter { keep.contains($0.key) }
+        cache.save(model.userId)
     }
 }
 
@@ -549,7 +618,8 @@ struct DayTimeline: View {
 
 #if DEBUG
 /// 画面の確認・自動試験用の予定（MYREC_DEMO_CALENDAR=1）
-func demoCalendar(_ weekStart: Date) -> ([(id: String, email: String, broken: Bool)], Bool, [GCalendar], [GEvent]) {
+/// 返すのは /v1/google/accounts・calendars・events と同じ形の返事
+func demoCalendar(_ weekStart: Date) -> (accounts: JSON, calendars: JSON, events: JSON) {
     let cals = [
         GCalendar(id: "c1", title: "仕事", color: "#4f7cff", account: "me@example.com", writable: true, primary: true),
         GCalendar(id: "c2", title: "営業チーム", color: "#16a37f", account: "me@example.com", writable: false, primary: false),
@@ -558,7 +628,7 @@ func demoCalendar(_ weekStart: Date) -> ([(id: String, email: String, broken: Bo
     let today = cal.startOfDay(for: Date())
     func at(_ d: Date, _ h: Int, _ m: Int) -> String { nowIso(cal.date(byAdding: .minute, value: h * 60 + m, to: d)!) }
     func ymd(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.timeZone = .current; return f.string(from: d) }
-    var evs: [GEvent] = []
+    var evs: [JSON] = []
     func add(_ id: String, _ c: String, _ title: String, _ d: Date, _ h: Int, _ m: Int, _ mins: Int, url: Bool = false, loc: String = "", resp: String? = nil, organizer: Bool = true) {
         let j: JSON = .obj([
             "id": .str(id), "calendarId": .str(c), "title": .str(title),
@@ -566,7 +636,7 @@ func demoCalendar(_ weekStart: Date) -> ([(id: String, email: String, broken: Bo
             "location": .str(loc), "url": url ? .str("https://meet.google.com/abc-defg-hij") : .null,
             "organizerIsSelf": .bool(organizer), "myResponse": .from(resp), "uid": .str("\(id)@demo"),
         ])
-        if let e = GEvent(j) { evs.append(e) }
+        evs.append(j)
     }
     for k in 0..<7 {
         let d = cal.date(byAdding: .day, value: k, to: weekStart)!
@@ -578,11 +648,16 @@ func demoCalendar(_ weekStart: Date) -> ([(id: String, email: String, broken: Bo
     add("d", "c1", "1on1（佐藤さん）", today, 14, 0, 30)
     add("e", "c2", "デザインレビュー", today, 15, 0, 90, url: true, resp: "tentative", organizer: false)
     add("f", "c1", "移動", today, 17, 0, 20)
-    if let e = GEvent(.obj(["id": .str("hol"), "calendarId": .str("c2"), "title": .str("展示会（幕張）"), "allDay": .bool(true),
-                            "start": .str(ymd(today)), "end": .str(ymd(cal.date(byAdding: .day, value: 1, to: today)!))])) {
-        evs.append(e)
-    }
-    return ([(id: "g1", email: "me@example.com", broken: false)], true, cals, evs)
+    evs.append(.obj(["id": .str("hol"), "calendarId": .str("c2"), "title": .str("展示会（幕張）"), "allDay": .bool(true),
+                     "start": .str(ymd(today)), "end": .str(ymd(cal.date(byAdding: .day, value: 1, to: today)!))]))
+    // 今日を含む週だけ、今日の予定を入れる
+    let inWeek = today >= weekStart && today < cal.date(byAdding: .day, value: 7, to: weekStart)!
+    let list = evs.filter { j in inWeek || (j["id"].string ?? "").hasPrefix("std") }
+    return (
+        .obj(["configured": .bool(true), "accounts": .arr([.obj(["id": .str("g1"), "email": .str("me@example.com"), "broken": .null])])]),
+        .obj(["calendars": .arr(cals.map { .obj(["id": .str($0.id), "title": .str($0.title), "color": .str($0.color), "account": .str($0.account), "writable": .bool($0.writable), "default": .bool($0.primary)]) })]),
+        .obj(["events": .arr(list)])
+    )
 }
 #endif
 
