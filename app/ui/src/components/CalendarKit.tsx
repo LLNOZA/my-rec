@@ -235,26 +235,7 @@ export function CalSidebar({
   setMeetingsOn: (v: boolean) => void;
   enabled: boolean;
 }) {
-  const groups = useMemo(() => {
-    // Mac はどの Google アカウントも「Google」という名前で持つので、アカウントの ID で分け、メールアドレスの名前のカレンダーを見出しにする
-    const m = new Map<string, MacCalendar[]>();
-    for (const c of mac.calendars ?? []) {
-      const k = c.accountId || c.account || "このMac";
-      m.set(k, [...(m.get(k) ?? []), c]);
-    }
-    const list = [...m.entries()].map(([key, cals]) => {
-      // Google と直接つないだアカウントは、アカウントのメールアドレス。Mac は、メールアドレスの名前のカレンダー
-      const email = cals[0].source === "google" ? cals[0].account : cals.find((c) => /@/.test(c.title))?.title;
-      const label = email ?? (cals[0].account || "このMac");
-      return [label, [...cals].sort((a, b) => Number(b.title === email) - Number(a.title === email) || a.title.localeCompare(b.title, "ja")), key] as [string, MacCalendar[], string];
-    });
-    // 自分で決めた並び（アカウント名をドラッグ）。決めていないアカウントは後ろに、今の順のまま
-    const pos = (k: string) => {
-      const i = mac.accountOrder.indexOf(k);
-      return i === -1 ? 1000 : i;
-    };
-    return list.map((x, i) => ({ x, i })).sort((a, b) => pos(a.x[2]) - pos(b.x[2]) || a.i - b.i).map(({ x }) => x);
-  }, [mac.calendars, mac.accountOrder]);
+  const groups = useMemo(() => groupCalendars(mac.calendars ?? [], mac.accountOrder), [mac.calendars, mac.accountOrder]);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [overKey, setOverKey] = useState<string | null>(null);
   const dropOn = (target: string) => {
@@ -397,6 +378,7 @@ const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "0
 export function EventPanel({
   event,
   calendars,
+  accountOrder,
   meetingId,
   meetings = [],
   onLinked,
@@ -409,6 +391,8 @@ export function EventPanel({
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
+  /** 左の一覧のアカウントの並び（カレンダー選びも同じ順に） */
+  accountOrder?: string[];
   meetingId: string | null;
   /** 17.18 あとから紐付けられる記録（myrec の会議） */
   meetings?: CalendarItem[];
@@ -515,6 +499,15 @@ export function EventPanel({
   const fromCal = calendars.find((c) => c.id === event.calendarId);
   const switched = !isNew && e.calendarId !== event.calendarId;
   const crossAccount = switched && (event.calendarId.startsWith("g:") !== isGoogle || (isGoogle && fromCal?.accountId !== cal?.accountId));
+  // 17.46 カレンダー選び：書けるものを、左の一覧と同じアカウントの並びでまとめる
+  const pickGroups = groupCalendars(
+    calendars
+      .filter((c) => c.writable || c.id === e.calendarId)
+      // 繰り返しの予定は、同じアカウントの中だけで移せる（Mac どうし・同じ Google アカウント）
+      .filter((c) => isNew || !event.recurring || c.id === e.calendarId || (event.calendarId.startsWith("g:") ? c.accountId === fromCal?.accountId : !c.id.startsWith("g:"))),
+    accountOrder,
+  );
+  const calLabel = pickGroups.find(([, cals]) => cals.some((c) => c.id === e.calendarId))?.[0];
   const save = async () => {
     if (new Date(e.end) <= new Date(e.start)) return toast("終わりは始まりより後にしてください");
     if (crossAccount) {
@@ -802,17 +795,19 @@ export function EventPanel({
               <div className="cal-when">
                 <span className="cal-swatch" style={{ background: cal?.color ?? "var(--line)" }} aria-hidden="true" />
                 <select className="cal-bare cal-select" value={e.calendarId} disabled={!writable || timeLocked} aria-label="カレンダー（押すと変えられます）" title="押すと、予定を入れるアカウント・カレンダーを変えられます" onChange={(x) => setE({ ...e, calendarId: x.target.value })}>
-                  {calendars
-                    .filter((c) => c.writable || c.id === e.calendarId)
-                    // 繰り返しの予定は、同じアカウントの中だけで移せる（Mac どうし・同じ Google アカウント）
-                    .filter((c) => isNew || !event.recurring || c.id === e.calendarId || (event.calendarId.startsWith("g:") ? c.accountId === fromCal?.accountId : !c.id.startsWith("g:")))
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.title === c.account ? c.title : `${c.account}・${c.title}`}
-                      </option>
-                    ))}
+                  {/* 17.46 アカウントごとにまとめ、見出しの下にカレンダーの名前だけを並べる */}
+                  {pickGroups.map(([label, cals, key]) => (
+                    <optgroup key={key} label={label}>
+                      {cals.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
                 </select>
                 {writable && !timeLocked && <span className="cal-chev" aria-hidden="true">▾</span>}
+                {calLabel && calLabel !== cal?.title && <span className="muted small cal-account">{calLabel}</span>}
               </div>
               {switched && <span className="muted small">{crossAccount ? `保存すると「${cal?.account ?? ""}」に作り直し、元の予定を消します` : "保存すると、このカレンダーへ移します"}</span>}
               {e.alsoIn && e.alsoIn.length > 0 && <span className="muted small">ほかに入っているカレンダー：{e.alsoIn.join("、")}</span>}
@@ -935,6 +930,30 @@ function AutoText({ value, disabled, placeholder, onChange }: { value: string; d
   }, [value]);
   return <textarea ref={r} className="cal-bare cal-notes" rows={1} value={value} disabled={disabled} placeholder={placeholder} onChange={(x) => onChange(x.target.value)} />;
 }
+/**
+ * カレンダーをアカウントごとにまとめる（左の一覧と、予定のカレンダー選び）。[見出し, カレンダー, アカウントのキー] の並び。
+ * Mac はどの Google アカウントも「Google」という名前で持つので、アカウントの ID で分け、メールアドレスの名前のカレンダーを見出しにする
+ */
+export function groupCalendars(calendars: MacCalendar[], accountOrder: string[] = []): [string, MacCalendar[], string][] {
+  const m = new Map<string, MacCalendar[]>();
+  for (const c of calendars) {
+    const k = c.accountId || c.account || "このMac";
+    m.set(k, [...(m.get(k) ?? []), c]);
+  }
+  const list = [...m.entries()].map(([key, cals]) => {
+    // Google と直接つないだアカウントは、アカウントのメールアドレス。Mac は、メールアドレスの名前のカレンダー
+    const email = cals[0].source === "google" ? cals[0].account : cals.find((c) => /@/.test(c.title))?.title;
+    const label = email ?? (cals[0].account || "このMac");
+    return [label, [...cals].sort((a, b) => Number(b.title === email) - Number(a.title === email) || a.title.localeCompare(b.title, "ja")), key] as [string, MacCalendar[], string];
+  });
+  // 自分で決めた並び（アカウント名をドラッグ）。決めていないアカウントは後ろに、今の順のまま
+  const pos = (k: string) => {
+    const i = accountOrder.indexOf(k);
+    return i === -1 ? 1000 : i;
+  };
+  return list.map((x, i) => ({ x, i })).sort((a, b) => pos(a.x[2]) - pos(b.x[2]) || a.i - b.i).map(({ x }) => x);
+}
+
 /** 長さ：45分・1時間30分・8時間 */
 export function fmtDur(min: number): string {
   if (!(min > 0)) return "";
