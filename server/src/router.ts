@@ -32,11 +32,14 @@ const isWavHeader = (b: Uint8Array) => {
     b[8] !== 0x57 || b[9] !== 0x41 || b[10] !== 0x56 || b[11] !== 0x45
   ) return false;
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const end = 8 + view.getUint32(4, true);
+  if (end < 44 || end > b.length) return false;
   let sawFmt = false;
   let sawData = false;
-  for (let off = 12; off + 8 <= b.length;) {
+  let off = 12;
+  for (; off + 8 <= end;) {
     const size = view.getUint32(off + 4, true);
-    if (size > b.length - off - 8) return false;
+    if (size + (size & 1) > end - off - 8) return false;
     const isFmt = b[off] === 0x66 && b[off + 1] === 0x6d && b[off + 2] === 0x74 && b[off + 3] === 0x20;
     const isData = b[off] === 0x64 && b[off + 1] === 0x61 && b[off + 2] === 0x74 && b[off + 3] === 0x61;
     if (isFmt) {
@@ -52,7 +55,7 @@ const isWavHeader = (b: Uint8Array) => {
     }
     off += 8 + size + (size & 1);
   }
-  return sawFmt && sawData;
+  return off === end && sawFmt && sawData;
 };
 /** パスワードの試行の制限：15 分に、1 つの IP から 5 回、全体で 30 回まで失敗できる */
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;

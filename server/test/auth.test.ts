@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { encodeWav } from "../../app/ui/src/capture/vad.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,6 +183,30 @@ test("ブラウザ版の文字起こし：キーがなければ分かる言葉�
     wv.setUint32(40, 100, true);
     assert.equal((await fetch(c.base + "/v1/transcribe?language=invalid", { method: "POST", body: validWav, headers: { Authorization: `Bearer ${c.token}` } })).status, 400);
     assert.equal((await fetch(c.base + "/v1/transcribe", { method: "POST", body: wav })).status, 401);
+  } finally { await c.close(); }
+});
+
+test("transcribe accepts browser WAV and rejects inconsistent RIFF lengths", async () => {
+  let calls = 0;
+  const c = await setup({ transcribe: async () => { calls++; return { ok: true as const, text: "ok" }; } });
+  try {
+    const post = (body: Uint8Array) => fetch(c.base + "/v1/transcribe", { method: "POST", body: new Uint8Array(body), headers: { Authorization: `Bearer ${c.token}` } });
+    const wav = encodeWav(new Int16Array([1, -1]));
+    assert.equal((await post(wav)).status, 200);
+    const withExtraChunk = new Uint8Array(wav.length + 10);
+    withExtraChunk.set(wav.subarray(0, 12));
+    withExtraChunk.set([0x4a, 0x55, 0x4e, 0x4b, 1, 0, 0, 0, 42, 0], 12);
+    withExtraChunk.set(wav.subarray(12), 22);
+    new DataView(withExtraChunk.buffer).setUint32(4, withExtraChunk.length - 8, true);
+    assert.equal((await post(withExtraChunk)).status, 200);
+    assert.equal(calls, 2);
+    const tooShort = wav.slice();
+    new DataView(tooShort.buffer).setUint32(4, 4, true);
+    assert.equal((await post(tooShort)).status, 400);
+    const tooLong = wav.slice();
+    new DataView(tooLong.buffer).setUint32(4, wav.length, true);
+    assert.equal((await post(tooLong)).status, 400);
+    assert.equal(calls, 2);
   } finally { await c.close(); }
 });
 

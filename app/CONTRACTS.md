@@ -365,6 +365,7 @@ Worker の URL（リポジトリ直下の `.env.local` の `MYREC_SERVER_URL`。
 - **区切り：** 16kHz の AudioContext と AudioWorklet で 100ms ごとに受ける。`app/ui/src/capture/vad.ts` は `core/src/vad.rs` と同じ決まり（無音 600ms・最大 15 秒・最小 300ms・余白 150ms）で区切る。判定は、雑音の大きさに合わせて閾値を動かす音量判定。
 - **文字起こし：**
   - `POST /v1/transcribe?language=ja`（本文は区間の WAV、2MB まで）を送ると、サーバーが保存済みの OpenAI キーで `gpt-transcribe` に送り、`{text}` を返す。キーはブラウザに出さない。
+    不正な RIFF/WAVE ヘッダーや不完全なチャンク、明示された不正な `language`（`ja` または `ja-JP` のような形式でない値）は 400 とする。
   - 混雑は 503 で返り、間隔をあけて送り直す。キーがない・違う・上限は 502 で、送信を止めて「再試行」の知らせを出す（区間は持ったまま）。
   - 同時に送るのは 3 つまで。
 - **回り込み：** `capture/echo.ts` は `core/src/echo.rs` と同じ。重なるブラウザ音声と 80% 以上似た「自分」を隠す。3 回で「イヤホンを」の知らせを出す。
