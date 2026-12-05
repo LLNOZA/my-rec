@@ -631,9 +631,9 @@ function allDayBars(list: CalendarItem[], days: Date[]): { it: CalendarItem; fro
 
 /** Google カレンダーと同じ並べ方：開始が 30 分以内で重なる予定は横に並べ、あとから始まる予定は少し右にずらして上に重ねる（題名が読めるように） */
 const STACK_MS = 30 * 60000;
-/** 17.47 書けるときは右端を少し空けておく（Google と同じ）。予定の入っている時間にも、そこを押す・ドラッグして新しい予定を作れる */
-const CREATE_GUTTER = 12;
-function layout(list: CalendarItem[], gutter = 0): Map<string, { left: number; width: number; z: number }> {
+/** 17.47 書けるときは各日の右端をこの幅（px）だけ空けておく（Google と同じ）。予定の入っている時間にも、そこを押す・ドラッグして新しい予定を作れる */
+const CREATE_GUTTER_PX = 14;
+function layout(list: CalendarItem[]): Map<string, { left: number; width: number; z: number }> {
   const sorted = [...list].sort((a, b) => a.start.localeCompare(b.start) || endOf(b).getTime() - endOf(a).getTime());
   type G = { start: number; end: number; indent: number; items: CalendarItem[] };
   const groups: G[] = [];
@@ -653,7 +653,7 @@ function layout(list: CalendarItem[], gutter = 0): Map<string, { left: number; w
   const out = new Map<string, { left: number; width: number; z: number }>();
   for (const g of groups) {
     const left = Math.min(g.indent * 12, 60);
-    const area = 100 - gutter - left;
+    const area = 100 - left;
     g.items.forEach((it, i) => out.set(it.id, { left: left + (area * i) / g.items.length, width: area / g.items.length, z: 1 + g.indent }));
   }
   return out;
@@ -1005,7 +1005,8 @@ function WeekView({
         </div>
         {strip.map((d) => {
           const list = items.filter((i) => dayKey(new Date(i.start)) === dayKey(d));
-          const place = layout(list, canWrite ? CREATE_GUTTER : 0);
+          const place = layout(list);
+          const gut = canWrite ? CREATE_GUTTER_PX : 0;
           const isToday = dayKey(d) === todayKey;
           return (
             <div
@@ -1014,7 +1015,8 @@ function WeekView({
               className={`cal-col${isToday ? " today" : ""}${canWrite ? " can-create" : ""}`}
               style={{ height: 24 * HOUR_PX }}
               onMouseDown={(e) => {
-                if (!canWrite || e.button !== 0 || e.target !== e.currentTarget) return;
+                const strip = (e.target as HTMLElement).classList?.contains("cal-add-strip");
+                if (!canWrite || e.button !== 0 || (e.target !== e.currentTarget && !strip)) return;
                 e.preventDefault();
                 if (blocked?.()) return;
                 const m = snap(minOf(e, e.currentTarget) - SNAP_MIN / 2);
@@ -1024,6 +1026,7 @@ function WeekView({
               {Array.from({ length: 24 }, (_, h) => (
                 <i key={h} className="cal-hline" style={{ top: h * HOUR_PX }} />
               ))}
+              {gut > 0 && <i className="cal-add-strip" style={{ width: gut }} title="押す・ドラッグで、この時間に新しい予定を作る" />}
               {isToday && <i className="cal-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR_PX }} />}
               {!drag && draft && dayKey(new Date(draft.start)) === dayKey(d) && (
                 <div
@@ -1059,8 +1062,9 @@ function WeekView({
                 const style: React.CSSProperties & { "--ev"?: string } = {
                   top,
                   height: h,
-                  left: dragging ? "2px" : `calc(${l.left}% + 2px)`,
-                  width: dragging ? "calc(100% - 4px)" : `calc(${l.width}% - 4px)`,
+                  // 右端の空き（gut）を除いた幅の中に並べる
+                  left: dragging ? "2px" : `calc((100% - ${gut}px) * ${l.left / 100} + 2px)`,
+                  width: dragging ? "calc(100% - 4px)" : `calc((100% - ${gut}px) * ${l.width / 100} - 4px)`,
                   transform: dragging?.dDays ? `translateX(calc(${dragging.dDays} * (100% + 4px)))` : undefined,
                   zIndex: dragging ? 50 : l.z,
                 };
