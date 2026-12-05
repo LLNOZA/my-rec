@@ -90,6 +90,15 @@ cd app && cargo test -p myrec-core
 - 個人の名前・メールアドレス・サーバーの URL・キーは、ファイルにもコミットにも入れないでください（サーバーの URL は `.env.local` に置きます）。
 - Don't commit personal names, emails, server URLs or API keys (server URLs belong in `.env.local`).
 
+## AI を使った PR / AI-assisted PRs
+
+AI（Claude・Copilot・Codex など）を使って書いた PR も歓迎します。そのときは次のことをお願いします。
+AI-assisted PRs are welcome. Please:
+
+- AI を使ったことを PR に書く / Say in the PR that AI was used.
+- 自分で動かして確かめたこと、確かめていないことを書く / List what you actually ran and checked, and what you didn't.
+- 変更の中身を自分で説明できる状態で出す / Make sure you can explain the change yourself.
+
 ## ライセンス / License
 
 出していただいた変更は、このリポジトリと同じ [AGPL-3.0-only](./LICENSE) で公開されます。
