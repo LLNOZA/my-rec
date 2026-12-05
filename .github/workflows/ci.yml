@@ -1,4 +1,3 @@
-# PR と main への push で、サーバーの試験・型チェックと、画面のビルドを確かめる
 # Runs server tests/typecheck and the UI build on every PR and push to main.
 name: CI
 

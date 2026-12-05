@@ -1,85 +1,72 @@
 # myrec
 
-会議の文字起こし・録音・要約を、自分で持てるサーバーで動かすアプリです。Mac アプリ・ブラウザ版・iPhone アプリが同じサーバーで同期します。
+English | [日本語](./README.ja.md)
 
-- **Mac アプリ：** 自分のマイクと、ブラウザ（Meet・Zoom など）の音を分けて文字にします。Mac 内蔵の音声認識なら無料で、端末の中だけで処理します。
-- **録音ボット：** 会議の URL を渡すと、ボットが参加して録音します（Recall）。
-- **要約・AI に聞く：** 会議の内容から、決まったこと・次にやることをまとめます（Claude）。
-- **サーバー：** Cloudflare Worker 1 つ（Durable Object の SQLite）。自分の Cloudflare アカウントに置きます。
+myrec is a self-hostable meeting transcription app. It records and transcribes your meetings, can send a recording bot to calls, and writes summaries — all synced through a server you run on your own Cloudflare account.
 
-**English:** myrec is a self-hostable meeting transcription app. The Mac app transcribes your microphone and the meeting audio from your browser as separate tracks (on-device with Apple's speech recognition, or with OpenAI), a recording bot can join calls via Recall, and summaries are generated with Claude. A single Cloudflare Worker syncs meetings between the Mac app, the web version and the iPhone app.
+- **Mac app** — transcribes your microphone and your browser's meeting audio (Meet, Zoom, …) as separate tracks. Use Apple's on-device speech recognition (free, nothing leaves your Mac) or OpenAI `gpt-transcribe`, per meeting.
+- **Recording bot** — give it a meeting URL and a bot joins and records the call (via [Recall.ai](https://www.recall.ai/)).
+- **Summaries and "Ask AI"** — decisions, open issues and next steps from each meeting, plus questions across all your meetings (Claude).
+- **Web version and iPhone app** — browse, search and edit meetings, run live transcription, and call the bot from any device.
+- **Server** — a single Cloudflare Worker with a Durable Object (SQLite). Optional R2 for audio.
 
-**貢献 / Contributing:** PR・issue を歓迎します。手元での動かし方と PR の出し方は [CONTRIBUTING.md](./CONTRIBUTING.md) にあります。小さく始めるなら [`good first issue`](https://github.com/LLNOZA/my-rec/labels/good%20first%20issue) から。 / PRs welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) to get started.
+**Contributing:** PRs and issues are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) to run it locally, and start with a [`good first issue`](https://github.com/LLNOZA/my-rec/labels/good%20first%20issue).
 
-## 設計の決定（2026-11-28）
+## How it works
 
-myrec は、tl;dv や Tactiq の代替を目指すデスクトップアプリ。ブラウザ拡張は使わない。開始・停止と会議履歴はアプリに集約する。
+- Start and stop transcription and the recording bot independently for each meeting. Use either or both; add one mid-meeting or stop one on its own.
+- Browser audio is captured per process with a Core Audio process tap, so only the chosen browser is recorded — not other apps. Other tabs in the same browser are included.
+- Captions appear once a phrase is finished and are saved with their timestamps. History shows "me" and "browser" lines in the order they were spoken.
+- When both transcription and the bot are used, text and recording are merged into one meeting without transcribing twice.
+- The Mac app keeps the source of truth in a local SQLite database. When sync is turned on, a copy goes to your server so your other devices can see it.
+- Supported OS: **macOS 14.2 or later** for the Mac app.
 
-- 会議ごとに「文字起こしを開始」と「録音ボットを呼ぶ」を独立して操作する。片方だけでも両方でも使え、途中で追加したり、それぞれ単独で停止したりできる。
-- 文字起こしでは、自分のマイクとブラウザ音声を別入力として取得し、混ぜずにそれぞれ文字にする。エンジンは **Mac 内蔵**（無料・端末内で処理。macOS 14〜25 は従来の音声認識、26 以降は新しい音声認識）と **OpenAI の `gpt-transcribe`** から選べ、会議ごとに変えられる。発言が一区切りしてから字幕を表示し、確定時刻を付けて保存する。履歴には「自分」と「ブラウザ音声」を発言順に表示し、ブラウザ内の複数参加者は一括して扱う。
-- ブラウザ音声は、選んだブラウザのプロセスの音だけを取得する（Core Audio のプロセスタップ）。画面全体の音を取る方式とは異なり、他のアプリの音は入らない。同じブラウザの別タブの音は入る。
-- 対応 OS は **macOS 14.2 以降のみ**（2026-11-28 に Windows を対象外にした）。
-- 録音ボットは Recall に会議 URL を指定して呼び、実際の録音開始から保存する。ボットだけを使う場合は ASR を行わない。
-- 両方を使う場合は、テキストと録音を同じ会議履歴にまとめ、二重に文字起こししない。
+## Repository layout
 
-## 手元の設定（.env.local）
+| Path | What |
+| --- | --- |
+| `app/ui` | UI (React + Vite), shared by the Mac app and the web version |
+| `app/core` | Rust core: capture, transcription, storage, sync |
+| `app/src-tauri` | Mac app shell (Tauri) |
+| `app/helper` | Swift helper for audio capture and calendars |
+| `server` | Server (Cloudflare Worker, plus a Node runner for local development) |
+| `ios` | iPhone app (SwiftUI) |
+| `app/CONTRACTS.md` | Behavior spec (Japanese) |
 
-サーバーの URL はリポジトリに書かない。`.env.example` をリポジトリ直下に `.env.local` として写し（`.gitignore` 済み）、自分の Worker の URL を入れる。
+## Local configuration (`.env.local`)
+
+The server URL is not stored in the repository. Copy `.env.example` at the repository root to `.env.local` (git-ignored) and set your Worker's URL:
 
 ```
-MYREC_SERVER_URL=https://myrec.<あなたのサブドメイン>.workers.dev
+MYREC_SERVER_URL=https://myrec.<your-subdomain>.workers.dev
 ```
 
-ビルドのときに読まれ、Mac アプリ・画面（`app/ui`）・iPhone アプリの「既定のサーバー」と、Mac アプリの自動更新の確かめ先（`<URL>/updates/latest.json`）になる。`app/scripts/publish-update.sh` の配る先もここから決まる。入れないでビルドすると既定のサーバーは空になり、ログイン画面で URL を入れて使う。
+It is read at build time and becomes the default server for the Mac app, the UI (`app/ui`) and the iPhone app, and the Mac app's update feed (`<URL>/updates/latest.json`). If it is empty, users enter the server URL on the sign-in screen.
 
-## Cloudflare のデプロイ先
+## Deploying the server
 
-- Cloudflare の Worker として動く（設定は [server/README.md](./server/README.md)）。
-- ここに置くのは録音ボット用 API（[server/](./server/)）。文字起こしと会議履歴の元データはデスクトップアプリ（各 Mac の SQLite）が持つ。
-- 設定でオンにしたときだけ、同じ API に会議の控えを置いて、ほかの Mac と同期する。音声も置くときは R2 を使う（[CONTRACTS.md 7章](./app/CONTRACTS.md)）。
-- 2026-11-28 に、ボット用サーバー（Workers 版、Durable Object の SQLite を使う）を Worker `myrec` に置き換えてデプロイした。本番で接続・トークン・同期の読み書きを確認済み。Recall のキーと R2 はまだ設定していないため、ボットは「キー未設定」と断り、音声の同期は使えない。
-- **ブラウザ版：** 自分の Worker の URL（`.env.local` の `MYREC_SERVER_URL`）で、端末トークンを入れて使う。Mac アプリとほぼ同じことができる。会議の閲覧・検索・手直し・書き出し、録音ボット、リアルタイムの文字起こし（自分のマイクと共有したタブの音を分けて、OpenAI で）。設定画面から OpenAI と Recall のキーも入れられる。Mac だけの機能は、Mac 内蔵の音声認識・カレンダー・タブから URL（[CONTRACTS.md 8章](./app/CONTRACTS.md)）。
-- 設定の追加やトークンの追加発行は、Mac のターミナルで `cd server && bash scripts/cf-setup.sh` を実行する。手順は [server/README.md](./server/README.md#cloudflare-に置くworkermyrec)。
+The server runs as a Cloudflare Worker. Setup and deployment are described in [server/README.md](./server/README.md); on a Mac, run `cd server && bash scripts/cf-setup.sh` to configure secrets and issue tokens.
 
-## 0.1.1 で足したもの（2026-11-29）
+- The web version is served from the same Worker URL.
+- API keys for OpenAI, Recall and Claude are set from the web version's settings.
+- Audio sync needs an R2 bucket.
 
-- **要約**：会議の字幕・メモ・印から、決まったこと・課題・次にやることを作る（Claude の API。キーはブラウザ版の設定「Claude」で入れる。Mac・ブラウザ版・iPhone で同じものが見える）。
-- **単語登録**：社名・人名などを登録して、音声認識と要約の表記を寄せる。**検索と置換**で、すでにある字幕もまとめて直せる。
-- **⌃⌥M**：記録中の今の場面に印を付ける。
-- **自動更新**：Mac アプリが新しい版を見つけ、「更新して再起動」で入れ替える。
+## iPhone app
 
-サーバーに新しい API（`/v1/summarize`・`/v1/vocabulary`）があるので、**Cloudflare へのデプロイが要る**。くわしくは [app/CONTRACTS.md の 15・16章](./app/CONTRACTS.md)。
+[ios/](./ios/) contains a SwiftUI app: record and transcribe in-person meetings, call the recording bot, and browse, search and edit meetings, synced with the Mac app and the web version through the same server. See [ios/README.md](./ios/README.md).
 
-## iPhone アプリ
+## Approximate API cost for a 60-minute meeting
 
-[ios/](./ios/) に、SwiftUI の iPhone アプリがある（2026-11-29）。目の前の会議の録音と文字起こし、録音ボット、会議の閲覧・検索・手直しができ、同じサーバーで Mac アプリ・ブラウザ版と同期する。シミュレータで通しの動作を確認済みで、実機のマイクでの確認はまだ。くわしくは [ios/README.md](./ios/README.md)。
-
-## 60分の API 料金概算
-
-| 利用方法 | 料金 |
+| Setup | Cost |
 | --- | ---: |
-| 文字起こしのみ（Mac 内蔵） | $0 |
-| 文字起こしのみ（OpenAI） | $0.54（約86円） |
-| 標準 Recall 録音のみ | $0.50（約80円） |
-| Mac 内蔵 + 録音 | $0.50（約80円） |
-| OpenAI + 録音 | $1.04（約166円） |
+| Transcription only (on-device) | $0 |
+| Transcription only (OpenAI) | $0.54 |
+| Recording bot only | $0.50 |
+| On-device + bot | $0.50 |
+| OpenAI + bot | $1.04 |
 
-OpenAI は、自分のマイクとブラウザ音声の2系統をそれぞれ60分送信し、音声合計120分 × $0.0045／分で計算。録音は標準ボット60分、為替は1ドル＝159.34円を想定。
+OpenAI: two tracks (mic and browser) of 60 minutes each, 120 minutes × $0.0045/min. Bot: a standard Recall bot for 60 minutes. Prices as of November 2026 — see [OpenAI](https://developers.openai.com/api/docs/models/gpt-transcribe) and [Recall.ai](https://www.recall.ai/pricing).
 
-出典：
+## License
 
-- [OpenAI: GPT Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe)
-- [Recall.ai: Pricing](https://www.recall.ai/pricing)
-- [日本銀行：外国為替市況（2026年11月27日）](https://www.boj.or.jp/statistics/market/forex/fxdaily/fxlist/fx261127.pdf)
-
-## 設計書とワイヤー
-
-- [設計書（完成形）](./設計書.md) では、全体構成、音声の取得、文字起こしの2つのエンジン、録音ボット、データの保存、障害時の復旧、試験の方法を定めている。実機で確かめる必要がある6点は16章にまとめた。
-- [ワイヤー](./ワイヤー/) には、ホーム・会議中・会議の詳細・状態とエラー・設定の5画面の画像と、全画面を1ページにまとめた [ワイヤー.html](./ワイヤー/ワイヤー.html) がある。
-
-## 既存プロジェクトの設計参考資料
-
-
-## ライセンス
-
-[GNU Affero General Public License v3.0](./LICENSE)（AGPL-3.0-only）。改造したものを配る、またはサーバーとして人に使わせる場合は、そのソースも同じライセンスで公開する。
+[GNU Affero General Public License v3.0](./LICENSE) (AGPL-3.0-only). If you distribute a modified version, or run it as a service for others, you must publish its source under the same license.
