@@ -327,6 +327,7 @@ export function CalendarScreen({ day }: { day?: string }) {
             <EventPanel
               event={selected.event}
               calendars={mac.calendars}
+              accountOrder={mac.accountOrder}
               meetingId={selected.meetingId}
               meetings={(items ?? []).filter((x) => x.source === "myrec")}
               onLinked={() => (meetingsCache.clear(), setTick((t) => t + 1))}
