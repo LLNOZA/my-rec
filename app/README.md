@@ -17,19 +17,19 @@
 前提：Xcode 26 以降、Rust（`rustup`）、Node.js 24。
 
 ```bash
-cd /Users/Shared/project_share/myrec/app && npm install && npm --prefix ui install
+cd app && npm install && npm --prefix ui install
 ```
 
 開発（画面は http://localhost:5173 で自動起動）：
 
 ```bash
-cd /Users/Shared/project_share/myrec/app && helper/build.sh && npx tauri dev
+cd app && helper/build.sh && npx tauri dev
 ```
 
 配布用（`target/release/bundle/macos/myrec.app`）：
 
 ```bash
-cd /Users/Shared/project_share/myrec/app && npx tauri build --bundles app
+cd app && npx tauri build --bundles app
 ```
 
 DMG は `dist-mac/myrec-0.1.0.dmg`（`hdiutil create -volname myrec -srcfolder target/release/bundle/macos/myrec.app -format UDZO dist-mac/myrec-0.1.0.dmg`）。

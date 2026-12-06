@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-const SPEECH: &str = "/Users/Shared/project_share/myrec/spikes/speech/audio";
-const HELPER: &str = "/Users/Shared/project_share/myrec/app/helper/build/myrec-helper.app/Contents/MacOS/myrec-helper";
+const SPEECH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spikes/speech/audio");
+const HELPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/helper/build/myrec-helper.app/Contents/MacOS/myrec-helper");
 
 fn s(n: &str) -> Vec<i16> {
     read_wav_16k_mono(&Path::new(SPEECH).join(format!("{n}.wav"))).unwrap()

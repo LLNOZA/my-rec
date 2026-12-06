@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-const SERVER: &str = "/Users/Shared/project_share/myrec/server";
+const SERVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../server");
 
 struct Server(std::process::Child);
 impl Drop for Server {

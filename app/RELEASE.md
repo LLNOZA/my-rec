@@ -30,7 +30,7 @@
 3. 署名・公証して .pkg を作る。
 
    ```bash
-   cd /Users/Shared/project_share/myrec && bash app/scripts/release-devid.sh
+   bash app/scripts/release-devid.sh
    ```
 
    スクリプトは次の順に行う。
@@ -68,11 +68,11 @@
 3. （ビルド用アカウント）更新用の署名を付けて、Cloudflare から配る。
 
    ```bash
-   cd /Users/Shared/project_share/myrec/app/ui && npm run build:web
+   cd app/ui && npm run build:web
    ```
 
    ```bash
-   cd /Users/Shared/project_share/myrec && MYREC_NOTES="変更点を 1〜2 行で" bash app/scripts/publish-update.sh --deploy
+   MYREC_NOTES="変更点を 1〜2 行で" bash app/scripts/publish-update.sh --deploy
    ```
 
    - スクリプトは、アプリが「公証済みの Developer ID」であることを確かめてから署名する。違えば止まる。

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const SPEECH: &str = "/Users/Shared/project_share/myrec/spikes/speech/audio";
+const SPEECH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spikes/speech/audio");
 
 fn s(n: &str) -> Vec<i16> {
     read_wav_16k_mono(&Path::new(SPEECH).join(format!("{n}.wav"))).unwrap()

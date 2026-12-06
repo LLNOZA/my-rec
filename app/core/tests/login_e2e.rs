@@ -15,7 +15,7 @@ fn start_server(d: &std::path::Path) -> (Server, String) {
     let srv = Server(
         Command::new("node")
             .args(["--disable-warning=ExperimentalWarning", "src/main.ts"])
-            .current_dir("/Users/Shared/project_share/myrec/server")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../server"))
             .env("DATABASE_PATH", d.join("s.sqlite"))
             .env("FILES_DIR", d.join("files"))
             .env("PORT", port.to_string())
@@ -47,7 +47,7 @@ async fn mac_login_and_logout() {
     let _srv = Server(
         Command::new("node")
             .args(["--disable-warning=ExperimentalWarning", "src/main.ts"])
-            .current_dir("/Users/Shared/project_share/myrec/server")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../server"))
             .env("DATABASE_PATH", d.path().join("s.sqlite"))
             .env("FILES_DIR", d.path().join("files"))
             .env("PORT", port.to_string())

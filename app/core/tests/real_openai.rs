@@ -36,7 +36,7 @@ async fn openai_with_key_from_server() {
     assert_eq!(t["ok"], true, "{t}");
 
     let m = c.create_meeting(Some("OpenAI 試験"), None).unwrap();
-    let wav = PathBuf::from("/Users/Shared/project_share/myrec/spikes/speech/audio/s01.wav");
+    let wav = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spikes/speech/audio/s01.wav"));
     c.start_transcription_from_files(&m.id, Some(EngineId::Openai), vec![(TrackKind::Browser, wav)], 8.0).await.unwrap();
     c.wait_feeder().await;
     c.stop_transcription(&m.id).await.unwrap();

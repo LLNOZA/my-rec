@@ -9,7 +9,7 @@
 自分の Cloudflare アカウントの Worker `myrec` を置き換える。Mac のターミナル（自分のアカウント）で次を実行する。
 
 ```sh
-cd /Users/Shared/project_share/myrec/server && bash scripts/cf-setup.sh
+cd server && bash scripts/cf-setup.sh
 ```
 
 スクリプトがすること：
@@ -36,8 +36,9 @@ cd /Users/Shared/project_share/myrec/server && bash scripts/cf-setup.sh
 ### 手元で Cloudflare 版を試す
 
 ```sh
-npx wrangler dev -c wrangler.dev.toml --port 8788      # mock モード、R2 つき、ADMIN_SECRET=dev-admin
-curl -s -X POST localhost:8788/admin/tokens -H 'Authorization: Bearer dev-admin' -d '{"name":"test"}'
+cp -n .dev.vars.example .dev.vars                     # 手元だけの秘密（初回だけ。値は好きに変えてよい）
+npx wrangler dev -c wrangler.dev.toml --port 8788      # mock モード、R2 つき
+curl -s -X POST localhost:8788/admin/tokens -H 'Authorization: Bearer local-admin-change-me' -d '{"name":"test"}'
 node scripts/smoke.ts http://localhost:8788 <トークン> --bot
 ```
 
