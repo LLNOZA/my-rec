@@ -32,7 +32,7 @@ export interface AssistInput {
   vocabulary: string[];
 }
 
-export const ASSIST_MODEL = "claude-sonnet-5-5";
+export const ASSIST_MODEL = "claude-opus-5-5";
 /** 渡す字幕の量（直近のこれだけ）。少ないほど速い */
 const RECENT_LINES = 80;
 const RECENT_CHARS = 12_000;
