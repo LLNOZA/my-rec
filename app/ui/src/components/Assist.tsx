@@ -1,5 +1,5 @@
 // 17.50 カンペモード・ブレストモード：会議中に、事前の資料と直近の字幕から、AI が短いコメントを出し続ける欄。
-// いつ頼むかはこの欄が決める：新しい字幕が来て、話が 2.5 秒とぎれたら頼む（前回から 8 秒はあける）。読んでいる間に来た字幕は、終わってから続けて頼む。
+// いつ頼むかはこの欄が決める：新しい字幕が来て、話が 4 秒とぎれたら頼む（前回から 30 秒はあける。横目で読める量にするため）。読んでいる間に来た字幕は、終わってから続けて頼む。
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import { clock } from "../format";
@@ -23,9 +23,9 @@ const KIND: Record<AssistKind, string> = {
 };
 
 /** 話がとぎれてから頼むまで */
-const PAUSE_MS = 2500;
+const PAUSE_MS = 4000;
 /** 前回頼んでから、次に頼めるまで */
-const GAP_MS = 8000;
+const GAP_MS = 30_000;
 
 export function AssistPanel({ meetingId, mode, setMode, initial, count, lastId, active, remote, start }: {
   meetingId: string;
@@ -123,7 +123,9 @@ export function AssistPanel({ meetingId, mode, setMode, initial, count, lastId, 
   }, [mode]);
   const switchTo = (m: AssistMode | null) => setMode(m);
 
+  // 横目で読めるように：いちばん新しい 1 件を大きく、その前の 2 件を小さく、残りはたたむ
   const shown = comments.slice(-60).reverse();
+  const [now, recent, older] = [shown[0], shown.slice(1, 3), shown.slice(3)];
   const info = ASSIST_MODE[mode];
   return (
     <div className="assist">
@@ -157,21 +159,33 @@ export function AssistPanel({ meetingId, mode, setMode, initial, count, lastId, 
           <div className="issues-empty">
             <b>{phase === "thinking" ? "字幕を読んでいます…" : `${info.title}です`}</b>
             <span>{info.hint}</span>
-            <span>事前の資料（前提と議題・資料）を入れておくと、その中身をもとに出します。話が区切れるたびに、ここへ新しい順に並びます。</span>
+            <span>事前の資料（前提と議題・資料）を入れておくと、その中身をもとに出します。大事なことがあるときだけ、ここに出します（多くても 30 秒に 1 件）。</span>
           </div>
         )}
-        {shown.map((c) => (
-          <article key={c.id} className={`assist-item${fresh.has(c.id) ? " assist-fresh" : ""}`}>
-            <div className="assist-item-head">
-              <span className={`assist-kind k-${c.kind}`}>{KIND[c.kind] ?? c.kind}</span>
-              <span style={{ flex: 1 }} />
-              <span className="issue-at mono">{clock(start, c.ms).slice(0, 5)}</span>
-            </div>
-            <p className="assist-text">{c.text}</p>
-            {c.detail && <p className="assist-detail muted small">{c.detail}</p>}
-          </article>
-        ))}
+        {now && <Comment c={now} start={start} big fresh={fresh.has(now.id)} />}
+        {recent.map((c) => <Comment key={c.id} c={c} start={start} fresh={fresh.has(c.id)} />)}
+        {older.length > 0 && (
+          <details className="assist-older">
+            <summary className="muted small">これまでの {older.length} 件</summary>
+            {older.map((c) => <Comment key={c.id} c={c} start={start} />)}
+          </details>
+        )}
       </div>
     </div>
   );
 }
+
+function Comment({ c, start, big, fresh }: { c: AssistComment; start: Date | string; big?: boolean; fresh?: boolean }) {
+  return (
+    <article className={`assist-item${big ? " assist-now" : " assist-past"}${fresh ? " assist-fresh" : ""}`}>
+      <div className="assist-item-head">
+        <span className={`assist-kind k-${c.kind}`}>{KIND[c.kind] ?? c.kind}</span>
+        <span style={{ flex: 1 }} />
+        <span className="issue-at mono">{clock(start, c.ms).slice(0, 5)}</span>
+      </div>
+      <p className="assist-text">{c.text}</p>
+      {big && c.detail && <p className="assist-detail muted small">{c.detail}</p>}
+    </article>
+  );
+}
+

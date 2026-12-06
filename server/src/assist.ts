@@ -71,9 +71,11 @@ function clock(input: AssistInput, ms: number): string {
 }
 
 const COMMON = [
-  "- 出すのは、いま役に立つものだけ。0〜3件。役に立つものがなければ comments を空にする（無理に出さない）。",
-  "- text は1行で、ひと目で読める長さ（60字くらいまで）。言い回しはそのまま口に出せる形か、メモの体言止め。detail は補足・根拠（資料のどこか、数字の出どころ）を1〜2文。なければ空。",
-  "- これまでに出したコメントと同じこと・言い換えは出さない。",
+  "- 利用者は話しながら横目で見るだけなので、たくさんは読めない。出すのは多くても1件。ほとんどの回は 0 件でよい。",
+  "- 出すのは「いまそれを知ると、利用者が次に言うこと・することが変わる」ものだけ。迷ったら出さない。",
+  "- 出さないもの：一般論・心構え（「丁寧に説明しましょう」「相手の話をよく聞く」）、字幕で話していることの言い直し・要約、あいさつや段取りへの反応、前に出したコメントと同じこと・言い換え。",
+  "- 出すなら具体的に：数字・固有名詞・言い回しまで書く。悪い例「料金について説明する」→ 良い例「月額 3 万円・初期費用なし。年払いなら 1 割引き（料金表 p.2）」。",
+  "- text は1行で、ひと目で読める長さ（40字くらいまで）。言い回しはそのまま口に出せる形か、メモの体言止め。detail は補足・根拠（資料のどこか、数字の出どころ）を1〜2文。なければ空。",
   "- 直近の字幕（特に最後の数行）に反応する。古い話題には戻らない。",
   "- 字幕は音声認識なので誤変換がある。用語集の表記を使い、意味の通る読み方で読む。",
   "- 日本語で。",
@@ -127,7 +129,7 @@ export function buildAssistRequest(input: AssistInput): { system: string; conten
   while (lines.length > 10 && lines.join("\n").length > RECENT_CHARS) lines = lines.slice(5);
   const tail: string[] = [`直近の字幕：\n${lines.join("\n")}`];
   tail.push(input.previous.length ? `これまでに出したコメント：\n${input.previous.map((p) => `- ${p}`).join("\n")}` : "これまでに出したコメント：なし");
-  tail.push("いま出すコメントを返してください。");
+  tail.push("いま出すべきコメントがあれば1件だけ、なければ空で返してください。");
   content.push({ type: "text", text: tail.join("\n\n") });
   return { system: SYSTEM[input.mode], content };
 }
@@ -137,7 +139,7 @@ export function cleanComments(raw: unknown): AssistComment[] {
   return (Array.isArray(r.comments) ? r.comments : [])
     .map((c: any) => ({ kind: (ASSIST_KINDS as readonly string[]).includes(c?.kind) ? (c.kind as AssistKind) : "idea", text: str(c?.text, 160), detail: str(c?.detail, 400) }))
     .filter((c: AssistComment) => c.text)
-    .slice(0, 3);
+    .slice(0, 1);
 }
 
 export type AssistResult = { ok: true; comments: AssistComment[]; model: string } | { ok: false; retryable: boolean; message: string };

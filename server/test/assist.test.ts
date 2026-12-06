@@ -22,9 +22,9 @@ test("カンペ・ブレスト：事前の資料を先頭にしてキャッシ�
   assert.throws(() => parseAssistInput({ mode: "cue", utterances: [] }), /字幕がまだない/);
 });
 
-test("カンペ・ブレスト：答えの形を整える（知らない種類・空・4件目）", () => {
+test("カンペ・ブレスト：答えの形を整える（知らない種類・空・2件目からは捨てる）", () => {
   const c = cleanComments({ comments: [{ kind: "weird", text: "A" }, { kind: "answer", text: "" }, { kind: "check", text: "B", detail: "d" }, { kind: "idea", text: "C" }, { kind: "idea", text: "D" }] });
-  assert.deepEqual(c.map((x) => [x.kind, x.text]), [["idea", "A"], ["check", "B"], ["idea", "C"]]);
+  assert.deepEqual(c.map((x) => [x.kind, x.text]), [["idea", "A"]]);
 });
 
 test("POST /v1/assist：コメントを返す。モードが違えば 400、キーがなければ 503", async () => {

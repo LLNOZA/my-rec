@@ -1438,6 +1438,13 @@ dialog.send-ask { width: min(460px, calc(100vw - 32px)); }
 .assist-fresh { background: var(--mint-soft); }
 .assist-item-head { display: flex; align-items: center; gap: 8px; }
 .assist-text { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+.assist-now { padding: 14px 16px; }
+.assist-now .assist-text { font-size: 18px; line-height: 27px; font-weight: 700; }
+.assist-past { opacity: .72; padding: 8px 12px; }
+.assist-past .assist-text { font-size: 13px; line-height: 20px; font-weight: 400; }
+.assist-older { display: flex; flex-direction: column; gap: 8px; }
+.assist-older > summary { cursor: pointer; padding: 2px 4px; }
+.assist-older[open] > .assist-item { margin-top: 8px; }
 .assist-detail { margin: 0; line-height: 18px; }
 .assist-kind { flex: none; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
 .assist-kind.k-answer, .assist-kind.k-idea { background: var(--spk-0-bg); color: var(--spk-0-ink); }
