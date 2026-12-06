@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { InlineTitle } from "../components/InlineTitle";
 import { api, errorMessage, isWeb, on } from "../api";
 import { GapRow } from "./Detail";
-import type { BotSession, CaptureItem, MeetingDetail, Speaker, TranscriptionRun, Utterance, Gap } from "../types";
+import type { AssistMode, BotSession, CaptureItem, MeetingDetail, Speaker, TranscriptionRun, Utterance, Gap } from "../types";
 import { botStateLabel, clock, engineLabel, hm, hms, isNoiseText, runStateLabel, speakerLabel, speakerTextClass } from "../format";
 import { href } from "../router";
 import { Sparkle } from "../components/Sparkle";
@@ -12,6 +12,7 @@ import { AskClaude } from "../components/AskClaude";
 import { BrowserPicker } from "../components/BrowserPicker";
 import { CaptureControls, CaptureImage, imageFromTransfer, pasteCapture, useCaptures } from "../components/Capture";
 import { IssuesPanel } from "../components/Issues";
+import { ASSIST_MODE, AssistPanel } from "../components/Assist";
 import { Dock, type DockPane } from "../components/Dock";
 import { DOCK_INITIAL, placePane } from "../components/dockLayout";
 import type { Highlight } from "../types";
@@ -111,6 +112,16 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     api.setIssueMode(mid, on).then(
       () => toast(on ? "論点整理モードにしました。ここまでの字幕から整理します" : "論点整理モードをやめました（それまでの整理は残ります）"),
       (e) => (setIssueModeState(!on), toast(`切り替えられませんでした：${errorMessage(e)}`)),
+    );
+  };
+  // ---- 17.50 カンペモード・ブレストモード（会議ごと）----
+  const [assistMode, setAssistModeState] = useState<AssistMode | null>(initial.extra?.assistMode ?? null);
+  const setAssistMode = (m: AssistMode | null) => {
+    const was = assistMode;
+    setAssistModeState(m);
+    api.setAssistMode(mid, m).then(
+      () => toast(m ? `${ASSIST_MODE[m].title}にしました` : "カンペ・ブレストをやめました（出たコメントは残ります）"),
+      (e) => (setAssistModeState(was), toast(`切り替えられませんでした：${errorMessage(e)}`)),
     );
   };
   const [capsOpen, setCapsOpen] = useState(() => {
@@ -347,6 +358,16 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       actions: (
         <>
           <span className="muted small">{notesState === "saved" ? "保存済み" : notesState === "saving" ? "保存しています…" : "入力中"}</span>
+          {!assistMode && (
+            <>
+              <button type="button" className="btn btn-sm issue-cta" onClick={() => setAssistMode("cue")} title={ASSIST_MODE.cue.hint}>
+                ＋ カンペ
+              </button>
+              <button type="button" className="btn btn-sm issue-cta" onClick={() => setAssistMode("brainstorm")} title={ASSIST_MODE.brainstorm.hint}>
+                ＋ ブレスト
+              </button>
+            </>
+          )}
           {!issueMode && (
             <button type="button" className="btn btn-sm issue-cta" onClick={() => toggleIssueMode(true)}>
               ＋ 論点整理モードにする
@@ -356,7 +377,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       ),
       body: (
         <div className="live-memo">
-          {!issueMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+          {!issueMode && !assistMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
           <textarea
             className="input live-notes-text"
             value={notes}
@@ -395,6 +416,30 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
               <div className="live-issues">
                 {!remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} />}
                 <IssuesPanel meetingId={mid} initial={initial.extra?.issues ?? null} count={visible.length} />
+              </div>
+            ),
+          },
+        ]
+      : []),
+    ...(assistMode
+      ? [
+          {
+            id: "assist",
+            title: ASSIST_MODE[assistMode].title,
+            body: (
+              <div className="live-issues">
+                {!remote && !issueMode && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+                <AssistPanel
+                  meetingId={mid}
+                  mode={assistMode}
+                  setMode={setAssistMode}
+                  initial={initial.extra?.assist ?? null}
+                  count={visible.length}
+                  lastId={visible.length ? visible[visible.length - 1].id : null}
+                  active={transcribing}
+                  remote={remote}
+                  start={start}
+                />
               </div>
             ),
           },
@@ -650,7 +695,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         </div>
       )}
       <div className="live-body">
-        <Dock storageKey="myrec.live.dock" initial={DOCK_INITIAL} panes={panes} order={["memo", "issues", "ask", "caps"]} place={placePane} resetKey={dockReset} />
+        <Dock storageKey="myrec.live.dock" initial={DOCK_INITIAL} panes={panes} order={["memo", "issues", "assist", "ask", "caps"]} place={placePane} resetKey={dockReset} />
       </div>
       {consentDialog}
     </main>

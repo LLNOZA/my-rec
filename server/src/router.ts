@@ -2,6 +2,7 @@
 import type { FileStore } from "./files.ts";
 import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.ts";
+import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
 import { MAX_FILE_BYTES, contentTypeOf, meetingPrefix, parseRange, validFileKey } from "./files.ts";
 import type { SqlDb } from "./sql.ts";
@@ -74,6 +75,7 @@ export interface RouterDeps {
   termFix?: TermFixFn;
   suggestVocabulary?: typeof suggestVocabularyWithClaude;
   issues?: typeof issuesWithClaude;
+  assist?: typeof assistWithClaude;
   minutes?: typeof minutesWithClaude;
   /** ボットを呼べない理由（Recall のキーが未設定など）。あれば POST /v1/bots は 503。 */
   botsDisabledReason?: string | null;
@@ -583,6 +585,19 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     }
     const r = await (d.minutes ?? minutesWithClaude)(key, input);
     if (r.ok) return json(200, { minutes: r.minutes, text: r.text, model: r.model });
+    return json(r.retryable ? 503 : 502, { error: r.retryable ? "retryable" : "fatal", message: r.message });
+  }
+
+  // ---- 17.50 カンペモード・ブレストモード：会議中の短いコメント ----
+  if (path === "/v1/assist" && method === "POST") {
+    const key = getAnthropicKey(d.db) ?? (d.assist ? "mock" : null);
+    if (!key) throw new HttpError(503, "anthropic_not_configured", "Claude の API キーが設定されていません。ブラウザ版の設定画面の「Claude」で入れてください");
+    const body = await readJson(req, MAX_SYNC_BODY);
+    const input = parseAssistInput(body);
+    input.vocabulary = getVocabulary(d.db, uid).terms;
+    input.attachments = (await attachmentBlocks(d.files, uid, (body as { prepFiles?: unknown }).prepFiles)).blocks;
+    const r = await (d.assist ?? assistWithClaude)(key, input);
+    if (r.ok) return json(200, { comments: r.comments, model: r.model });
     return json(r.retryable ? 503 : 502, { error: r.retryable ? "retryable" : "fatal", message: r.message });
   }
 

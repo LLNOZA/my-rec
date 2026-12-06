@@ -245,9 +245,14 @@ extension AppModel {
     // ---------------------------------------------------------------- Google カレンダー（17.17）
 
     func googleAccounts() async throws -> (accounts: [(id: String, email: String, broken: Bool)], configured: Bool) {
+        AppModel.parseGoogleAccounts(try await googleAccountsRaw())
+    }
+    func googleAccountsRaw() async throws -> JSON {
         guard let api else { throw AppError(message: "ログインしてください") }
-        let r = try await api.send("GET", "/v1/google/accounts")
-        return (r["accounts"].array.compactMap { a in a["id"].string.map { ($0, a["email"].string ?? "", !(a["broken"].isNull)) } }, r["configured"].bool ?? false)
+        return try await api.send("GET", "/v1/google/accounts")
+    }
+    static func parseGoogleAccounts(_ r: JSON) -> (accounts: [(id: String, email: String, broken: Bool)], configured: Bool) {
+        (r["accounts"].array.compactMap { a in a["id"].string.map { ($0, a["email"].string ?? "", !(a["broken"].isNull)) } }, r["configured"].bool ?? false)
     }
 
     func googleConnectURL() async throws -> URL {
@@ -258,9 +263,14 @@ extension AppModel {
     }
 
     func googleCalendars() async throws -> [GCalendar] {
+        AppModel.parseGoogleCalendars(try await googleCalendarsRaw())
+    }
+    func googleCalendarsRaw() async throws -> JSON {
         guard let api else { throw AppError(message: "ログインしてください") }
-        let r = try await api.send("GET", "/v1/google/calendars")
-        return r["calendars"].array.compactMap { c in
+        return try await api.send("GET", "/v1/google/calendars")
+    }
+    static func parseGoogleCalendars(_ r: JSON) -> [GCalendar] {
+        r["calendars"].array.compactMap { c in
             guard let id = c["id"].string else { return nil }
             return GCalendar(id: id, title: c["title"].string ?? "", color: c["color"].string ?? "#8a8f98", account: c["account"].string ?? "", writable: c["writable"].bool ?? false, primary: c["default"].bool ?? false)
         }
@@ -268,9 +278,15 @@ extension AppModel {
 
     /// 期間の予定。同じ予定（参加者それぞれのカレンダーにある会議）は 1 つにまとめる
     func googleEvents(from: Date, to: Date, calendars: [GCalendar]) async throws -> [GEvent] {
+        AppModel.mergeGoogleEvents(try await googleEventsRaw(from: from, to: to), calendars: calendars)
+    }
+    func googleEventsRaw(from: Date, to: Date) async throws -> JSON {
         guard let api else { throw AppError(message: "ログインしてください") }
         let q = "start=\(nowIso(from).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")&end=\(nowIso(to).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
-        let r = try await api.send("GET", "/v1/google/events?\(q)", timeout: 60)
+        return try await api.send("GET", "/v1/google/events?\(q)", timeout: 60)
+    }
+    /// 同じ予定が複数のカレンダーにあるときは 1 つにまとめる（自分が主催・書ける・主のカレンダーの順に選ぶ）
+    static func mergeGoogleEvents(_ r: JSON, calendars: [GCalendar]) -> [GEvent] {
         let cal = Dictionary(uniqueKeysWithValues: calendars.map { ($0.id, $0) })
         var byKey: [String: [GEvent]] = [:]
         var order: [String] = []
@@ -280,13 +296,13 @@ extension AppModel {
             byKey[k, default: []].append(e)
         }
         return order.compactMap { k -> GEvent? in
-            guard let g = byKey[k], var best = g.max(by: { score($0, cal) < score($1, cal) }) else { return nil }
+            guard let g = byKey[k], var best = g.max(by: { googleScore($0, cal) < googleScore($1, cal) }) else { return nil }
             best.alsoIn = g.filter { $0.id != best.id }.compactMap { cal[$0.calendarId].map { "\($0.account)・\($0.title)" } }
             return best
         }.sorted { $0.start < $1.start }
     }
 
-    private func score(_ e: GEvent, _ cal: [String: GCalendar]) -> Int {
+    private static func googleScore(_ e: GEvent, _ cal: [String: GCalendar]) -> Int {
         (e.organizerIsSelf ? 4 : 0) + (e.writable ? 2 : 0) + ((cal[e.calendarId]?.primary ?? false) ? 1 : 0)
     }
 
@@ -313,5 +329,28 @@ extension AppModel {
     func eventExtra(_ e: GEvent) -> [String: JSON] {
         let people = e.attendees.filter { !$0.isSelf }.map { JSON.obj(["name": .str($0.name.isEmpty ? ($0.email ?? "") : $0.name), "email": .from($0.email)]) }
         return ["calendarEvent": e.link, "participants": .arr(people)]
+    }
+}
+
+/// 17.49 カレンダーの読み込み：週ごとの返事をそのまま端末に置く（次に開いたとき、まずこれを出してから新しくする）。
+/// ユーザーごとのファイル。Caches なので、端末の空きが減れば OS が消してよい
+struct GCalCache: Codable {
+    var accounts: JSON = .null
+    var calendars: JSON = .null
+    var weeks: [String: JSON] = [:]  // 週の月曜（yyyy-MM-dd）→ /v1/google/events の返事
+
+    static func url(_ userId: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("gcal-\(userId.isEmpty ? "_" : userId).json")
+    }
+    static func load(_ userId: String) -> GCalCache? {
+        guard let d = try? Data(contentsOf: url(userId)) else { return nil }
+        return try? JSONDecoder().decode(GCalCache.self, from: d)
+    }
+    func save(_ userId: String) {
+        if let d = try? JSONEncoder().encode(self) { try? d.write(to: GCalCache.url(userId), options: .atomic) }
+    }
+    static func key(_ monday: Date) -> String {
+        let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"; f.timeZone = .current
+        return f.string(from: monday)
     }
 }

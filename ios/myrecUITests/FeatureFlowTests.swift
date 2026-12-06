@@ -16,6 +16,7 @@ final class FeatureFlowTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(ja)"]
         app.launchEnvironment["MYREC_SERVER"] = env["MYREC_SERVER"]
         app.launchEnvironment["MYREC_PASSWORD"] = env["MYREC_PASSWORD"]
+        app.launchEnvironment["MYREC_TAB"] = "home"  // 17.49 はじめはカレンダーなので、会議の一覧から始める
         app.launch()
         let meeting = app.staticTexts["ABC商事 山田様｜新サービスのご提案"]
         XCTAssertTrue(meeting.waitForExistence(timeout: 20), "一覧に会議が出る")

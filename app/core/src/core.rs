@@ -155,7 +155,7 @@ struct AudioTest {
 const TEST_KEEP_SAMPLES: usize = 16_000 * 8;
 
 /// ほかの端末から書き換えてよい会議の追加情報（17.11）
-const LIVE_EXTRA_KEYS: &[&str] = &["notes", "prep", "calendarEvent", "highlights", "participants", "issues", "issueMode", "minutes", "qa", "captures", "titleSource", "summary", "summaryData"];
+const LIVE_EXTRA_KEYS: &[&str] = &["notes", "prep", "calendarEvent", "highlights", "participants", "issues", "issueMode", "assist", "assistMode", "minutes", "qa", "captures", "titleSource", "summary", "summaryData"];
 
 /// 17.18 予定から始めた記録に、その予定を書いておく（カレンダーで必ずその予定に結び付ける）
 pub fn event_link(ev: &CalendarEvent) -> Value {
@@ -1995,6 +1995,85 @@ impl Core {
         }
     }
 
+    // ---- カンペモード・ブレストモード（CONTRACTS.md 17.50）----
+
+    /// 直近の字幕と事前の資料から、短いコメントを出してもらい、会議の extra.assist に足す。
+    /// いつ呼ぶかは画面が決める（話の切れ目ごと）。同じ会議で読んでいる途中なら何もしない
+    pub async fn run_assist(self: &Arc<Self>, id: &str, asked: Option<&str>) -> Result<Value> {
+        static BUSY: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+        let c = self.bot_client().map_err(|_| anyhow!("カンペ・ブレストにはサーバーへのログインが必要です（設定の「アカウント」）"))?;
+        let d = self.meeting_detail(id)?;
+        let extra = d.extra.clone().unwrap_or(json!({}));
+        // 画面が今のモードを渡す（モードを保存し終える前に頼んでも、そのモードで出す）
+        let Some(mode) = asked.or_else(|| extra.get("assistMode").and_then(Value::as_str)).filter(|m| matches!(*m, "cue" | "brainstorm")).map(str::to_string) else {
+            return Ok(json!([]));
+        };
+        let utts: Vec<Value> = d
+            .utterances
+            .iter()
+            .filter(|u| !u.hidden && !u.text.trim().is_empty())
+            .map(|u| {
+                let who = d.speaker_names.get(&u.id).map(String::as_str).unwrap_or(if u.speaker == Speaker::Me { "自分" } else { "相手" });
+                json!({"ms": u.start_ms, "speaker": who, "text": u.text})
+            })
+            .collect();
+        let utts = utts[utts.len().saturating_sub(120)..].to_vec();
+        let Some(last_ms) = utts.last().and_then(|u| u["ms"].as_i64()) else { return Ok(json!([])) };
+        let old: Vec<Value> = extra["assist"]["comments"].as_array().cloned().unwrap_or_default();
+        let previous: Vec<Value> = old.iter().rev().take(30).rev().filter_map(|c| c.get("text").cloned()).collect();
+        let body = json!({
+            "mode": mode,
+            "title": d.meeting.title,
+            "startedAt": d.meeting.started_at,
+            "tzOffsetMin": chrono::Local::now().offset().local_minus_utc() / 60,
+            "utterances": utts,
+            "notes": ai_notes(&extra),
+            "prepFiles": prep::ai_prep_files(&extra),
+            "previous": previous,
+        });
+        if !BUSY.lock().unwrap().insert(id.to_string()) {
+            return Ok(json!([]));
+        }
+        self.sink.emit("assist_state", json!({"meetingId": id, "state": "thinking"}));
+        let r = c.post_ai("/v1/assist", &body, 60).await;
+        BUSY.lock().unwrap().remove(id);
+        let v = match r {
+            Ok(v) => v,
+            Err(err) => {
+                let msg = format!("{err:#}");
+                crate::alog!("assist {id}: {msg}");
+                self.sink.emit("assist_state", json!({"meetingId": id, "state": "error", "message": msg}));
+                return Err(err);
+            }
+        };
+        let fresh: Vec<Value> = v["comments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut c)| {
+                if let Some(o) = c.as_object_mut() {
+                    o.insert("id".into(), json!(format!("a{last_ms}-{i}-{}", old.len())));
+                    o.insert("ms".into(), json!(last_ms));
+                    o.insert("mode".into(), json!(mode));
+                }
+                c
+            })
+            .collect();
+        // 読んでいる間に書き足された分を消さないよう、もう一度読み直してから足す
+        let now = self.meeting_detail(id)?.extra.unwrap_or(json!({}));
+        let mut all: Vec<Value> = now["assist"]["comments"].as_array().cloned().unwrap_or_default();
+        all.extend(fresh.iter().cloned());
+        let all = all[all.len().saturating_sub(300)..].to_vec();
+        let assist = json!({"comments": all, "updatedAt": clock::utc_now()});
+        self.put_extra(id, "assist", assist.clone())?;
+        self.sync_kick.notify_one();
+        self.sink.emit("assist_state", json!({"meetingId": id, "state": "idle"}));
+        self.sink.emit("assist_changed", json!({"meetingId": id, "assist": assist}));
+        Ok(Value::Array(fresh))
+    }
+
     /// 議事メモを作る（会議を終えたとき、または「作り直す」）
     pub async fn make_minutes(self: &Arc<Self>, id: &str) -> Result<Value> {
         let c = self.bot_client().map_err(|_| anyhow!("議事メモを作るにはサーバーへのログインが必要です（設定の「アカウント」）"))?;
@@ -2851,7 +2930,7 @@ impl Core {
 impl Core {
     /// 自分で書く項目（メモ・印）。CRM などが足した項目は書き換えない
     pub fn set_meeting_extra(&self, meeting_id: &str, key: &str, value: Value) -> Result<()> {
-        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants") {
+        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants" | "assistMode") {
             bail!("この項目は書き換えられません");
         }
         self.put_extra(meeting_id, key, value)?;

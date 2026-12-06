@@ -21,7 +21,7 @@ import type { AskAllAnswer, CallPrompt, EventPrepData, GoogleAccount, MacCalenda
   SyncStatus,
   TranscriptionRun,
   Usage,
-  Utterance, SummaryData, UpdateState, Speaker, QaItem, IssuesState, MinutesDoc, CaptureItem, CaptureTarget } from "./types";
+  Utterance, SummaryData, UpdateState, Speaker, QaItem, IssuesState, MinutesDoc, CaptureItem, CaptureTarget, AssistMode, AssistComment } from "./types";
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 
@@ -190,7 +190,7 @@ export const api = {
   relaunchApp: () => call<void>("relaunch_app"),
   openPrivacy: (pane: "mic" | "speech" | "audio" | "calendar") => call<void>("open_privacy", { pane }),
   /** 会議のメモ・印を保存する（同期で他の端末にも届く） */
-  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
+  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent" | "assistMode", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
   /** 17.2：話者名を直す。from は今の話者名（名前のない発言なら null）、to が空なら名前を外す。直した発言の数を返す */
   renameSpeaker: (meetingId: string, speaker: Speaker, from: string | null, to: string) => call<number>("rename_speaker", { meetingId, speaker, from, to }),
   /** 15章：要約を作る（字幕を Claude に送る）。できた要約は会議に保存される */
@@ -243,6 +243,9 @@ export const api = {
   /** 17.7：論点整理モード */
   setIssueMode: (meetingId: string, on: boolean) => call<void>("set_issue_mode", { meetingId, on }),
   refreshIssues: (meetingId: string) => call<IssuesState | null>("refresh_issues", { meetingId }),
+  /** 17.50 カンペ・ブレスト：モードを変える（null で止める）・今のコメントを出してもらう */
+  setAssistMode: (meetingId: string, mode: AssistMode | null) => call<void>("set_meeting_extra", { meetingId, key: "assistMode", value: mode }),
+  runAssist: (meetingId: string, mode: AssistMode) => call<AssistComment[]>("run_assist", { meetingId, mode }),
   makeMinutes: (meetingId: string) => call<MinutesDoc>("make_minutes", { meetingId }),
   /** 15章：単語登録 */
   getVocabulary: () => call<string[]>("get_vocabulary"),
