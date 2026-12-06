@@ -1170,7 +1170,7 @@ export function createMockBackend(): Backend {
               { kind: "question", text: "「人が足りない」は何時台の話か？", detail: "" },
               { kind: "organize", text: "決まった：人数・ホテル／未定：延長料金・ノベルティ", detail: "" },
             ];
-      const fresh = pool.filter((c) => !old.some((o) => o.text === c.text)).slice(0, 2).map((c, i) => ({ ...c, id: `a${last?.startMs ?? 0}-${i}-${old.length}`, ms: last?.startMs ?? 0, mode }));
+      const fresh = pool.filter((c) => !old.some((o) => o.text === c.text)).slice(0, 1).map((c, i) => ({ ...c, id: `a${last?.startMs ?? 0}-${i}-${old.length}`, ms: last?.startMs ?? 0, mode }));
       const assist: AssistDoc = { comments: [...old, ...fresh], updatedAt: new Date().toISOString() };
       mockExtra[id] = { ...(mockExtra[id] ?? {}), assist };
       emit("assist_state", { meetingId: id, state: "idle" });
