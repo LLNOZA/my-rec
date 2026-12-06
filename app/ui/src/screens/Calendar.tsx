@@ -339,6 +339,7 @@ export function CalendarScreen({ day }: { day?: string }) {
               onLinked={() => (meetingsCache.clear(), setTick((t) => t + 1))}
               anchor={selected.anchor}
               onClose={() => setSelected(null)}
+              onPatched={(id, next) => mac.patchEvent(id, next)}
               onCreated={(id) => {
                 // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
                 if (mac.primary !== id) mac.setPrimary(id);
@@ -579,7 +580,9 @@ function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: st
       id: `mac:${e.id}:${e.start}`,
       source: "mac",
       event: e,
-      color: color.get(e.calendarId) ?? "#8a8f98",
+      // 17.53 予定の色があればその色。カレンダーの色は題名の前の丸で分かるようにする
+      color: e.color || (color.get(e.calendarId) ?? "#8a8f98"),
+      calColor: e.color ? (color.get(e.calendarId) ?? "#8a8f98") : undefined,
       title: e.title || "（題名なし）",
       start: e.start,
       end: e.end,
@@ -996,6 +999,7 @@ function WeekView({
               style={{ "--ev": it.color, gridColumn: `${c0 + 2} / ${c1 + 3}`, gridRow: row + 1 } as React.CSSProperties}
               onClick={(ev) => open(it, undefined, ev.currentTarget.getBoundingClientRect())}
             >
+              {it.calColor && <i className="cal-ev-cal" style={{ background: it.calColor }} aria-hidden="true" />}
               {it.title}
             </button>
           ))}
@@ -1091,7 +1095,10 @@ function WeekView({
                     onClick={(ev) => !editable(it) && open(it, undefined, ev.currentTarget.getBoundingClientRect())}
                     onKeyDown={(ev) => it.event && ev.key === "Enter" && open(it)}
                   >
-                    <b>{it.title}</b>
+                    <b>
+                      {it.calColor && <i className="cal-ev-cal" style={{ background: it.calColor }} title="カレンダーの色" aria-hidden="true" />}
+                      {it.title}
+                    </b>
                     {(h >= 40 || dragging) && (
                       <small className={dragging ? "cal-ev-time-live" : undefined}>
                         {hm(ps)}–{hm(pe)}
@@ -1229,7 +1236,13 @@ function HoverCard({ it, rect, calendars }: { it: CalendarItem; rect: DOMRect; c
         <b>{it.title}</b>
       </div>
       <div className="cal-hover-row">{ev?.allDay ? `${date} 終日` : `${date} ${hm(s)}–${hm(e)}`}</div>
-      {cal && <div className="cal-hover-row muted">{cal.account}・{cal.title}</div>}
+      {cal && (
+        <div className="cal-hover-row muted cal-hover-cal">
+          {it.calColor && <span className="cal-swatch" style={{ background: it.calColor }} aria-hidden="true" />}
+          {cal.account}・{cal.title}
+          {it.calColor && "（予定の色を変えています）"}
+        </div>
+      )}
       {ev?.alsoIn && ev.alsoIn.length > 0 && <div className="cal-hover-row muted">ほかに：{ev.alsoIn.join("、")}</div>}
       {ev?.location && <div className="cal-hover-row">{ev.location}</div>}
       {it.meetingUrl && <div className="cal-hover-row mono small">{it.meetingUrl.replace("https://", "")}</div>}

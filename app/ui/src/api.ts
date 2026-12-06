@@ -223,6 +223,8 @@ export const api = {
   googleDisconnect: (id: string) => call<void>("google_disconnect", { id }),
   setHiddenCalendars: (ids: string[]) => call<string[]>("set_hidden_calendars", { ids }),
   /** 色を変える（null で元の色に戻す）。返すのは変えた色のすべて */
+  /** 17.53 Mac の予定の色（Google の予定は saveEvent の color） */
+  setEventColor: (id: string, color: string | null) => call<void>("set_event_color", { id, color }),
   setCalendarColor: (id: string, color: string | null) => call<Record<string, string>>("set_calendar_color", { id, color }),
   setPrimaryCalendar: (id: string | null) => call<void>("set_primary_calendar", { id }),
   setAccountOrder: (ids: string[]) => call<void>("set_account_order", { ids }),
