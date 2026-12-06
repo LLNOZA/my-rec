@@ -1,15 +1,14 @@
-# Cloudflare に置くときの設定（README の「Cloudflare に置く」を参照）
-name = "myrec"
+# 手元で試すための設定（wrangler dev -c wrangler.dev.toml）。本番の Worker と混ざらないよう、名前を分けている。
+# 管理用の秘密と Webhook の秘密はここに書かない。.dev.vars.example を .dev.vars に写して、手元だけの値を入れる。
+name = "myrec-dev"
 main = "src/worker.ts"
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
 RECALL_MODE = "mock"
-ADMIN_SECRET = "dev-admin"
 MOCK_STEP_MS = "500"
 MOCK_AUTO_END_SEC = "3"
-RECALL_WEBHOOK_SECRET = "whsec_ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2"
 # Recall のキー・シークレット・リージョンは、ブラウザ版の設定画面「Recall」から入れる（wrangler secret でも可）
 # MONTHLY_LIMIT_MINUTES = "600"
 

@@ -149,7 +149,7 @@ async fn sleep_gap_is_recorded_once_and_times_stay_correct() {
         Arc::new(sink.clone()),
         c.queue.notify.clone(),
     );
-    let speech = read_wav_16k_mono(Path::new("/Users/Shared/project_share/myrec/spikes/speech/audio/s01.wav")).unwrap();
+    let speech = read_wav_16k_mono(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spikes/speech/audio/s01.wav"))).unwrap();
     let audio: Vec<i16> = [vec![0i16; 8000], speech.clone(), vec![0i16; 24000]].concat();
     let feed = |s: &mut Session, start_ns: i64, kind: TrackKind| {
         for (i, ch) in audio.chunks(1600).enumerate() {

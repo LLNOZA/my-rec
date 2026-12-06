@@ -1,6 +1,6 @@
 #!/bin/bash
 # Cloudflare（Workers）にボット用サーバーを置いて、この Mac 用の端末トークンを発行する。
-# 使い方:  cd /Users/Shared/project_share/myrec/server && bash scripts/cf-setup.sh
+# 使い方:  cd server && bash scripts/cf-setup.sh
 # 何度実行してもよい（2回目以降はコードの更新と、トークンの追加発行だけになる）。
 set -euo pipefail
 cd "$(dirname "$0")/.."

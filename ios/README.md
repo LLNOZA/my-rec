@@ -61,23 +61,23 @@
 前提：Xcode 26、XcodeGen（`brew install xcodegen`）。
 
 ```bash
-cd /Users/Shared/project_share/myrec/ios && xcodegen generate && open myrec.xcodeproj
+cd ios && xcodegen generate && open myrec.xcodeproj
 ```
 
 単体テスト（区切り、文書の手直しと合わせ方、JSON、ULID）：
 
 ```bash
-cd /Users/Shared/project_share/myrec/ios && xcodebuild -project myrec.xcodeproj -scheme myrec -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -only-testing:myrecTests test
+cd ios && xcodebuild -project myrec.xcodeproj -scheme myrec -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -only-testing:myrecTests test
 ```
 
 通しのテスト（手元のサーバーを mock モードで動かして、画面を自動で操作する）：
 
 ```bash
-cd /Users/Shared/project_share/myrec/server && DATABASE_PATH=/tmp/myrec-ios/s.sqlite FILES_DIR=/tmp/myrec-ios/files RECALL_MODE=mock OPENAI_MOCK=1 LOGIN_PASSWORD=local-dev-pass PORT=8791 node --disable-warning=ExperimentalWarning src/main.ts
+cd server && DATABASE_PATH=/tmp/myrec-ios/s.sqlite FILES_DIR=/tmp/myrec-ios/files RECALL_MODE=mock OPENAI_MOCK=1 LOGIN_PASSWORD=local-dev-pass PORT=8791 node --disable-warning=ExperimentalWarning src/main.ts
 ```
 
 ```bash
-cd /Users/Shared/project_share/myrec/ios && TEST_RUNNER_MYREC_SERVER=http://localhost:8791 TEST_RUNNER_MYREC_PASSWORD=local-dev-pass xcodebuild -project myrec.xcodeproj -scheme myrec -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -only-testing:myrecUITests test
+cd ios && TEST_RUNNER_MYREC_SERVER=http://localhost:8791 TEST_RUNNER_MYREC_PASSWORD=local-dev-pass xcodebuild -project myrec.xcodeproj -scheme myrec -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -only-testing:myrecUITests test
 ```
 
 通しのテストは、一覧に「週次の定例（Mac で録った会議）」という会議があることを前提にしている（先に `POST /v1/sync/push` で入れておく）。

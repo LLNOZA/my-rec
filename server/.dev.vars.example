@@ -1,0 +1,4 @@
+# Copy to .dev.vars (git-ignored) for `npx wrangler dev -c wrangler.dev.toml`.
+# Local-only values. Never reuse them on a deployed Worker; use `wrangler secret put` there.
+ADMIN_SECRET=local-admin-change-me
+RECALL_WEBHOOK_SECRET=whsec_bG9jYWxsb2NhbGxvY2Fs
