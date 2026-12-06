@@ -321,6 +321,8 @@ export interface Settings {
   detectEnd?: "ask" | "auto" | "off";
   /** 17.16 カレンダーの画面で隠したカレンダー（ID） */
   hiddenCalendars?: string[];
+  /** カレンダーの色を変えたもの（ID → "#rrggbb"。"myrec" は myrec の記録） */
+  calendarColors?: Record<string, string>;
 }
 export type DetectMode = "off" | "notify" | "auto";
 
@@ -545,6 +547,8 @@ export interface MacCalendar {
   default: boolean;
   /** 17.17 Google と直接つないだアカウントのカレンダーなら "google" */
   source?: "mac" | "google";
+  /** 色を変えたときの元の色（画面だけ） */
+  baseColor?: string;
 }
 /** 17.17 Google と直接つないだアカウント */
 export interface GoogleAccount {

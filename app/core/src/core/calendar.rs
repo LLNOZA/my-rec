@@ -106,11 +106,11 @@ impl Core {
                 }
             }
         }
-        let (hidden, primary, order) = {
+        let (hidden, primary, order, colors) = {
             let s = self.settings.read().unwrap();
-            (s.hidden_calendars.clone(), s.primary_calendar.clone(), s.calendar_account_order.clone())
+            (s.hidden_calendars.clone(), s.primary_calendar.clone(), s.calendar_account_order.clone(), s.calendar_colors.clone())
         };
-        Ok(json!({"calendars": cals, "hidden": hidden, "primary": primary, "accountOrder": order, "google": google, "macReason": mac_reason}))
+        Ok(json!({"calendars": cals, "hidden": hidden, "primary": primary, "accountOrder": order, "colors": colors, "google": google, "macReason": mac_reason}))
     }
 
     /// 期間の予定（Mac と Google。隠したカレンダーも含めて返す。画面が隠す）
@@ -211,6 +211,31 @@ impl Core {
         Ok(())
     }
 
+    /// カレンダーの色を変える（None・空で元の色に戻す）。色は "#rrggbb" だけ受け取る
+    pub fn set_calendar_color(self: &Arc<Self>, id: String, color: Option<String>) -> Result<std::collections::HashMap<String, String>> {
+        if id.is_empty() {
+            bail!("カレンダーが選ばれていません");
+        }
+        let mut s = self.get_settings();
+        match color.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()) {
+            Some(c) => {
+                if !is_hex_color(&c) {
+                    bail!("色の形が正しくありません：{c}");
+                }
+                s.calendar_colors.insert(id, c);
+            }
+            None => {
+                s.calendar_colors.remove(&id);
+            }
+        }
+        if s.calendar_colors.len() > 500 {
+            bail!("色を変えたカレンダーが多すぎます");
+        }
+        let out = s.calendar_colors.clone();
+        self.save_settings(s)?;
+        Ok(out)
+    }
+
     /// 隠すカレンダーを決める（画面の左の一覧のチェック）
     pub fn set_hidden_calendars(self: &Arc<Self>, ids: Vec<String>) -> Result<Vec<String>> {
         let mut s = self.get_settings();
@@ -221,6 +246,10 @@ impl Core {
         self.save_settings(s)?;
         Ok(ids)
     }
+}
+
+fn is_hex_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn urlencode(s: &str) -> String {

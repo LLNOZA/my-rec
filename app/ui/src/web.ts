@@ -38,6 +38,16 @@ function webHiddenCalendars(): string[] {
   }
 }
 
+/** ブラウザ版で変えたカレンダーの色（この端末だけ） */
+function webCalendarColors(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem("myrec.calendarColors") ?? "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
 /** 17.15：AI に渡すメモ（前提・議題と自分用のメモ）。コアの ai_notes と同じ形 */
 /** 17.37 会議の資料のうち「AI に渡す」もの（サーバーが置き場から読んで AI に添える） */
 function aiPrepFiles(doc: Record<string, unknown>): { id: string; name: string }[] {
@@ -1674,7 +1684,7 @@ export function createWebBackend(): Backend {
       } catch {
         /* */
       }
-      return { calendars: g.calendars, hidden: webHiddenCalendars(), primary, accountOrder, google: { accounts: a.accounts, errors: g.errors, configured: a.configured }, macReason: null };
+      return { calendars: g.calendars, hidden: webHiddenCalendars(), primary, accountOrder, colors: webCalendarColors(), google: { accounts: a.accounts, errors: g.errors, configured: a.configured }, macReason: null };
     },
     list_events_range: async ({ start, end }) => {
       const a = await http<{ accounts: unknown[] }>("GET", "/v1/google/accounts");
@@ -1705,6 +1715,19 @@ export function createWebBackend(): Backend {
     google_disconnect: async ({ id }) => {
       await http("DELETE", `/v1/google/accounts/${encodeURIComponent(String(id))}`);
       emit("calendar_changed", {} as Record<string, never>);
+    },
+    set_calendar_color: ({ id, color }) => {
+      const v = webCalendarColors();
+      const c = typeof color === "string" ? color.trim().toLowerCase() : "";
+      if (c && !/^#[0-9a-f]{6}$/.test(c)) throw new Error(`色の形が正しくありません：${c}`);
+      if (c) v[String(id)] = c;
+      else delete v[String(id)];
+      try {
+        localStorage.setItem("myrec.calendarColors", JSON.stringify(v));
+      } catch {
+        /* 覚えられなくても続ける */
+      }
+      return v;
     },
     set_hidden_calendars: ({ ids }) => {
       const v = [...new Set((ids as string[]) ?? [])];

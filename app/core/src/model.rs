@@ -350,6 +350,8 @@ pub struct Settings {
     pub primary_calendar: Option<String>,
     /// 17.19 左の一覧のアカウントの並び（accountId の順）
     pub calendar_account_order: Vec<String>,
+    /// カレンダーの色を変えたもの（カレンダー ID → "#rrggbb"。"myrec" は myrec の記録）。ないものは元の色。この Mac だけ
+    pub calendar_colors: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -397,6 +399,7 @@ impl Default for Settings {
             hidden_calendars: vec![],
             primary_calendar: None,
             calendar_account_order: vec![],
+            calendar_colors: Default::default(),
         }
     }
 }

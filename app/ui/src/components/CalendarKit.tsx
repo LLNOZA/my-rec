@@ -1,12 +1,13 @@
 // 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
 // 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
 import { EventPrep } from "./Prep";
 import { toast } from "./Toast";
 import { isMeet, joinAccount, joinUrl, safeHref } from "../format";
 import { askConfirm } from "./askConfirm";
+import { Pop } from "./usePopup";
 
 const p2 = (n: number) => String(n).padStart(2, "0");
 const WD_MON = ["月", "火", "水", "木", "金", "土", "日"];
@@ -34,6 +35,10 @@ export interface MacState {
   events: MacEvent[];
   reason: string | null;
   setHidden: (ids: Set<string>) => void;
+  /** 変えた色（カレンダー ID → "#rrggbb"。"myrec" は myrec の記録）。calendars の color にはもう当ててある */
+  colors: Record<string, string>;
+  /** 色を変える（null で元の色に戻す） */
+  setColor: (id: string, color: string | null) => void;
   reload: () => void;
 }
 
@@ -69,7 +74,15 @@ export function prefetchAround<T>(cache: RangeCache<T>, from: Date, to: Date, lo
 /** 表示している期間の予定と、カレンダーの一覧 */
 export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState {
   const lc = lastCalendars;
-  const [calendars, setCalendars] = useState<MacCalendar[] | null>(lc?.calendars ?? null);
+  const [rawCalendars, setCalendars] = useState<MacCalendar[] | null>(lc?.calendars ?? null);
+  const [colors, setColorsState] = useState<Record<string, string>>(lc?.colors ?? {});
+  // 色を変えたカレンダーは、ここで色を差し替える（表・左の一覧・詳細・ホバーがみな同じ色になる）
+  const calendars = useMemo(
+    () => rawCalendars?.map((c) => (colors[c.id] ? { ...c, color: colors[c.id], baseColor: c.color } : c)) ?? null,
+    [rawCalendars, colors],
+  );
+  // 色を変えた回数。変える前に頼んだ読み直しの答えで、変えた色を古い値に戻さない
+  const colorSeq = useRef(0);
   const [google, setGoogle] = useState<MacState["google"]>(lc?.google ?? { accounts: [], errors: [], configured: false });
   const [macReason, setMacReason] = useState<string | null>(lc?.macReason ?? null);
   const [primary, setPrimaryState] = useState<string | null>(lc?.primary ?? null);
@@ -100,12 +113,16 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     if (!enabled) return;
     let alive = true;
     const seq0 = primarySeq.current;
+    const cseq0 = colorSeq.current;
     api.listCalendars().then(
       (r) => {
-        lastCalendars = primarySeq.current === seq0 ? r : { ...r, primary: lastCalendars?.primary ?? r.primary };
+        const prev = lastCalendars;
+        lastCalendars = primarySeq.current === seq0 ? r : { ...r, primary: prev?.primary ?? r.primary };
+        if (colorSeq.current !== cseq0) lastCalendars = { ...lastCalendars, colors: prev?.colors ?? r.colors };
         if (!alive) return;
         setCalendars(r.calendars);
         setHiddenState(new Set(r.hidden));
+        if (colorSeq.current === cseq0) setColorsState(r.colors ?? {});
         setGoogle(r.google ?? { accounts: [], errors: [], configured: false });
         setMacReason(r.macReason ?? null);
         if (primarySeq.current === seq0) setPrimaryState(r.primary ?? null);
@@ -154,6 +171,15 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     setHiddenState(ids);
     api.setHiddenCalendars([...ids]).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
   };
+  const setColor = (id: string, color: string | null) => {
+    colorSeq.current++;
+    const next = { ...colors };
+    if (color) next[id] = color.toLowerCase();
+    else delete next[id];
+    setColorsState(next);
+    if (lastCalendars) lastCalendars = { ...lastCalendars, colors: next };
+    api.setCalendarColor(id, color).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
+  };
   const setPrimary = (id: string | null) => {
     primarySeq.current++;
     setPrimaryState(id);
@@ -174,7 +200,90 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   const everLoaded = useRef(false);
   if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
   const loaded = !enabled || everLoaded.current;
-  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, hidden, events, reason, setHidden, reload: () => setTick((t) => t + 1) };
+  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
+}
+
+/** カレンダーの色を選ぶ（Google カレンダー・Notion と同じく、決まった色から選ぶか、好きな色を選ぶ） */
+export const CAL_COLORS: { color: string; name: string }[] = [
+  { color: "#d50000", name: "赤" },
+  { color: "#e67c73", name: "ピンク" },
+  { color: "#f4511e", name: "オレンジ" },
+  { color: "#f6bf26", name: "黄" },
+  { color: "#33b679", name: "黄緑" },
+  { color: "#0b8043", name: "緑" },
+  { color: "#039be5", name: "水色" },
+  { color: "#3f51b5", name: "青" },
+  { color: "#7986cb", name: "藤色" },
+  { color: "#8e24aa", name: "紫" },
+  { color: "#795548", name: "茶" },
+  { color: "#616161", name: "灰" },
+];
+
+function ColorMenu({ name, current, changed, onPick, onClose }: { name: string; current: string; changed: boolean; onPick: (c: string | null) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
+    document.addEventListener("keydown", key);
+    ref.current?.querySelector<HTMLButtonElement>("button[aria-checked=true], button")?.focus();
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  }, [onClose]);
+  const cur = current.toLowerCase();
+  return (
+    <Pop className="menu cal-color-menu" role="dialog" aria-label={`「${name}」の色`} align="left">
+      <div ref={ref}>
+        <div className="menu-label">「{name}」の色</div>
+        <div className="cal-color-grid" role="radiogroup" aria-label="色">
+          {CAL_COLORS.map((c) => (
+            <button
+              key={c.color}
+              type="button"
+              role="radio"
+              aria-checked={cur === c.color}
+              aria-label={c.name}
+              title={c.name}
+              className="cal-color-dot"
+              style={{ background: c.color }}
+              onClick={() => {
+                onPick(c.color);
+                onClose();
+              }}
+            >
+              {cur === c.color && (
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M2.5 6.2 5 8.6 9.6 3.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+          ))}
+        </div>
+        <div className="menu-sep" />
+        <label className="menu-item cal-color-custom">
+          <span>好きな色を選ぶ</span>
+          <input type="color" value={/^#[0-9a-f]{6}$/.test(cur) ? cur : "#888888"} onChange={(e) => onPick(e.target.value)} aria-label="好きな色" />
+        </label>
+        {changed && (
+          <button
+            type="button"
+            className="menu-item"
+            onClick={() => {
+              onPick(null);
+              onClose();
+            }}
+          >
+            元の色に戻す
+          </button>
+        )}
+      </div>
+    </Pop>
+  );
 }
 
 /** 月曜はじまりの小さな月の表 */
@@ -236,6 +345,26 @@ export function CalSidebar({
   enabled: boolean;
 }) {
   const groups = useMemo(() => groupCalendars(mac.calendars ?? [], mac.accountOrder), [mac.calendars, mac.accountOrder]);
+  // 色を選んでいるカレンダー（"myrec" は myrec の記録）
+  const [colorFor, setColorFor] = useState<string | null>(null);
+  const closeColor = useCallback(() => setColorFor(null), []);
+  const colorButton = (id: string, name: string) => (
+    <button
+      type="button"
+      className={`cal-color-btn${colorFor === id ? " on" : ""}`}
+      aria-haspopup="dialog"
+      aria-expanded={colorFor === id}
+      title="色を変える"
+      aria-label={`「${name}」の色を変える`}
+      onClick={() => setColorFor((v) => (v === id ? null : id))}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="3" cy="8" r="1.4" fill="currentColor" />
+        <circle cx="8" cy="8" r="1.4" fill="currentColor" />
+        <circle cx="13" cy="8" r="1.4" fill="currentColor" />
+      </svg>
+    </button>
+  );
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [overKey, setOverKey] = useState<string | null>(null);
   const dropOn = (target: string) => {
@@ -255,11 +384,21 @@ export function CalSidebar({
   return (
     <aside className="cal-side" aria-label="カレンダーの一覧">
       <MiniMonth anchor={anchor} onPick={onPick} />
-      <label className="cal-side-row mine">
-        <input type="checkbox" checked={meetingsOn} onChange={(e) => setMeetingsOn(e.target.checked)} />
-        <span className="cal-swatch" style={{ background: "var(--ink)" }} aria-hidden="true" />
-        <span className="cal-side-name">myrec の記録</span>
-      </label>
+      <div
+        className={`cal-side-row mine${meetingsOn ? "" : " off"}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setColorFor("myrec");
+        }}
+      >
+        <label className="cal-side-label">
+          <input type="checkbox" checked={meetingsOn} onChange={(e) => setMeetingsOn(e.target.checked)} />
+          <span className="cal-swatch" style={{ background: mac.colors.myrec ?? "var(--ink)" }} aria-hidden="true" />
+          <span className="cal-side-name">myrec の記録</span>
+        </label>
+        {colorButton("myrec", "myrec の記録")}
+        {colorFor === "myrec" && <ColorMenu name="myrec の記録" current={mac.colors.myrec ?? ""} changed={!!mac.colors.myrec} onPick={(c) => mac.setColor("myrec", c)} onClose={closeColor} />}
+      </div>
       {!enabled && mac.calendars === null && !mac.reason ? (
         <p className="muted small cal-side-note">読み込んでいます…</p>
       ) : mac.reason ? (
@@ -335,7 +474,14 @@ export function CalSidebar({
                   const on = !mac.hidden.has(c.id);
                   const main = mac.primary === c.id;
                   return (
-                    <div key={c.id} className={`cal-side-row${on ? "" : " off"}${main ? " main" : ""}`}>
+                    <div
+                      key={c.id}
+                      className={`cal-side-row${on ? "" : " off"}${main ? " main" : ""}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setColorFor(c.id);
+                      }}
+                    >
                       <label className="cal-side-label">
                         <input type="checkbox" checked={on} onChange={(e) => toggle([c.id], e.target.checked)} />
                         <span className="cal-swatch" style={{ background: c.color }} aria-hidden="true" />
@@ -352,6 +498,8 @@ export function CalSidebar({
                           {main ? "★" : "☆"}
                         </button>
                       )}
+                      {colorButton(c.id, c.title)}
+                      {colorFor === c.id && <ColorMenu name={c.title} current={c.color} changed={!!c.baseColor} onPick={(x) => mac.setColor(c.id, x)} onClose={closeColor} />}
                     </div>
                   );
                 })}
