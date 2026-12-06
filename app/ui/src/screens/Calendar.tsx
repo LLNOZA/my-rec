@@ -66,17 +66,22 @@ export function CalendarScreen({ day }: { day?: string }) {
   const grid = view === "day" || view === "week";
   const [sideOpen, setSideOpen] = useState(false);
   const [anchor, setAnchor] = useState<Date>(() => (day ? new Date(`${day}T00:00:00`) : today));
-  // 17.29 週の表の左端の日（横スクロールで 1 日ずつ動く。はじめ・「今日」・日付を選んだときは月曜）
+  // 17.29 週の表の左端の日（横スクロールで 1 日ずつ動く。日付を選んだときは月曜）
+  // 17.52 開いたとき・「今日」を押したときは、今日を左端に（今日から先の 7 日を見る）
   const [startDay, setStartDay] = useState<Date>(() => {
     const d0 = day ? new Date(`${day}T00:00:00`) : today;
-    return loadView() === "day" || (isNarrow() && loadView() === "week") ? new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()) : weekStart(d0);
+    return !day || loadView() === "day" || (isNarrow() && loadView() === "week") ? new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()) : weekStart(d0);
   });
-  const jump = (d: Date) => {
+  const jump = (d: Date, fromLeft = false) => {
     setAnchor(d);
-    setStartDay(span === 1 ? new Date(d.getFullYear(), d.getMonth(), d.getDate()) : weekStart(d));
+    setStartDay(span === 1 || fromLeft ? new Date(d.getFullYear(), d.getMonth(), d.getDate()) : weekStart(d));
   };
   // 日と週を切り替えたら、表の左端をそろえる（日：選んでいた日、週：その週の月曜）
+  const spanSeen = useRef(span);
   useEffect(() => {
+    // 開いたときは動かさない（開いたときの左端は上で決めた：今日）
+    if (spanSeen.current === span) return;
+    spanSeen.current = span;
     setStartDay((s) => (span === 1 ? (anchor >= s && anchor < addDays(s, 7) ? new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()) : s) : weekStart(s)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [span]);
@@ -270,7 +275,7 @@ export function CalendarScreen({ day }: { day?: string }) {
             <button type="button" className="btn btn-sm" onClick={() => move(1)} aria-label="次へ">
               ›
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => jump(new Date())}>
+            <button type="button" className="btn btn-sm" onClick={() => jump(new Date(), true)}>
               今日
             </button>
           </div>
