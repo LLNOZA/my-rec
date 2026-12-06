@@ -21,7 +21,7 @@ import type {
   Speaker,
   TranscriptionRun,
   Usage,
-  Utterance, MeetingExtra, SummaryData, UpdateState, QaItem, IssuesState, MinutesData, MinutesDoc, CaptureItem, CaptureTarget } from "./types";
+  Utterance, MeetingExtra, SummaryData, UpdateState, QaItem, IssuesState, MinutesData, MinutesDoc, CaptureItem, CaptureTarget, AssistMode, AssistDoc, AssistComment } from "./types";
 import { clock, hm, speakerLabel, srtTime, vttTime, fmtDateTime, summarySnippet } from "./format";
 
 type Handler = (p: unknown) => void;
@@ -1146,6 +1146,36 @@ export function createMockBackend(): Backend {
       mockExtra[id] = { ...(mockExtra[id] ?? {}), titleSource: "ai" };
       emit("meeting_changed", { meetingId: id });
       return t;
+    },
+    run_assist: async ({ meetingId, mode: asked }) => {
+      const id = String(meetingId);
+      const mode = (asked ?? mockExtra[id]?.assistMode) as AssistMode | undefined;
+      if (mode !== "cue" && mode !== "brainstorm") return [];
+      emit("assist_state", { meetingId: id, state: "thinking" });
+      await sleep(900);
+      const r = get(id);
+      const last = r.utterances.filter((u) => !u.hidden).slice(-1)[0];
+      const old = ((mockExtra[id]?.assist as AssistDoc | undefined)?.comments ?? []);
+      const pool: Omit<AssistComment, "id" | "ms" | "mode">[] =
+        mode === "cue"
+          ? [
+              { kind: "answer", text: "延長料金は休憩調整費と二重なので、なしで出し直すと伝える", detail: "見積もり規定 3 条（前提と議題の資料）" },
+              { kind: "check", text: "搬入の開始時刻と、当日の責任者の名前を確認", detail: "" },
+              { kind: "caution", text: "追加の人員は「確約」ではなく「手配を試みる」と言う", detail: "人員は前日に確定（前提）" },
+              { kind: "propose", text: "前回の展示会の写真つき報告書を送ると提案", detail: "" },
+            ]
+          : [
+              { kind: "idea", text: "設営を2班に分け、前日夕方に半分を先に組む", detail: "" },
+              { kind: "angle", text: "来場者の動線から見ると、受付の位置を先に決めたい", detail: "" },
+              { kind: "question", text: "「人が足りない」は何時台の話か？", detail: "" },
+              { kind: "organize", text: "決まった：人数・ホテル／未定：延長料金・ノベルティ", detail: "" },
+            ];
+      const fresh = pool.filter((c) => !old.some((o) => o.text === c.text)).slice(0, 2).map((c, i) => ({ ...c, id: `a${last?.startMs ?? 0}-${i}-${old.length}`, ms: last?.startMs ?? 0, mode }));
+      const assist: AssistDoc = { comments: [...old, ...fresh], updatedAt: new Date().toISOString() };
+      mockExtra[id] = { ...(mockExtra[id] ?? {}), assist };
+      emit("assist_state", { meetingId: id, state: "idle" });
+      emit("assist_changed", { meetingId: id, assist });
+      return fresh;
     },
     set_issue_mode: ({ meetingId, on }) => {
       const id = String(meetingId);

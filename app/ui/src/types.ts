@@ -197,6 +197,23 @@ export interface AskAllAnswer {
   model?: string | null;
 }
 
+/** 17.50 カンペ（お客さまとの打ち合わせ）・ブレスト（社内の話し合い） */
+export type AssistMode = "cue" | "brainstorm";
+export type AssistKind = "answer" | "check" | "caution" | "propose" | "idea" | "angle" | "question" | "organize";
+export interface AssistComment {
+  id: string;
+  /** 反応した字幕の時刻（会議の開始からの ms） */
+  ms: number;
+  mode: AssistMode;
+  kind: AssistKind;
+  text: string;
+  detail: string;
+}
+export interface AssistDoc {
+  comments: AssistComment[];
+  updatedAt: string;
+}
+
 /** 17.15 前提・議題（利用者が myrec の AI に伝えること） */
 export interface MeetingPrep {
   agenda: string;
@@ -217,6 +234,9 @@ export interface MeetingExtra {
   /** 17.7：論点整理モード（会議ごとに明示的にオン）・論点・議事メモ */
   issueMode?: boolean;
   issues?: IssuesState | null;
+  /** 17.50 カンペモード・ブレストモード（会議ごと）と、出たコメント（古い順） */
+  assistMode?: AssistMode | null;
+  assist?: AssistDoc | null;
   minutes?: MinutesDoc | null;
   organizer?: { name: string; email?: string | null } | null;
   participants?: { name: string; email?: string | null }[];
@@ -475,6 +495,10 @@ export interface EventMap {
   issues_changed: { meetingId: string; issues: IssuesState };
   /** 17.7：論点の更新中・議事メモを作っている・失敗した */
   issues_state: { meetingId: string; state: "updating" | "minutes" | "error"; message?: string };
+  /** 17.50：カンペ・ブレストのコメントが増えた */
+  assist_changed: { meetingId: string; assist: AssistDoc };
+  /** 17.50：コメントを考えている・考え終えた・失敗した */
+  assist_state: { meetingId: string; state: "thinking" | "idle" | "error"; message?: string };
 }
 export type EventName = keyof EventMap;
 

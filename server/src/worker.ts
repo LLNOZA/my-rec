@@ -5,6 +5,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { assistMock } from "./assist.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ByteRange, FileStore, StoredFile } from "./files.ts";
 import { MockRecallAdapter } from "./mock.ts";
@@ -163,6 +164,7 @@ export class Hub extends DurableObject<Env> {
       termFix: env.TRANSCRIBE_MOCK ? termFixMock : undefined,
       suggestVocabulary: env.TRANSCRIBE_MOCK ? suggestVocabularyMock : undefined,
       issues: env.TRANSCRIBE_MOCK ? issuesMock : undefined,
+      assist: env.TRANSCRIBE_MOCK ? assistMock : undefined,
       minutes: env.TRANSCRIBE_MOCK ? minutesMock : undefined,
     };
     // 管理者を用意し、ADMIN_EMAIL があれば以前の管理者をそのメールのアカウントにする

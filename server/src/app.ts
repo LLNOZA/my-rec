@@ -2,6 +2,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { assistMock } from "./assist.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { DatabaseSync } from "node:sqlite";
@@ -49,6 +50,7 @@ export interface AppOptions {
   googleFetch?: RouterDeps["googleFetch"];
   suggestVocabulary?: RouterDeps["suggestVocabulary"];
   issues?: RouterDeps["issues"];
+  assist?: RouterDeps["assist"];
   minutes?: RouterDeps["minutes"];
   transcribe?: RouterDeps["transcribe"];
 }
@@ -99,6 +101,7 @@ export function createApp(opts: AppOptions): App {
     termFix: opts.termFix,
     suggestVocabulary: opts.suggestVocabulary,
     issues: opts.issues,
+    assist: opts.assist,
     minutes: opts.minutes,
     transcribe: opts.transcribe,
   };
@@ -111,6 +114,7 @@ export function createApp(opts: AppOptions): App {
     deps.termFix = termFixMock;
     deps.suggestVocabulary = suggestVocabularyMock;
     deps.issues = issuesMock;
+    deps.assist = assistMock;
     deps.minutes = minutesMock;
     deps.transcribe = async (_k, wav) => ({ ok: true as const, text: `模擬の発言（${((wav.length - 44) / 32000).toFixed(1)}秒）` });
   }

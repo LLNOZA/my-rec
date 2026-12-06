@@ -681,6 +681,11 @@ async fn refresh_issues(core: State<'_, Arc<Core>>, meeting_id: String) -> R<Opt
 }
 
 #[tauri::command]
+async fn run_assist(core: State<'_, Arc<Core>>, meeting_id: String, mode: Option<String>) -> R<Value> {
+    core.inner().run_assist(&meeting_id, mode.as_deref()).await.map_err(e)
+}
+
+#[tauri::command]
 async fn make_minutes(core: State<'_, Arc<Core>>, meeting_id: String) -> R<Value> {
     core.inner().make_minutes(&meeting_id).await.map_err(e)
 }
@@ -1081,6 +1086,7 @@ fn main() {
             undo_term_fixes,
             capture_src,
             refresh_issues,
+            run_assist,
             make_minutes,
             get_update_state,
             check_update,

@@ -24,7 +24,7 @@ import type {
   SyncStatus,
   TranscriptionRun,
   Usage,
-  Utterance, SummaryData, QaItem, IssuesState, MinutesDoc, CaptureItem } from "./types";
+  Utterance, SummaryData, QaItem, IssuesState, MinutesDoc, CaptureItem, AssistComment, AssistDoc, AssistMode } from "./types";
 import { clock, fmtDateTime, speakerLabel, srtTime, summarySnippet, vttTime } from "./format";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 
@@ -353,7 +353,7 @@ export function createWebBackend(): Backend {
     }
   };
   /** 保存の前後で変わった追加情報・会議名・状態を流す（mutate から呼ぶ） */
-  const LIVE_EXTRA = ["notes", "highlights", "participants", "issueMode", "minutes", "qa", "titleSource", "summary", "summaryData"];
+  const LIVE_EXTRA = ["notes", "highlights", "participants", "issueMode", "assistMode", "assist", "minutes", "qa", "titleSource", "summary", "summaryData"];
   const publishDiff = (id: string, before: MeetingDoc | null, after: MeetingDoc) => {
     if (applyingRemote) return;
     for (const k of LIVE_EXTRA) {
@@ -713,6 +713,52 @@ export function createWebBackend(): Backend {
       throw e;
     } finally {
       run.busy = false;
+    }
+  }
+  // ---- 17.50 カンペモード・ブレストモード ----
+  const assistBusy = new Set<string>();
+  /** 直近の字幕と事前の資料から短いコメントを出してもらい、doc.assist に足す。いつ呼ぶかは画面が決める */
+  async function runAssist(id: string, asked?: AssistMode): Promise<AssistComment[]> {
+    const doc = getDoc(id);
+    // 画面が今のモードを渡す（モードを保存し終える前に頼んでも、そのモードで出す）
+    const mode = asked ?? (doc.assistMode as AssistMode | undefined);
+    if (mode !== "cue" && mode !== "brainstorm") return [];
+    const utts = allUtts(id)
+      .filter((u) => !u.hiddenReason && u.text.trim())
+      .sort((a, b) => a.startMs - b.startMs)
+      .slice(-120)
+      .map((u) => ({ ms: u.startMs, speaker: u.speakerName ?? (u.speaker === "me" ? "自分" : "相手"), text: u.text }));
+    if (!utts.length || assistBusy.has(id)) return [];
+    const old = (doc.assist as AssistDoc | undefined)?.comments ?? [];
+    assistBusy.add(id);
+    emit("assist_state", { meetingId: id, state: "thinking" });
+    try {
+      const r = await http<{ comments: Omit<AssistComment, "id" | "ms" | "mode">[] }>("POST", "/v1/assist", {
+        mode,
+        title: doc.meeting.title,
+        startedAt: doc.meeting.startedAt,
+        tzOffsetMin: -new Date().getTimezoneOffset(),
+        utterances: utts,
+        notes: aiNotes(doc),
+        prepFiles: aiPrepFiles(doc),
+        previous: old.slice(-30).map((c) => c.text),
+      });
+      const lastMs = utts[utts.length - 1].ms;
+      const fresh: AssistComment[] = (r.comments ?? []).map((c, i) => ({ ...c, id: `a${lastMs}-${i}-${old.length}`, ms: lastMs, mode }));
+      let assist: AssistDoc = { comments: [], updatedAt: nowIso() };
+      await mutate(id, (d) => {
+        assist = { comments: [...((d.assist as AssistDoc | undefined)?.comments ?? []), ...fresh].slice(-300), updatedAt: nowIso() };
+        d.assist = assist;
+        return d;
+      });
+      emit("assist_state", { meetingId: id, state: "idle" });
+      emit("assist_changed", { meetingId: id, assist });
+      return fresh;
+    } catch (e) {
+      emit("assist_state", { meetingId: id, state: "error", message: e instanceof Error ? e.message : String(e) });
+      throw e;
+    } finally {
+      assistBusy.delete(id);
     }
   }
   async function makeMinutes(id: string): Promise<MinutesDoc> {
@@ -1366,6 +1412,7 @@ export function createWebBackend(): Backend {
       if (on && live?.meetingId === id) void updateIssues(id, true).catch(() => {});
     },
     refresh_issues: ({ meetingId }) => updateIssues(String(meetingId), true),
+    run_assist: ({ meetingId, mode }) => runAssist(String(meetingId), mode as AssistMode | undefined),
     make_minutes: ({ meetingId }) => makeMinutes(String(meetingId)),
     rename_meeting: async ({ meetingId, title }) => {
       const t = String(title ?? "").trim();
@@ -1593,7 +1640,7 @@ export function createWebBackend(): Backend {
     },
     set_meeting_extra: async ({ meetingId, key, value }) => {
       const k = String(key);
-      if (k !== "notes" && k !== "highlights" && k !== "participants" && k !== "prep" && k !== "calendarEvent") throw new Error("この項目は書き換えられません");
+      if (k !== "notes" && k !== "highlights" && k !== "participants" && k !== "prep" && k !== "calendarEvent" && k !== "assistMode") throw new Error("この項目は書き換えられません");
       await mutate(String(meetingId), (d) => {
         if (value === null || value === undefined || value === "") delete d[k];
         else d[k] = value;

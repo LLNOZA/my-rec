@@ -1428,3 +1428,21 @@ dialog.send-ask { width: min(460px, calc(100vw - 32px)); }
 .cal-join { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; height: auto; padding: 10px 14px; margin: 4px 0 10px; text-decoration: none; }
 .cal-join-main { font-size: 15px; font-weight: 600; }
 .cal-join-sub { font-size: 12px; font-weight: 400; opacity: .85; }
+
+/* 17.50 カンペ・ブレスト */
+.assist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.assist-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.assist-head .seg button { height: 28px; }
+.assist-list { flex: 1; min-height: 0; overflow-y: auto; background: var(--surface-sunken); border-radius: var(--r-lg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.assist-item { background: var(--surface); border-radius: var(--r-md); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; transition: background-color .6s; }
+.assist-fresh { background: var(--mint-soft); }
+.assist-item-head { display: flex; align-items: center; gap: 8px; }
+.assist-text { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+.assist-detail { margin: 0; line-height: 18px; }
+.assist-kind { flex: none; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
+.assist-kind.k-answer, .assist-kind.k-idea { background: var(--spk-0-bg); color: var(--spk-0-ink); }
+.assist-kind.k-check, .assist-kind.k-question { background: var(--spk-1-bg); color: var(--spk-1-ink); }
+.assist-kind.k-caution { background: var(--spk-3-bg); color: var(--spk-3-ink); }
+.assist-kind.k-propose, .assist-kind.k-angle { background: var(--spk-2-bg); color: var(--spk-2-ink); }
+.assist-kind.k-organize { background: var(--spk-4-bg); color: var(--spk-4-ink); }
+@media (prefers-reduced-motion: reduce) { .assist-item { transition: none; } }
