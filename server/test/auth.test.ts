@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { encodeWav } from "../../app/ui/src/capture/vad.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -156,7 +157,56 @@ test("ブラウザ版の文字起こし：キーがなければ分かる言葉�
     await c.req("PUT", "/v1/config", { openaiApiKey: "sk-test_abcdefghijklmnopqrstuvwxyz0123" });
     const tiny = await fetch(c.base + "/v1/transcribe", { method: "POST", body: new Uint8Array(10), headers: { Authorization: `Bearer ${c.token}` } });
     assert.equal(tiny.status, 400);
+    const fakeWav = await fetch(c.base + "/v1/transcribe", { method: "POST", body: new Uint8Array(100), headers: { Authorization: `Bearer ${c.token}` } });
+    assert.equal(fakeWav.status, 400);
+    const badChunk = new Uint8Array(100);
+    badChunk.set([0x52, 0x49, 0x46, 0x46], 0);
+    badChunk.set([0x41, 0x56, 0x49, 0x20], 8); // RIFF....AVI (not WAVE)
+    assert.equal((await fetch(c.base + "/v1/transcribe", { method: "POST", body: badChunk, headers: { Authorization: `Bearer ${c.token}` } })).status, 400);
+    const waveNoChunks = new Uint8Array(100);
+    waveNoChunks.set([0x52, 0x49, 0x46, 0x46], 0);
+    waveNoChunks.set([0x57, 0x41, 0x56, 0x45], 8); // RIFF....WAVE without fmt / data chunks
+    assert.equal((await fetch(c.base + "/v1/transcribe", { method: "POST", body: waveNoChunks, headers: { Authorization: `Bearer ${c.token}` } })).status, 400);
+    const validWav = new Uint8Array(44 + 100);
+    const wv = new DataView(validWav.buffer);
+    validWav.set([0x52, 0x49, 0x46, 0x46], 0);
+    wv.setUint32(4, 36 + 100, true);
+    validWav.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+    wv.setUint32(16, 16, true);
+    wv.setUint16(20, 1, true);
+    wv.setUint16(22, 1, true);
+    wv.setUint32(24, 16000, true);
+    wv.setUint32(28, 32000, true);
+    wv.setUint16(32, 2, true);
+    wv.setUint16(34, 16, true);
+    validWav.set([0x64, 0x61, 0x74, 0x61], 36);
+    wv.setUint32(40, 100, true);
+    assert.equal((await fetch(c.base + "/v1/transcribe?language=invalid", { method: "POST", body: validWav, headers: { Authorization: `Bearer ${c.token}` } })).status, 400);
     assert.equal((await fetch(c.base + "/v1/transcribe", { method: "POST", body: wav })).status, 401);
+  } finally { await c.close(); }
+});
+
+test("transcribe accepts browser WAV and rejects inconsistent RIFF lengths", async () => {
+  let calls = 0;
+  const c = await setup({ transcribe: async () => { calls++; return { ok: true as const, text: "ok" }; } });
+  try {
+    const post = (body: Uint8Array) => fetch(c.base + "/v1/transcribe", { method: "POST", body: new Uint8Array(body), headers: { Authorization: `Bearer ${c.token}` } });
+    const wav = encodeWav(new Int16Array([1, -1]));
+    assert.equal((await post(wav)).status, 200);
+    const withExtraChunk = new Uint8Array(wav.length + 10);
+    withExtraChunk.set(wav.subarray(0, 12));
+    withExtraChunk.set([0x4a, 0x55, 0x4e, 0x4b, 1, 0, 0, 0, 42, 0], 12);
+    withExtraChunk.set(wav.subarray(12), 22);
+    new DataView(withExtraChunk.buffer).setUint32(4, withExtraChunk.length - 8, true);
+    assert.equal((await post(withExtraChunk)).status, 200);
+    assert.equal(calls, 2);
+    const tooShort = wav.slice();
+    new DataView(tooShort.buffer).setUint32(4, 4, true);
+    assert.equal((await post(tooShort)).status, 400);
+    const tooLong = wav.slice();
+    new DataView(tooLong.buffer).setUint32(4, wav.length, true);
+    assert.equal((await post(tooLong)).status, 400);
+    assert.equal(calls, 2);
   } finally { await c.close(); }
 });
 

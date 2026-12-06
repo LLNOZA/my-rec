@@ -116,7 +116,20 @@ test("単語登録：ユーザーごとに持ち、重なりと空を除く。�
     assert.equal((await c.req("PUT", "/v1/vocabulary", { terms: ["あ".repeat(51)] })).status, 400);
     assert.equal((await c.req("PUT", "/v1/vocabulary", { terms: "x" })).status, 400);
     const wav = new Uint8Array(44 + 3200);
-    const t = await fetch(c.base + "/v1/transcribe", { method: "POST", body: wav, headers: { Authorization: `Bearer ${c.token}` } });
+    const wv = new DataView(wav.buffer);
+    wav.set([0x52, 0x49, 0x46, 0x46], 0);
+    wv.setUint32(4, 36 + 3200, true);
+    wav.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+    wv.setUint32(16, 16, true);
+    wv.setUint16(20, 1, true);
+    wv.setUint16(22, 1, true);
+    wv.setUint32(24, 16000, true);
+    wv.setUint32(28, 32000, true);
+    wv.setUint16(32, 2, true);
+    wv.setUint16(34, 16, true);
+    wav.set([0x64, 0x61, 0x74, 0x61], 36);
+    wv.setUint32(40, 3200, true);
+    const t = await fetch(c.base + "/v1/transcribe?language=ja-JP", { method: "POST", body: wav, headers: { Authorization: `Bearer ${c.token}` } });
     assert.equal(t.status, 200);
     assert.equal(prompt, "myrec、ミライ工房");
   } finally { await c.close(); }
