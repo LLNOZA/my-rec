@@ -615,6 +615,10 @@ fn set_calendar_color(core: State<'_, Arc<Core>>, id: String, color: Option<Stri
     core.inner().set_calendar_color(id, color).map_err(e)
 }
 #[tauri::command]
+fn set_event_color(core: State<'_, Arc<Core>>, id: String, color: Option<String>) -> R<()> {
+    core.inner().set_event_color(id, color).map_err(e)
+}
+#[tauri::command]
 fn set_hidden_calendars(core: State<'_, Arc<Core>>, ids: Vec<String>) -> R<Vec<String>> {
     core.inner().set_hidden_calendars(ids).map_err(e)
 }
@@ -1078,6 +1082,7 @@ fn main() {
             delete_event,
             set_hidden_calendars,
             set_calendar_color,
+            set_event_color,
             set_primary_calendar,
             set_account_order,
             rsvp_event,

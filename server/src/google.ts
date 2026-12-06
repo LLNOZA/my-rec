@@ -75,6 +75,8 @@ export interface GEvent {
   busy?: boolean;
   /** 17.23 リマインダー（何分前）。null はカレンダーの既定、-1 はなし */
   reminder?: number | null;
+  /** 17.53 予定の色（"#rrggbb"）。null はカレンダーの色のまま */
+  color?: string | null;
 }
 
 /** 予定・カレンダーの ID：アカウント ID とカレンダー ID（と予定 ID）を | でつなぐ（どれも | を含まない） */
@@ -462,8 +464,24 @@ export class Google {
   }
 }
 
+/** 17.53 Google の予定の色（colorId → 色。Google カレンダーの画面と同じ 11 色） */
+export const EVENT_COLORS: Record<string, string> = {
+  "1": "#7986cb",
+  "2": "#33b679",
+  "3": "#8e24aa",
+  "4": "#e67c73",
+  "5": "#f6bf26",
+  "6": "#f4511e",
+  "7": "#039be5",
+  "8": "#616161",
+  "9": "#3f51b5",
+  "10": "#0b8043",
+  "11": "#d50000",
+};
+
 interface RawEvent {
   id: string;
+  colorId?: string;
   transparency?: string;
   reminders?: { useDefault?: boolean; overrides?: { method?: string; minutes?: number }[] };
   iCalUID?: string;
@@ -533,6 +551,7 @@ export function toEvent(accId: string, calId: string, e: RawEvent, calWritable: 
     uid: e.iCalUID ?? null,
     busy: e.transparency !== "transparent",
     reminder: !e.reminders || e.reminders.useDefault ? null : (e.reminders.overrides?.[0]?.minutes ?? -1),
+    color: (e.colorId && EVENT_COLORS[e.colorId]) || null,
   };
 }
 
@@ -590,5 +609,12 @@ function availFields(ev: Partial<GEvent>): Record<string, unknown> {
   if (ev.reminder === null) out.reminders = { useDefault: true, overrides: [] };
   else if (typeof ev.reminder === "number" && Number.isFinite(ev.reminder))
     out.reminders = { useDefault: false, overrides: ev.reminder < 0 ? [] : [{ method: "popup", minutes: Math.max(0, Math.min(40320, Math.round(ev.reminder))) }] };
+  // 17.53 予定の色：null でカレンダーの色に戻す。Google の 11 色のどれかだけ（ほかの色は Google に置けない）
+  if (ev.color === null) out.colorId = null;
+  else if (typeof ev.color === "string") {
+    const id = Object.keys(EVENT_COLORS).find((k) => EVENT_COLORS[k] === ev.color!.toLowerCase());
+    if (!id) throw new HttpError(400, "bad_color", "Google の予定には、この色は使えません");
+    out.colorId = id;
+  }
   return out;
 }
