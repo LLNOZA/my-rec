@@ -1296,6 +1296,17 @@ dialog.send-ask { width: min(460px, calc(100vw - 32px)); }
 .cal-side-row:hover .cal-star, .cal-star:focus-visible, .cal-star.on { opacity: 1; }
 .cal-star.on { color: #e0a400; }
 .cal-star:hover { background: var(--surface); }
+/* 色を変える：行にのせると出る ⋯。押すと色の一覧（右クリックでも開く） */
+.cal-color-btn { border: 0; background: none; color: var(--ink-muted); cursor: pointer; width: 22px; height: 22px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; opacity: 0; padding: 0; }
+.cal-side-row:hover .cal-color-btn, .cal-color-btn:focus-visible, .cal-color-btn.on { opacity: 1; }
+.cal-color-btn:hover, .cal-color-btn.on { background: var(--surface); color: var(--ink); }
+.cal-color-menu { min-width: 0; width: 212px; cursor: default; }
+.cal-color-grid { display: grid; grid-template-columns: repeat(6, 24px); gap: 8px; padding: 4px 10px 6px; }
+.cal-color-dot { width: 24px; height: 24px; border-radius: 12px; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.cal-color-dot:hover { transform: scale(1.12); }
+.cal-color-dot:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.cal-color-custom { cursor: pointer; }
+.cal-color-custom input[type=color] { position: static; opacity: 1; width: 28px; height: 22px; border: 1px solid var(--line); border-radius: 6px; padding: 0; background: none; cursor: pointer; }
 .cal-link { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px; border-radius: var(--r-md); background: var(--surface-sunken); }
 .cal-link .select { flex: 1; min-width: 0; }
 .cal-link-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint-ink); flex: none; }

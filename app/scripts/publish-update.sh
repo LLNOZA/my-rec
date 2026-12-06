@@ -10,7 +10,8 @@ DEPLOY=0; TAR=""
 for a in "$@"; do if [ "$a" = "--deploy" ]; then DEPLOY=1; else TAR="$a"; fi; done
 # 場所は、呼び出したフォルダから見たものでよい（このあと app/ へ移るので、先に絶対パスにする）
 if [ -n "$TAR" ] && [ -f "$TAR" ]; then TAR="$(cd "$(dirname "$TAR")" && pwd)/$(basename "$TAR")"; fi
-cd "$(dirname "$0")/.."
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT/app"
 [ -n "$TAR" ] || TAR=$(ls -t dist-mac/myrec-*.app.tar.gz 2>/dev/null | head -1 || true)
 [ -n "$TAR" ] && [ -f "$TAR" ] || { echo ".app.tar.gz がありません（先に 署名用アカウント 側で release-devid.sh）"; exit 1; }
 KEY="${MYREC_UPDATER_KEY:-$HOME/.myrec/updater.key}"
@@ -19,7 +20,7 @@ KEY="${MYREC_UPDATER_KEY:-$HOME/.myrec/updater.key}"
 # public/ は、ブラウザ版を作り直すと空になるので、そこだけに置いてはいけない
 OUT="${MYREC_UPDATES_DIR:-../server/updates}"
 # 配る先の URL は、リポジトリ直下の .env.local（.gitignore 済み）の MYREC_SERVER_URL から。公開リポジトリには書かない
-ENV_LOCAL="$(cd "$(dirname "$0")/../.." && pwd)/.env.local"
+ENV_LOCAL="$ROOT/.env.local"
 SERVER_URL="${MYREC_SERVER_URL:-$( [ -f "$ENV_LOCAL" ] && sed -n 's/^MYREC_SERVER_URL=//p' "$ENV_LOCAL" | tail -1 | tr -d '"' )}"
 BASE="${MYREC_UPDATES_BASE:-${SERVER_URL%/}/updates}"
 [ "$BASE" != "/updates" ] || { echo "配る先がありません。.env.local に MYREC_SERVER_URL を入れてください"; exit 1; }

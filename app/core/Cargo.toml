@@ -1,6 +1,6 @@
 [package]
 name = "myrec-core"
-version = "0.1.48"
+version = "0.1.49"
 license = "AGPL-3.0-only"
 edition = "2024"
 

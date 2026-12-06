@@ -380,6 +380,7 @@ export function createMockBackend(): Backend {
     { id: "g:g1|primary", title: "me@google.example", color: "#1a73e8", account: "me@google.example", accountId: "google:g1", kind: "google", writable: true, default: true, source: "google" },
   ];
   let mockHidden = new Set<string>(["c5"]);
+  const mockColors: Record<string, string> = {};
   let mockPrimary: string | null = null;
   let mockOrder: string[] = [];
   const mockEventEdits = new Map<string, MacEvent>();
@@ -968,7 +969,7 @@ export function createMockBackend(): Backend {
     set_primary_calendar: ({ id }) => {
       mockPrimary = (id as string | null) ?? null;
     },
-    list_calendars: () => ({ calendars: mockCals, hidden: [...mockHidden], primary: mockPrimary, accountOrder: mockOrder, google: { accounts: [{ id: "g1", email: "me@google.example", broken: null }], errors: [], configured: true }, macReason: null }),
+    list_calendars: () => ({ calendars: mockCals, hidden: [...mockHidden], primary: mockPrimary, accountOrder: mockOrder, colors: { ...mockColors }, google: { accounts: [{ id: "g1", email: "me@google.example", broken: null }], errors: [], configured: true }, macReason: null }),
     rsvp_event: ({ eventId, response }) => {
       const cur = mockEvents().find((x) => x.id === eventId)!;
       const next = { ...cur, myResponse: String(response) };
@@ -996,6 +997,11 @@ export function createMockBackend(): Backend {
     delete_event: ({ eventId }) => {
       mockDeleted.add(String(eventId));
       emit("calendar_changed", {} as Record<string, never>);
+    },
+    set_calendar_color: ({ id, color }) => {
+      if (color) mockColors[String(id)] = String(color).toLowerCase();
+      else delete mockColors[String(id)];
+      return { ...mockColors };
     },
     set_hidden_calendars: ({ ids }) => {
       mockHidden = new Set(ids as string[]);

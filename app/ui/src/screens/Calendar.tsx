@@ -197,10 +197,11 @@ export function CalendarScreen({ day }: { day?: string }) {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const meetings = meetingsOn || !mac.calendars?.length ? (items ?? []) : [];
+    const mine = mac.colors.myrec;
+    const meetings = (meetingsOn || !mac.calendars?.length ? (items ?? []) : []).map((m) => (mine && !m.color ? { ...m, color: mine } : m));
     const merged = mergeMac(meetings, mac.events.filter((e) => !mac.hidden.has(e.calendarId)), mac.calendars ?? [], mac.primary);
     return merged.filter((i) => !q || i.title.toLowerCase().includes(q) || (i.people ?? "").toLowerCase().includes(q));
-  }, [items, query, mac.events, mac.hidden, mac.calendars, mac.primary, meetingsOn, calEnabled]);
+  }, [items, query, mac.events, mac.hidden, mac.calendars, mac.colors, mac.primary, meetingsOn, calEnabled]);
 
   // 開いている予定の記録との紐付けを、読み直した表に合わせる（繰り返しの前・次の回へ移ったとき）
   useEffect(() => {
@@ -1074,7 +1075,7 @@ function WeekView({
                   <button
                     key={it.id}
                     type="button"
-                    className={`cal-ev${rec ? " rec" : ""}${live ? " live" : ""}${it.source === "crm" ? " crm" : ""}${it.source === "mac" ? " mac" : ""}${dragging ? " dragging" : ""}${l.width < 34 ? " narrow" : ""}${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}${selectedId && it.event?.id === selectedId ? " selected" : ""}`}
+                    className={`cal-ev${rec ? " rec" : ""}${live ? " live" : ""}${it.source === "crm" ? " crm" : ""}${it.source === "mac" || it.color ? " mac" : ""}${dragging ? " dragging" : ""}${l.width < 34 ? " narrow" : ""}${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}${selectedId && it.event?.id === selectedId ? " selected" : ""}`}
                     style={style}
                     onMouseDown={(ev) => {
                       hoverOff();

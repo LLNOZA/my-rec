@@ -214,7 +214,7 @@ export const api = {
   pickCaptureSurface: () => call<{ label: string }>("pick_capture_surface"),
   captureNow: (meetingId: string) => call<CaptureItem>("capture_now", { meetingId }),
   requestCalendarAccess: () => call<boolean>("request_calendar_access"),
-  listCalendars: () => call<{ calendars: MacCalendar[]; hidden: string[]; primary?: string | null; accountOrder?: string[]; google?: { accounts: GoogleAccount[]; errors: { account: string; message: string }[]; configured: boolean }; macReason?: string | null }>("list_calendars"),
+  listCalendars: () => call<{ calendars: MacCalendar[]; hidden: string[]; primary?: string | null; accountOrder?: string[]; colors?: Record<string, string>; google?: { accounts: GoogleAccount[]; errors: { account: string; message: string }[]; configured: boolean }; macReason?: string | null }>("list_calendars"),
   listEventsRange: (start: string, end: string) => call<MacEvent[]>("list_events_range", { start, end }),
   saveEvent: (event: Partial<MacEvent>, sendUpdates?: SendUpdates, scope?: RepeatScope) => call<MacEvent>("save_event", { event, sendUpdates, scope }),
   deleteEvent: (eventId: string, sendUpdates?: SendUpdates, scope?: RepeatScope) => call<void>("delete_event", { eventId, sendUpdates, scope }),
@@ -222,6 +222,8 @@ export const api = {
   googleConnect: (loginHint?: string) => call<void>("google_connect", { loginHint }),
   googleDisconnect: (id: string) => call<void>("google_disconnect", { id }),
   setHiddenCalendars: (ids: string[]) => call<string[]>("set_hidden_calendars", { ids }),
+  /** 色を変える（null で元の色に戻す）。返すのは変えた色のすべて */
+  setCalendarColor: (id: string, color: string | null) => call<Record<string, string>>("set_calendar_color", { id, color }),
   setPrimaryCalendar: (id: string | null) => call<void>("set_primary_calendar", { id }),
   setAccountOrder: (ids: string[]) => call<void>("set_account_order", { ids }),
   // 17.37 予定の議題・前提と資料（keys は探す順。prepKeys で作る）
