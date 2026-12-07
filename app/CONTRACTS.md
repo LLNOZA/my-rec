@@ -1001,6 +1001,7 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 
 - **サーバー**：`sync_docs` に `meta`（一覧・検索用の小さな目録：題名・日時・参加者・発言数・メモと要約の検索用の文）・`started_at`・`bytes` を足した。文書を書くたびに作る。古い文書の目録は MCP の一覧のときに 1 件ずつ作る。
   - MCP `list_meetings` は目録だけを読む。`search_transcripts` は SQL（`instr(lower(data), ?)`）で文字を含む会議だけを選び、1 件ずつ読む。以前は全部の会議を同時に読み込み、長い会議が数百あるとサーバーのメモリ（128MB）を超えた。
+  - 目録を作るときと MCP `get_meeting` では、前後の空白を除いて文字が残るメモ・要約だけを「あり」とみなす。空白だけの要約は詳細の本文に見出しを出さない。
   - `GET /v1/sync/pull` は 1 回 約 400 万文字（`MAX_PULL_BYTES`）まで。少なくとも 1 件は返し、残りは `more: true`。
   - 索引：`sync_docs(user_id, started_at)`・`sync_docs(user_id, updated_at)`・`bots(meeting_id)`・`bots(status)`。Recall の通知の控えは 30 日、止めたトークンは 90 日で消す。
   - ブラウザ版の `/assets/*` は 1 年キャッシュ（`app/ui/public/_headers`）。

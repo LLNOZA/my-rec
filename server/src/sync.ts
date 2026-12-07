@@ -27,7 +27,7 @@ export function docMeta(doc: any): DocMeta {
     people,
     utterances: utts.filter((u: any) => !u?.hiddenReason && typeof u?.text === "string" && u.text.trim()).length,
     hasNotes: !!notes.trim(),
-    hasSummary: !!doc?.summary,
+    hasSummary: !!summary.trim(),
     find: [m.title ?? "", notes, summary, ...people].join("\n").toLowerCase(),
   };
 }
