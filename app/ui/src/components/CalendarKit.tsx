@@ -8,6 +8,10 @@ import { toast } from "./Toast";
 import { isMeet, joinAccount, joinUrl, safeHref } from "../format";
 import { askConfirm } from "./askConfirm";
 import { Pop } from "./usePopup";
+import { notesToHtml, notesToPlain, RichNotes } from "./RichNotes";
+
+/** 17.57 置く説明：Google は HTML のまま、Mac は文にする */
+const notesOut = (html: string, google: boolean) => (google ? html : notesToPlain(html));
 
 const p2 = (n: number) => String(n).padStart(2, "0");
 const WD_MON = ["月", "火", "水", "木", "金", "土", "日"];
@@ -617,7 +621,8 @@ export function EventPanel({
 }) {
   const isNew = !event.id;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
-  const notesText = useMemo(() => htmlToText(event.notes), [event.notes]);
+  // 17.57 説明は HTML で編集する（Google はそのまま置く・Mac は文にして置く）。URL はリンクにして出す
+  const notesText = useMemo(() => notesToHtml(event.notes), [event.notes]);
   const [e, setE] = useState<MacEvent>({ ...event, notes: notesText });
   const box = useRef<HTMLElement>(null);
   // 押した予定の右（入らなければ左）に置き、画面からはみ出さないようにする
@@ -671,7 +676,7 @@ export function EventPanel({
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"event" | "prep">("event");
   useEffect(() => {
-    setE({ ...event, notes: htmlToText(event.notes) });
+    setE({ ...event, notes: notesToHtml(event.notes) });
     setTab("event");
   }, [event.id, event.start, event.end]); // eslint-disable-line react-hooks/exhaustive-deps
   const cal = calendars.find((c) => c.id === e.calendarId);
@@ -769,7 +774,7 @@ export function EventPanel({
         ...gTimes,
         allDay: e.allDay,
         location: e.location,
-        ...(isNew || e.notes !== notesText ? { notes: e.notes } : {}),
+        ...(isNew || e.notes !== notesText ? { notes: notesOut(e.notes, isGoogle) } : {}),
         // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）
         ...(e.busy !== event.busy && e.busy !== undefined ? { busy: e.busy } : {}),
         ...(e.reminder !== event.reminder && e.reminder !== undefined ? { reminder: e.reminder } : {}),
@@ -781,7 +786,7 @@ export function EventPanel({
         const copy: Partial<MacEvent> = {
           ...base,
           id: undefined,
-          notes: e.notes,
+          notes: notesOut(e.notes, isGoogle),
           ...(e.busy !== undefined ? { busy: e.busy } : {}),
           ...(typeof e.reminder === "number" || (isGoogle && e.reminder === null) ? { reminder: e.reminder } : {}),
           ...(isGoogle ? { color: e.color ?? null } : {}),
@@ -1030,7 +1035,7 @@ export function EventPanel({
               <input className="cal-bare" value={e.location} disabled={!writable} placeholder="場所を追加" onChange={(x) => setE({ ...e, location: x.target.value })} />
             </Row>
             <Row icon="text" label="説明">
-              <AutoText value={e.notes} disabled={!writable} placeholder="説明を追加" onChange={(v) => setE({ ...e, notes: v })} />
+              <RichNotes value={e.notes} rich={isGoogle} disabled={!writable} placeholder="説明を追加" onChange={(v) => setE((cur) => ({ ...cur, notes: v }))} />
             </Row>
             <Row icon="calendar" label="カレンダー">
               <div className="cal-when">
@@ -1163,17 +1168,6 @@ function Row({ icon, label, children }: { icon: keyof typeof IC; label: string; 
       <div className="cal-prop-body">{children}</div>
     </div>
   );
-}
-/** 中身に合わせて高さが伸びる、枠なしの入力 */
-function AutoText({ value, disabled, placeholder, onChange }: { value: string; disabled?: boolean; placeholder?: string; onChange: (v: string) => void }) {
-  const r = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = r.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
-  }, [value]);
-  return <textarea ref={r} className="cal-bare cal-notes" rows={1} value={value} disabled={disabled} placeholder={placeholder} onChange={(x) => onChange(x.target.value)} />;
 }
 /**
  * カレンダーをアカウントごとにまとめる（左の一覧と、予定のカレンダー選び）。[見出し, カレンダー, アカウントのキー] の並び。

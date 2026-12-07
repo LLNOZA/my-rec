@@ -1411,6 +1411,24 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 .cal-select { appearance: none; -webkit-appearance: none; cursor: pointer; width: auto; margin: 0 -6px; }
 .cal-select:disabled { cursor: default; }
 .cal-notes { resize: none; line-height: 1.6; overflow-y: auto; }
+.cal-notes ul, .cal-notes ol { margin: 4px 0; padding-left: 22px; }
+.cal-notes a { color: var(--mint-ink); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+/* 17.57 説明のリッチテキスト */
+.rn { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rn-body { min-height: 26px; max-height: 320px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; outline: none; cursor: text; }
+.rn.disabled .rn-body { cursor: default; }
+.rn-body.empty::before { content: attr(data-placeholder); color: var(--ink-muted); pointer-events: none; }
+.rn-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 -6px; }
+.rn-tool { min-width: 30px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.rn-tool:hover { background: var(--surface-sunken); }
+.rn-hint { font-size: 12px; color: var(--ink-muted); margin-left: 6px; }
+.rn-link-edit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rn-link-edit .input { flex: 1 1 160px; min-width: 0; height: 32px; font-size: 13px; }
+.rn-bubble {
+  position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; max-width: min(340px, 100%);
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); box-shadow: 0 4px 16px rgba(0, 0, 0, .12);
+}
+.rn-bubble-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--mint-ink); }
 .cal-ellipsis { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-prop .cal-link { background: none; padding: 0; }
 .cal-prop .cal-link .select { font-size: 13px; }
