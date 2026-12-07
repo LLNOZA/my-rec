@@ -20,8 +20,9 @@ struct CalendarTab: View {
     @State private var showFilter = false
     @State private var hidden: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "gcal.hidden") ?? [])
     @State private var path: [String] = []
-    /// 17.48 横のページ：pageAnchor の前後 1 年。page は今見ているページの日
-    @State private var pageAnchor = Calendar.current.startOfDay(for: Date())
+    /// 17.48 横のページ：決めた日の前後 1 年。page は今見ているページの日。
+    /// 並びは作り直すときだけ数える（以前は描くたびに 731 日を数え直していた）
+    @State private var pages: [Date] = CalendarTab.pages(around: Calendar.current.startOfDay(for: Date()))
     @State private var page: Date?
 
     private var week: [Date] {
@@ -34,10 +35,11 @@ struct CalendarTab: View {
         let wd = (cal.component(.weekday, from: d) + 5) % 7  // 月曜はじまり
         return cal.startOfDay(for: cal.date(byAdding: .day, value: -wd, to: d)!)
     }
-    private var pages: [Date] {
+    private static func pages(around d: Date) -> [Date] {
         let cal = Calendar.current
-        return (-365...365).map { cal.date(byAdding: .day, value: $0, to: pageAnchor)! }
+        return (-365...365).map { cal.date(byAdding: .day, value: $0, to: d)! }
     }
+    private func inPages(_ d: Date) -> Bool { guard let a = pages.first, let b = pages.last else { return false }; return a <= d && d <= b }
     private func eventsOn(_ day: Date) -> [GEvent] {
         let cal = Calendar.current
         return (weekEvents[monday(day)] ?? []).filter { e in
@@ -88,7 +90,7 @@ struct CalendarTab: View {
                     .onChange(of: page) { _, p in if let p, p != day { day = p } }
                     .onChange(of: day) { _, d in
                         // 週の帯・「今日」で日を変えたとき。ページの範囲の外なら、範囲を作り直す
-                        if !pages.contains(d) { pageAnchor = d; page = d; return }
+                        if !inPages(d) { pages = CalendarTab.pages(around: d); page = d; return }
                         if page != d { withAnimation(.easeInOut(duration: 0.25)) { page = d } }
                     }
                 }
@@ -121,11 +123,14 @@ struct CalendarTab: View {
         VStack { Text(t).font(.footnote).foregroundStyle(.secondary).padding(); Spacer() }
     }
 
-    private var dayTitle: String {
+    private static let titleFormat: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "M月d日（E）"
-        return (Calendar.current.isDateInToday(day) ? "今日 " : "") + f.string(from: day)
+        return f
+    }()
+    private var dayTitle: String {
+        (Calendar.current.isDateInToday(day) ? "今日 " : "") + CalendarTab.titleFormat.string(from: day)
     }
 
     private var weekStrip: some View {
@@ -272,7 +277,7 @@ struct CalendarTab: View {
         let cal = Calendar.current
         let keep = Set((-4...4).map { GCalCache.key(cal.date(byAdding: .day, value: $0 * 7, to: w0)!) })
         cache.weeks = cache.weeks.filter { keep.contains($0.key) }
-        cache.save(model.userId)
+        cache.saveInBackground(model.userId)
     }
 }
 

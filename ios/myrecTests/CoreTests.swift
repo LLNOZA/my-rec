@@ -190,4 +190,49 @@ final class SpeedTests: XCTestCase {
         XCTAssertEqual(joinURL("https://zoom.us/j/123", "a@example.com"), "https://zoom.us/j/123")
         XCTAssertEqual(joinURL("https://meet.google.com/abc-defg-hij", nil), "https://meet.google.com/abc-defg-hij")
     }
+
+    /// カレンダーの重さの直し：予定と記録の結び付きを表で引いても、前の（全部の会議を見る）引き方と同じ答えになるか・どれだけ速いか
+    func testCalendarLinksMatchLinearScan() throws {
+        let base = parseIso("2026-12-01T00:00:00.000Z")!
+        var ms: [MeetingDoc] = []
+        for i in 0..<800 {
+            let at = base.addingTimeInterval(Double(i) * 37 * 60)
+            var ev: JSON = .null
+            switch i % 5 {
+            case 0: ev = .obj(["uid": .str("u\(i % 40)"), "id": .str("e\(i)")])
+            case 1: ev = .obj(["id": .str("e\(i % 50)")])
+            case 2: ev = .obj(["uid": .str("u\(i % 40)"), "detached": .bool(true)])
+            default: break
+            }
+            ms.append(MeetingDoc(json: .obj(["meeting": .obj(["id": .str("m\(i)"), "startedAt": .str(nowIso(at))]), "calendarEvent": ev])))
+        }
+        ms.sort { $0.startedAt > $1.startedAt }
+        var events: [GEvent] = []
+        for k in 0..<200 {
+            let s = base.addingTimeInterval(Double(k) * 113 * 60)
+            events.append(try XCTUnwrap(GEvent(.obj(["id": .str("e\(k % 70)"), "calendarId": .str("c"), "title": .str("t"), "uid": k % 3 == 0 ? .str("u\(k % 60)") : .null,
+                                                    "start": .str(nowIso(s)), "end": .str(nowIso(s.addingTimeInterval(Double(15 + k % 4 * 30) * 60))), "allDay": .bool(k % 17 == 0)]))))
+        }
+        // 前の引き方
+        func linear(_ e: GEvent) -> String? {
+            if let m = ms.first(where: { d in
+                let l = d.json["calendarEvent"]
+                guard l["detached"].bool != true else { return false }
+                return (l["uid"].string != nil && l["uid"].string == e.uid) || l["id"].string == e.id
+            }) { return m.id }
+            if e.allDay { return nil }
+            return ms.first { d in d.json["calendarEvent"].isNull && d.startedAt >= e.start.addingTimeInterval(-600) && d.startedAt < e.end }?.id
+        }
+        var t = Date()
+        let old = events.map(linear)
+        let tOld = Date().timeIntervalSince(t)
+        t = Date()
+        let links = CalendarLinks(ms, starts: ms.map(\.startedAt))
+        let new = events.map { e in links.index(for: e).map { ms[$0].id } }
+        let tNew = Date().timeIntervalSince(t)
+        XCTAssertEqual(old, new)
+        XCTAssertGreaterThan(new.compactMap { $0 }.count, 50)
+        print("SPEED calendar links old=\(String(format: "%.4f", tOld))s new=\(String(format: "%.4f", tNew))s (表を作る時間も込み) x\(String(format: "%.0f", tOld / max(tNew, 0.00001)))")
+        XCTAssertLessThan(tNew, tOld)
+    }
 }

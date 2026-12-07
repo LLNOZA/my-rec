@@ -311,24 +311,53 @@ extension AppModel {
         try await api.send("POST", "/v1/google/rsvp", json: .obj(["id": .str(eventId), "response": .str(response)]))
     }
 
-    /// 予定に結び付いた記録（予定から始めた・あとから紐付けた。なければ予定の時間の中で始めた記録）
+    /// 予定に結び付いた記録（予定から始めた・あとから紐付けた。なければ予定の時間の中で始めた記録）。
+    /// 一覧の順（新しい順）で最初に当たるものを返す。表（calendarLinks）を引くので、予定がいくつあっても軽い
     func meetingFor(_ e: GEvent) -> MeetingDoc? {
         let ms = meetings
-        if let m = ms.first(where: { d in
-            let l = d.json["calendarEvent"]
-            guard l["detached"].bool != true else { return false }
-            return (l["uid"].string != nil && l["uid"].string == e.uid) || l["id"].string == e.id
-        }) { return m }
-        if e.allDay { return nil }
-        return ms.first { d in
-            d.json["calendarEvent"].isNull && d.startedAt >= e.start.addingTimeInterval(-600) && d.startedAt < e.end
-        }
+        guard let i = calendarLinks.index(for: e), i < ms.count else { return nil }
+        return ms[i]
     }
 
     /// 予定から始めるとき会議に入れるもの：予定との結び付け・参加者
     func eventExtra(_ e: GEvent) -> [String: JSON] {
         let people = e.attendees.filter { !$0.isSelf }.map { JSON.obj(["name": .str($0.name.isEmpty ? ($0.email ?? "") : $0.name), "email": .from($0.email)]) }
         return ["calendarEvent": e.link, "participants": .arr(people)]
+    }
+}
+
+/// 予定と記録の結び付きの表（会議の一覧の何番目か）
+struct CalendarLinks {
+    var byUid: [String: Int] = [:]
+    var byId: [String: Int] = [:]
+    /// 予定と結び付いていない記録（始めた時刻の早い順）
+    var free: [(at: Date, i: Int)] = []
+
+    init() {}
+    /// ms は一覧の順（新しい順）。starts はそれぞれの始めた時刻（読み直さないよう、一覧の行から渡す）
+    init(_ ms: [MeetingDoc], starts: [Date]) {
+        for (i, d) in ms.enumerated() {
+            let ev = d.json["calendarEvent"]
+            if ev.isNull { free.append((starts[i], i)); continue }
+            if ev["detached"].bool == true { continue }
+            if let u = ev["uid"].string, byUid[u] == nil { byUid[u] = i }
+            if let id = ev["id"].string, byId[id] == nil { byId[id] = i }
+        }
+        free.sort { $0.at < $1.at }
+    }
+
+    func index(for e: GEvent) -> Int? {
+        let linked = [e.uid.flatMap { byUid[$0] }, byId[e.id]].compactMap { $0 }.min()
+        if let linked { return linked }
+        if e.allDay { return nil }
+        // 予定の 10 分前から終わりまでに始めた記録。いちばん新しいもの（一覧で上のもの）
+        let from = e.start.addingTimeInterval(-600)
+        var lo = 0, hi = free.count
+        while lo < hi { let m = (lo + hi) / 2; if free[m].at < from { lo = m + 1 } else { hi = m } }
+        var best: Int?
+        var k = lo
+        while k < free.count, free[k].at < e.end { best = min(best ?? .max, free[k].i); k += 1 }
+        return best
     }
 }
 
@@ -348,6 +377,12 @@ struct GCalCache: Codable {
     }
     func save(_ userId: String) {
         if let d = try? JSONEncoder().encode(self) { try? d.write(to: GCalCache.url(userId), options: .atomic) }
+    }
+    /// 書くのは裏で、1 本に並べて（画面を止めない・古い分で上書きしない）
+    private static let writer = DispatchQueue(label: "gcal-cache", qos: .utility)
+    func saveInBackground(_ userId: String) {
+        let c = self
+        GCalCache.writer.async { c.save(userId) }
     }
     static func key(_ monday: Date) -> String {
         let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"; f.timeZone = .current
