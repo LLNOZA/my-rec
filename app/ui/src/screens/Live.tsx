@@ -414,7 +414,8 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             title: "論点整理",
             body: (
               <div className="live-issues">
-                {!remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} />}
+                {/* 論点整理の欄を広く使う：前提・議題は畳んでおく（押すと開く） */}
+                {!remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
                 <IssuesPanel meetingId={mid} initial={initial.extra?.issues ?? null} count={visible.length} />
               </div>
             ),
