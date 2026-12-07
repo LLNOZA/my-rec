@@ -588,6 +588,8 @@ export interface MacEvent {
   busy?: boolean;
   /** 17.23 リマインダー（何分前）。null はカレンダーの既定（Google）、-1 はなし */
   reminder?: number | null;
+  /** 17.53 予定の色（"#rrggbb"）。null・なしはカレンダーの色。Google は Google に、Mac はこの Mac に置く */
+  color?: string | null;
 }
 export type SendUpdates = "all" | "externalOnly" | "none";
 /** 17.20 繰り返しの予定：この予定・これ以降・すべて */
@@ -599,6 +601,8 @@ export interface CalendarItem {
   /** 17.16 Mac の予定のとき：予定そのものと、カレンダーの色 */
   event?: MacEvent;
   color?: string;
+  /** 17.53 予定の色を変えたときの、カレンダーの色（題名の前の丸に出す） */
+  calColor?: string;
   title: string;
   start: string;
   end: string | null;

@@ -352,6 +352,8 @@ pub struct Settings {
     pub calendar_account_order: Vec<String>,
     /// カレンダーの色を変えたもの（カレンダー ID → "#rrggbb"。"myrec" は myrec の記録）。ないものは元の色。この Mac だけ
     pub calendar_colors: std::collections::HashMap<String, String>,
+    /// 17.53 Mac の「カレンダー」の予定に付けた色（予定 ID → "#rrggbb"）。Mac 側には予定ごとの色がないので、この Mac だけに覚える。Google の予定は Google に置く
+    pub event_colors: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -400,6 +402,7 @@ impl Default for Settings {
             primary_calendar: None,
             calendar_account_order: vec![],
             calendar_colors: Default::default(),
+            event_colors: Default::default(),
         }
     }
 }

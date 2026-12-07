@@ -120,7 +120,16 @@ impl Core {
         if self.settings.read().unwrap().calendar_enabled {
             match self.cal_call("list_events_range", json!({"start": start, "end": end}), 320).await {
                 Ok(v) if v["authorized"] == json!(false) => {}
-                Ok(v) => out.extend(v["events"].as_array().cloned().unwrap_or_default()),
+                Ok(v) => {
+                    // 17.53 この Mac で付けた予定の色
+                    let colors = self.settings.read().unwrap().event_colors.clone();
+                    out.extend(v["events"].as_array().cloned().unwrap_or_default().into_iter().map(|mut e| {
+                        if let Some(c) = e["id"].as_str().and_then(|id| colors.get(id)) {
+                            e["color"] = json!(c);
+                        }
+                        e
+                    }));
+                }
                 Err(e) => errs.push(format!("{e:#}")),
             }
         }
@@ -234,6 +243,31 @@ impl Core {
         let out = s.calendar_colors.clone();
         self.save_settings(s)?;
         Ok(out)
+    }
+
+    /// 17.53 Mac の「カレンダー」の予定の色（None・空でカレンダーの色に戻す）。Google の予定は save_event の color で Google に置く
+    pub fn set_event_color(self: &Arc<Self>, id: String, color: Option<String>) -> Result<()> {
+        if id.is_empty() || id.starts_with("g:") {
+            bail!("この予定の色は、ここでは変えられません");
+        }
+        let mut s = self.get_settings();
+        match color.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()) {
+            Some(c) => {
+                if !is_hex_color(&c) {
+                    bail!("色の形が正しくありません：{c}");
+                }
+                s.event_colors.insert(id, c);
+            }
+            None => {
+                s.event_colors.remove(&id);
+            }
+        }
+        if s.event_colors.len() > 5000 {
+            bail!("色を変えた予定が多すぎます");
+        }
+        self.save_settings(s)?;
+        self.sink.emit("calendar_changed", json!({}));
+        Ok(())
     }
 
     /// 隠すカレンダーを決める（画面の左の一覧のチェック）

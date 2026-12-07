@@ -1716,6 +1716,9 @@ export function createWebBackend(): Backend {
       await http("DELETE", `/v1/google/accounts/${encodeURIComponent(String(id))}`);
       emit("calendar_changed", {} as Record<string, never>);
     },
+    set_event_color: () => {
+      throw new Error("ブラウザ版では、Mac の予定の色は変えられません");
+    },
     set_calendar_color: ({ id, color }) => {
       const v = webCalendarColors();
       const c = typeof color === "string" ? color.trim().toLowerCase() : "";

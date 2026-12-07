@@ -998,6 +998,12 @@ export function createMockBackend(): Backend {
       mockDeleted.add(String(eventId));
       emit("calendar_changed", {} as Record<string, never>);
     },
+    set_event_color: ({ id, color }) => {
+      const cur = mockEventEdits.get(String(id));
+      const base = cur ?? mockEvents().find((x) => x.id === String(id));
+      if (base) mockEventEdits.set(String(id), { ...base, color: color ? String(color).toLowerCase() : null });
+      emit("calendar_changed", {} as Record<string, never>);
+    },
     set_calendar_color: ({ id, color }) => {
       if (color) mockColors[String(id)] = String(color).toLowerCase();
       else delete mockColors[String(id)];

@@ -153,6 +153,14 @@ test("Google：設定がなければ 503。つなぐ URL・戻ってくる・ア
     await c.req("POST", "/v1/google/events", { event: { id: made.json.event.id, reminder: 30 }, sendUpdates: "none" });
     const back = await c.req("POST", "/v1/google/events", { event: { id: made.json.event.id, reminder: null }, sendUpdates: "none" });
     assert.equal(back.json.event.reminder, null);
+    // 17.53 予定の色：Google の 11 色を colorId で置く。null で戻す。ほかの色は断る
+    const col = await c.req("POST", "/v1/google/events", { event: { id: made.json.event.id, color: "#D50000" }, sendUpdates: "none" });
+    assert.deepEqual(g.calls.filter((x) => x.method === "PATCH").at(-1)!.body, { colorId: "11" });
+    assert.equal(col.json.event.color, "#d50000");
+    const unc = await c.req("POST", "/v1/google/events", { event: { id: made.json.event.id, color: null }, sendUpdates: "none" });
+    assert.deepEqual(g.calls.filter((x) => x.method === "PATCH").at(-1)!.body, { colorId: null });
+    assert.equal(unc.json.event.color, null);
+    assert.equal((await c.req("POST", "/v1/google/events", { event: { id: made.json.event.id, color: "#123456" }, sendUpdates: "none" })).status, 400);
     // 消す：社外の人だけ知らせる
     assert.equal((await c.req("DELETE", `/v1/google/events?id=${encodeURIComponent(made.json.event.id)}&sendUpdates=externalOnly`)).status, 200);
     assert.match(g.calls.filter((x) => x.method === "DELETE").at(-1)!.url, /sendUpdates=externalOnly/);

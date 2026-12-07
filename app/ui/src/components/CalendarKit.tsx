@@ -31,6 +31,8 @@ export interface MacState {
   setAccountOrder: (ids: string[]) => void;
   /** 書いた予定を、読み直しを待たずに画面へ（動かす・伸ばす・直す・消す） */
   patchEvent: (id: string, next: Partial<MacEvent> | null) => void;
+  /** 作った・直した予定を、読み直しを待たずに表へ置く（なければ足す） */
+  upsertEvent: (ev: MacEvent) => void;
   hidden: Set<string>;
   events: MacEvent[];
   reason: string | null;
@@ -195,12 +197,16 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     macEventsCache.clear();
     patchEventNow(id, next);
   };
+  const upsertEvent = (ev: MacEvent) => {
+    macEventsCache.clear();
+    setEvents((l) => (l.some((x) => x.id === ev.id) ? l.map((x) => (x.id === ev.id ? ev : x)) : [...l, ev]));
+  };
   const patchEventNow = (id: string, next: Partial<MacEvent> | null) => setEvents((l) => (next === null ? l.filter((x) => x.id !== id) : l.map((x) => (x.id === id ? { ...x, ...next } : x))));
   // いちど読み終えたら、期間を移っても表を消さない（横スクロールで次の期間へ移るとき、読み込み中の表示を挟まない）
   const everLoaded = useRef(false);
   if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
   const loaded = !enabled || everLoaded.current;
-  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
+  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
 }
 
 /** カレンダーの色を選ぶ（Google カレンダー・Notion と同じく、決まった色から選ぶか、好きな色を選ぶ） */
@@ -218,6 +224,53 @@ export const CAL_COLORS: { color: string; name: string }[] = [
   { color: "#795548", name: "茶" },
   { color: "#616161", name: "灰" },
 ];
+
+/** 17.53 予定の色：Google カレンダーの予定と同じ 11 色（Google の予定は、この 11 色しか置けない） */
+export const EVENT_COLORS = CAL_COLORS.filter((c) => c.color !== "#795548");
+
+/** 予定の色を選ぶ 1 行。いちばん左はカレンダーの色（元の色）。変えた色にはしるし */
+function EventColorPicker({ value, calColor, disabled, onChange }: { value: string | null | undefined; calColor: string; disabled?: boolean; onChange: (c: string | null) => void }) {
+  const cur = value ? value.toLowerCase() : null;
+  const name = cur ? (EVENT_COLORS.find((c) => c.color === cur)?.name ?? cur) : "カレンダーの色";
+  const dot = (color: string | null, label: string, bg: string) => (
+    <button
+      key={label}
+      type="button"
+      role="radio"
+      aria-checked={cur === color}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      className={`cal-color-dot sm${color === null ? " base" : ""}`}
+      style={{ background: bg }}
+      onClick={() => onChange(color)}
+    >
+      {cur === color && (
+        <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 6.2 5 8.6 9.6 3.6" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+    </button>
+  );
+  return (
+    <div className="cal-ev-colors">
+      <div className="cal-ev-colors-row" role="radiogroup" aria-label="予定の色">
+        {dot(null, "カレンダーの色（元の色）", calColor)}
+        <span className="cal-ev-colors-sep" aria-hidden="true" />
+        {EVENT_COLORS.map((c) => dot(c.color, c.name, c.color))}
+      </div>
+      <span className="muted small">
+        {name}
+        {cur && (
+          <>
+            {"・元の色 "}
+            <span className="cal-swatch inline" style={{ background: calColor }} aria-hidden="true" />
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
 
 function ColorMenu({ name, current, changed, onPick, onClose }: { name: string; current: string; changed: boolean; onPick: (c: string | null) => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -536,6 +589,8 @@ export function EventPanel({
   onStart,
   onStep,
   onCreated,
+  onPatched,
+  onSaved,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -555,6 +610,10 @@ export function EventPanel({
   onStep?: (e: MacEvent) => void;
   /** 17.44 新しい予定を作ったら、そのカレンダーを次の既定（メイン）にする */
   onCreated?: (calendarId: string) => void;
+  /** 17.53 読み直しを待たずに、表の予定を直す（色を変えたとき） */
+  onPatched?: (id: string, next: Partial<MacEvent>) => void;
+  /** 保存できた予定（作った・直した）。表に置いた区切りが、読み直すまで消えないように。gone は消えた元の予定 */
+  onSaved?: (ev: MacEvent, gone?: string) => void;
 }) {
   const isNew = !event.id;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
@@ -656,7 +715,28 @@ export function EventPanel({
     accountOrder,
   );
   const calLabel = pickGroups.find(([, cals]) => cals.some((c) => c.id === e.calendarId))?.[0];
+  const colorChanged = (e.color ?? null) !== (event.color ?? null);
+  // 17.53 色だけを変えた：招待を送るか・繰り返しのどれかを聞かずに、色だけを置く（Mac の予定は読むだけでも色は付けられる）
+  const onlyColor = !isNew && colorChanged && JSON.stringify({ ...e, color: null }) === JSON.stringify({ ...event, notes: notesText, color: null });
+  const saveColor = async (id: string, google: boolean) => {
+    if (google) await api.saveEvent({ id, color: e.color ?? null }, "none", "this");
+    else await api.setEventColor(id, e.color ?? null);
+  };
   const save = async () => {
+    if (onlyColor) {
+      setBusy(true);
+      try {
+        await saveColor(e.id, isGoogle);
+        onPatched?.(e.id, { color: e.color ?? null });
+        toast(e.color ? "予定の色を変えました" : "予定の色をカレンダーの色に戻しました");
+        onClose();
+      } catch (err) {
+        toast(`色を変えられませんでした：${errorMessage(err)}`);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (new Date(e.end) <= new Date(e.start)) return toast("終わりは始まりより後にしてください");
     if (crossAccount) {
       if (event.recurring) return toast("繰り返しの予定は、別のアカウントへは移せません");
@@ -693,6 +773,8 @@ export function EventPanel({
         // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）
         ...(e.busy !== event.busy && e.busy !== undefined ? { busy: e.busy } : {}),
         ...(e.reminder !== event.reminder && e.reminder !== undefined ? { reminder: e.reminder } : {}),
+        // 17.53 Google の予定の色は一緒に送る（Mac の予定は保存のあとにこの Mac に置く）
+        ...(isGoogle && (colorChanged || (isNew && e.color)) ? { color: e.color ?? null } : {}),
       };
       if (crossAccount) {
         // 新しいアカウントに作り直す（中身はすべて写す）→ 元の予定を消す
@@ -702,9 +784,12 @@ export function EventPanel({
           notes: e.notes,
           ...(e.busy !== undefined ? { busy: e.busy } : {}),
           ...(typeof e.reminder === "number" || (isGoogle && e.reminder === null) ? { reminder: e.reminder } : {}),
+          ...(isGoogle ? { color: e.color ?? null } : {}),
         };
         const guests = e.attendees.filter((a) => a.email && !a.self);
-        await api.saveEvent(isGoogle ? { ...copy, attendees: guests, addMeet: !!(e.addMeet || e.meet) } : { ...copy, url: e.url ?? e.meet ?? "" }, send, "this");
+        const made = await api.saveEvent(isGoogle ? { ...copy, attendees: guests, addMeet: !!(e.addMeet || e.meet) } : { ...copy, url: e.url ?? e.meet ?? "" }, send, "this");
+        if (!isGoogle && e.color && made?.id) await api.setEventColor(made.id, e.color).catch(() => {});
+        const shownCopy = made?.id ? { ...e, ...made, color: e.color ?? null } : null;
         try {
           await api.deleteEvent(event.id, event.calendarId.startsWith("g:") ? (send ?? "none") : undefined, "this");
         } catch (err) {
@@ -713,11 +798,19 @@ export function EventPanel({
           return;
         }
         toast(`「${cal?.account ?? ""}」へ移しました`);
+        if (shownCopy) onSaved?.(shownCopy, event.id);
         onClose();
         return;
       }
-      await api.saveEvent(isGoogle ? { ...base, attendees: e.attendees, addMeet: e.addMeet } : { ...base, url: e.url ?? "" }, send, scope);
+      const saved = await api.saveEvent(isGoogle ? { ...base, attendees: e.attendees, addMeet: e.addMeet } : { ...base, url: e.url ?? "" }, send, scope);
+      if (!isGoogle && (colorChanged || (isNew && e.color))) {
+        const id = saved?.id || e.id;
+        if (id) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
+      }
       toast(isNew ? "予定を作りました" : switched ? "カレンダーを移しました" : "予定を直しました");
+      // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
+      const id = saved?.id || e.id;
+      if (id) onSaved?.({ ...e, ...saved, id, color: e.color ?? null }, id !== event.id && event.id ? event.id : undefined);
       if (isNew) onCreated?.(e.calendarId);
       onClose();
     } catch (err) {
@@ -961,6 +1054,9 @@ export function EventPanel({
               {e.alsoIn && e.alsoIn.length > 0 && <span className="muted small">ほかに入っているカレンダー：{e.alsoIn.join("、")}</span>}
               {!writable && !timeLocked && cal && !cal.writable && <span className="muted small">このカレンダーは読むだけです。</span>}
             </Row>
+            <Row icon="palette" label="予定の色">
+              <EventColorPicker value={e.color} calColor={cal?.color ?? "#8a8f98"} disabled={isGoogle && !writable} onChange={(c) => setE({ ...e, color: c })} />
+            </Row>
             <Row icon="busy" label="予定あり／空き">
               <select className="cal-bare cal-select" value={e.busy === false ? "free" : "busy"} disabled={!writable} aria-label="予定あり／空き" onChange={(x) => setE({ ...e, busy: x.target.value === "busy" })}>
                 <option value="busy">予定あり</option>
@@ -1018,12 +1114,12 @@ export function EventPanel({
               ))}
             </div>
           )}
-          {writable && (
+          {(writable || onlyColor) && (
             <div className="cal-panel-actions">
               <button type="button" className="btn btn-sm btn-primary" disabled={busy || (!dirty && !isNew) || !e.title.trim()} onClick={() => void save()}>
                 {busy ? "保存しています…" : isNew ? "作る" : "保存"}
               </button>
-              {!isNew && (
+              {!isNew && writable && (
                 <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void remove()}>
                   消す
                 </button>
@@ -1045,6 +1141,7 @@ const IC: Record<string, string> = {
   text: "M2.5 3.5h11M2.5 6.5h11M2.5 9.5h11M2.5 12.5h7",
   calendar: "M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3",
   busy: "M2 5h12v8H2zM5.8 5V3.4h4.4V5M2 8.6h12",
+  palette: "M8 1.8a6.2 6.2 0 0 0 0 12.4c.9 0 1.4-.6 1.4-1.3 0-.9-.8-1.2-.8-2 0-.7.6-1.2 1.3-1.2h1.7c1.5 0 2.6-1.1 2.6-2.6C14.2 4.3 11.4 1.8 8 1.8ZM4.8 7.4h.01M6.4 4.9h.01M9.4 4.6h.01M11.4 6.6h.01",
   bell: "M4 11V7.2a4 4 0 0 1 8 0V11l1.2 1.4H2.8ZM6.6 14h2.8",
   rec: "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8ZM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z",
   open: "M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5H7",
