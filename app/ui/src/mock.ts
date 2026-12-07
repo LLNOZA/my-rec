@@ -1043,6 +1043,9 @@ export function createMockBackend(): Backend {
     prep_file_open: () => {
       window.alert("（模擬）資料を開きます");
     },
+    open_external: ({ url }) => {
+      (window as unknown as { __opened?: string[] }).__opened = [...((window as unknown as { __opened?: string[] }).__opened ?? []), String(url)];
+    },
     // 17.14：模擬。登録した言葉のカタカナをひらがなにしたものを聞き間違いとみなす
     add_term_in_meeting: async ({ meetingId, term }) => {
       await sleep(900);

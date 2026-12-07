@@ -235,6 +235,8 @@ export const api = {
   setPrepFileAi: (key: string, fileId: string, ai: boolean) => call<EventPrepData>("prep_file_ai", { key, fileId, ai }),
   removePrepFile: (key: string, fileId: string) => call<EventPrepData>("prep_file_remove", { key, fileId }),
   openPrepFile: (fileId: string) => call<void>("prep_file_open", { fileId }),
+  /** Mac アプリ：外のページをふだんのブラウザで開く */
+  openExternal: (url: string) => call<void>("open_external", { url }),
   addTermInMeeting: (meetingId: string, term: string) => call<{ term: string; added: boolean; fixed: number; batch: string | null }>("add_term_in_meeting", { meetingId, term }),
   undoTermFixes: (meetingId: string, batch?: string) => call<number>("undo_term_fixes", { meetingId, batch }),
   addCaptureImage: (meetingId: string, data: string, width?: number, height?: number) => call<CaptureItem>("add_capture_image", { meetingId, data, width, height }),

@@ -1,5 +1,6 @@
 // 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
 // 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
+import { JoinChooser } from "./JoinChooser";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
@@ -984,10 +985,10 @@ export function EventPanel({
         <>
           <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew} />
           {!isNew && join && (
-            <a className="btn btn-md btn-primary cal-join" href={join} target="_blank" rel="noreferrer" title={join}>
+            <JoinChooser className="btn btn-md btn-primary cal-join" href={join} title={join} onRecord={!isWeb && !meetingId ? (bot) => onStart(e, bot) : undefined}>
               <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
               {joinAs && <span className="cal-join-sub">{joinAs} で入る</span>}
-            </a>
+            </JoinChooser>
           )}
           <div className="cal-rows">
             <Row icon="clock" label="日時">

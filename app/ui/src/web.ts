@@ -1260,6 +1260,9 @@ export function createWebBackend(): Backend {
     },
     prep_file_ai: ({ key, fileId, ai }) => http("PATCH", `/v1/event-prep/files/${encodeURIComponent(String(fileId))}?${prepQuery(key)}`, { ai: ai !== false }),
     prep_file_remove: ({ key, fileId }) => http("DELETE", `/v1/event-prep/files/${encodeURIComponent(String(fileId))}?${prepQuery(key)}`),
+    open_external: ({ url }) => {
+      window.open(String(url), "_blank", "noopener");
+    },
     prep_file_open: async ({ fileId }) => {
       const w = window.open("about:blank", "_blank");
       const r = await http<{ url: string }>("POST", `/v1/prep-files/${encodeURIComponent(String(fileId))}/url`);
