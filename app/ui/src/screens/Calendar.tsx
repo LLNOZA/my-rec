@@ -39,6 +39,12 @@ const HOUR_PX = 48;
 /** 読んだ期間の会議（記録）を覚えておく（週を移ったとき、すぐ出す） */
 const meetingsCache = rangeCache<CalendarItem[]>();
 
+/** 日をまたぐ予定の時刻（12/9 17:00–12/10 2:00） */
+function spanText(s: Date, e: Date): string {
+  const md = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${md(s)} ${hm(s)}–${md(e)} ${hm(e)}`;
+}
+
 function endOf(it: CalendarItem): Date {
   const s = new Date(it.start);
   if (it.end) return new Date(it.end);
@@ -728,8 +734,10 @@ function WeekView({
   const swiped = useRef(false);
   const shiftRef = useRef(onShift);
   shiftRef.current = onShift;
-  const items = all.filter((i) => !i.event?.allDay);
-  const allDay = all.filter((i) => i.event?.allDay);
+  // 24 時間以上続く時刻つきの予定は、Google と同じく終日の段に帯で出す（時刻の表を突き抜けないように）
+  const long = (i: CalendarItem) => !i.event?.allDay && endOf(i).getTime() - new Date(i.start).getTime() >= 24 * 3600000;
+  const items = all.filter((i) => !i.event?.allDay && !long(i));
+  const allDay = all.filter((i) => i.event?.allDay || long(i));
   const [drag, setDrag] = useState<Drag | null>(null);
   // 17.19 カーソルを合わせたら詳細（少し待ってから出す。ドラッグ中は出さない）
   const [hover, setHover] = useState<{ it: CalendarItem; rect: DOMRect } | null>(null);
@@ -1027,8 +1035,19 @@ function WeekView({
           ))}
         </div>
         {strip.map((d) => {
-          const list = items.filter((i) => dayKey(new Date(i.start)) === dayKey(d));
-          const place = layout(list);
+          // 日をまたぐ予定は、またいだ日にも出す（その日の 0:00〜24:00 に切って描く）
+          const d0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+          const d1 = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+          const list = items.filter((i) => {
+            const st = new Date(i.start).getTime();
+            return (st >= d0 && st < d1) || (st < d0 && endOf(i).getTime() > d0);
+          });
+          const clip = (i: CalendarItem) => {
+            const st = new Date(i.start).getTime();
+            const en = endOf(i).getTime();
+            return { s: new Date(Math.max(st, d0)), e: new Date(Math.min(en, d1)), cut: st < d0 || en > d1 };
+          };
+          const place = layout(list.map((i) => ({ ...i, start: clip(i).s.toISOString(), end: clip(i).e.toISOString() })));
           const gut = canWrite ? CREATE_GUTTER_PX : 0;
           const isToday = dayKey(d) === todayKey;
           return (
@@ -1070,8 +1089,11 @@ function WeekView({
                 </div>
               )}
               {list.map((it) => {
-                const s = new Date(it.start);
-                const e = endOf(it);
+                const c = clip(it);
+                const s = c.s;
+                const e = c.e;
+                // 日をまたいで切った予定は、ドラッグで動かさない（押すと開く）
+                const movable = !c.cut;
                 const dragging = drag && drag.kind !== "new" && drag.it.id === it.id && drag.moved ? drag : null;
                 // ドラッグ中は、動かした先の時刻で描く（上の端：始まり、下の端：終わり、本体：両方）
                 const pv = dragging ? dragTimes(dragging.kind, s.getTime(), e.getTime(), dragging.dy, 0) : null;
@@ -1100,11 +1122,11 @@ function WeekView({
                     style={style}
                     onMouseDown={(ev) => {
                       hoverOff();
-                      if (it.event) startItemDrag(ev, it, d, "move");
+                      if (it.event && movable) startItemDrag(ev, it, d, "move");
                     }}
                     onMouseEnter={(ev) => !drag && hoverOn(it, ev.currentTarget)}
                     onMouseLeave={hoverOff}
-                    onClick={(ev) => !editable(it) && open(it, undefined, ev.currentTarget.getBoundingClientRect())}
+                    onClick={(ev) => (!editable(it) || !movable) && open(it, undefined, ev.currentTarget.getBoundingClientRect())}
                     onKeyDown={(ev) => it.event && ev.key === "Enter" && open(it)}
                   >
                     <b>
@@ -1113,11 +1135,11 @@ function WeekView({
                     </b>
                     {(h >= 40 || dragging) && (
                       <small className={dragging ? "cal-ev-time-live" : undefined}>
-                        {hm(ps)}–{hm(pe)}
+                        {c.cut ? spanText(new Date(it.start), endOf(it)) : `${hm(ps)}–${hm(pe)}`}
                       </small>
                     )}
                     {rec && <i className={`cal-ev-mark${live ? " live" : ""}`} title={live ? "記録中" : "記録あり"} aria-label={live ? "記録中" : "記録あり"} />}
-                    {editable(it) && (
+                    {editable(it) && movable && (
                       <>
                         <span className="cal-ev-resize top" aria-hidden="true" title="ドラッグで始まりを変える" onMouseDown={(ev) => startItemDrag(ev, it, d, "resize-top")} />
                         <span className="cal-ev-resize" aria-hidden="true" title="ドラッグで終わりを変える" onMouseDown={(ev) => startItemDrag(ev, it, d, "resize")} />
