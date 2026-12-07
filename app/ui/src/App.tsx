@@ -132,7 +132,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   return (
     <div className="app">
       <nav className={`nav${compact ? " compact" : ""}`} aria-label="メインメニュー">
-        {compact ? <BrandMark /> : <BrandLogo className="nav-brand" />}
+        {/* 17.59 ロゴを押すとカレンダー */}
+        <a className="nav-logo" href={href({ name: "calendar" })} title="カレンダーを開く" aria-label="myrec（カレンダーを開く）">
+          {compact ? <BrandMark /> : <BrandLogo className="nav-brand" />}
+        </a>
         <a className="nav-item" href={href({ name: "home" })} aria-current={inMeetings ? "page" : undefined} title={tip("会議")}>
           <NavIcon d="M4 5h16M4 10h16M4 15h10M4 20h7" />
           <span className="nav-label">会議</span>
