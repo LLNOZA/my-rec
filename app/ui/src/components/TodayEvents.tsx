@@ -1,5 +1,6 @@
+import { JoinChooser } from "./JoinChooser";
 import { useEffect, useState } from "react";
-import { api, errorMessage, on } from "../api";
+import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarEvent } from "../types";
 import { hm, isMeet, joinAccount, joinUrl } from "../format";
 import { href, navigate } from "../router";
@@ -101,9 +102,9 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                   </span>
                   <span className="event-actions">
                     {e.url && (
-                      <a className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} target="_blank" rel="noreferrer" title={joinAs ? `${joinAs} で入る` : e.url}>
+                      <JoinChooser className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} title={joinAs ? `${joinAs} で入る` : e.url} onRecord={isWeb ? undefined : (bot) => void start(e, bot)}>
                         参加する
-                      </a>
+                      </JoinChooser>
                     )}
                     <button type="button" className="btn btn-sm" aria-expanded={prepFor === e.id} onClick={() => setPrepFor((x) => (x === e.id ? null : e.id))} title="会議の前に、議題と前提条件を書く">
                       議題・前提

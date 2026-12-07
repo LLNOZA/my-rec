@@ -644,6 +644,17 @@ async fn prep_file_ai(core: State<'_, Arc<Core>>, key: String, file_id: String, 
 async fn prep_file_remove(core: State<'_, Arc<Core>>, key: String, file_id: String) -> R<Value> {
     core.inner().remove_prep_file(&key, &file_id).await.map_err(e)
 }
+/// 外のページ（会議に参加・Google カレンダーで開く・メモのリンク）を、ふだんのブラウザで開く。
+/// アプリの窓は新しいタブ（target="_blank"）を開けず、押しても何も起きなかった
+#[tauri::command]
+fn open_external(url: String) -> R<()> {
+    let ok = ["https://", "http://", "mailto:", "tel:"].iter().any(|p| url.starts_with(p));
+    if !ok || url.chars().any(|c| c.is_control()) {
+        return Err("開けない URL です".into());
+    }
+    std::process::Command::new("open").arg(&url).spawn().map_err(|x| x.to_string())?;
+    Ok(())
+}
 /// 17.37 資料をふだんのブラウザで開く（期限つきの URL）
 #[tauri::command]
 async fn prep_file_open(core: State<'_, Arc<Core>>, file_id: String) -> R<()> {
@@ -1093,6 +1104,7 @@ fn main() {
             prep_file_ai,
             prep_file_remove,
             prep_file_open,
+            open_external,
             undo_term_fixes,
             capture_src,
             refresh_issues,
