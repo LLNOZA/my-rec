@@ -1482,6 +1482,9 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 @media (max-width: 1100px) {
   .cal-side-toggle { display: inline-flex; }
   .cal-page.with-side:not(.side-open) .cal-side { display: none; }
+  /* 開いたときは、月の表と一覧を上に、予定の表をその下に（重ねない）。一覧は長ければ中で送る */
+  .cal-page.fill.side-open .cal-shell { grid-template-rows: auto minmax(0, 1fr); }
+  .cal-page.side-open .cal-side { max-height: 45dvh; overflow-y: auto; }
 }
 /* 17.39 日：題名と時刻を大きく、場所なども出す */
 .cal-page.day .cal-week-day { flex-direction: row; gap: 8px; justify-content: center; }

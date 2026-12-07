@@ -534,7 +534,7 @@ export function CalSidebar({
                   return (
                     <div
                       key={c.id}
-                      className={`cal-side-row${on ? "" : " off"}${main ? " main" : ""}`}
+                      className={`cal-side-row${on ? "" : " off"}${main ? " is-main" : ""}`}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setColorFor(c.id);
