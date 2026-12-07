@@ -31,6 +31,8 @@ export interface MacState {
   setAccountOrder: (ids: string[]) => void;
   /** 書いた予定を、読み直しを待たずに画面へ（動かす・伸ばす・直す・消す） */
   patchEvent: (id: string, next: Partial<MacEvent> | null) => void;
+  /** 作った・直した予定を、読み直しを待たずに表へ置く（なければ足す） */
+  upsertEvent: (ev: MacEvent) => void;
   hidden: Set<string>;
   events: MacEvent[];
   reason: string | null;
@@ -195,12 +197,16 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     macEventsCache.clear();
     patchEventNow(id, next);
   };
+  const upsertEvent = (ev: MacEvent) => {
+    macEventsCache.clear();
+    setEvents((l) => (l.some((x) => x.id === ev.id) ? l.map((x) => (x.id === ev.id ? ev : x)) : [...l, ev]));
+  };
   const patchEventNow = (id: string, next: Partial<MacEvent> | null) => setEvents((l) => (next === null ? l.filter((x) => x.id !== id) : l.map((x) => (x.id === id ? { ...x, ...next } : x))));
   // いちど読み終えたら、期間を移っても表を消さない（横スクロールで次の期間へ移るとき、読み込み中の表示を挟まない）
   const everLoaded = useRef(false);
   if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
   const loaded = !enabled || everLoaded.current;
-  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
+  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
 }
 
 /** カレンダーの色を選ぶ（Google カレンダー・Notion と同じく、決まった色から選ぶか、好きな色を選ぶ） */
@@ -584,6 +590,7 @@ export function EventPanel({
   onStep,
   onCreated,
   onPatched,
+  onSaved,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -605,6 +612,8 @@ export function EventPanel({
   onCreated?: (calendarId: string) => void;
   /** 17.53 読み直しを待たずに、表の予定を直す（色を変えたとき） */
   onPatched?: (id: string, next: Partial<MacEvent>) => void;
+  /** 保存できた予定（作った・直した）。表に置いた区切りが、読み直すまで消えないように。gone は消えた元の予定 */
+  onSaved?: (ev: MacEvent, gone?: string) => void;
 }) {
   const isNew = !event.id;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
@@ -780,6 +789,7 @@ export function EventPanel({
         const guests = e.attendees.filter((a) => a.email && !a.self);
         const made = await api.saveEvent(isGoogle ? { ...copy, attendees: guests, addMeet: !!(e.addMeet || e.meet) } : { ...copy, url: e.url ?? e.meet ?? "" }, send, "this");
         if (!isGoogle && e.color && made?.id) await api.setEventColor(made.id, e.color).catch(() => {});
+        const shownCopy = made?.id ? { ...e, ...made, color: e.color ?? null } : null;
         try {
           await api.deleteEvent(event.id, event.calendarId.startsWith("g:") ? (send ?? "none") : undefined, "this");
         } catch (err) {
@@ -788,6 +798,7 @@ export function EventPanel({
           return;
         }
         toast(`「${cal?.account ?? ""}」へ移しました`);
+        if (shownCopy) onSaved?.(shownCopy, event.id);
         onClose();
         return;
       }
@@ -797,6 +808,9 @@ export function EventPanel({
         if (id) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
       }
       toast(isNew ? "予定を作りました" : switched ? "カレンダーを移しました" : "予定を直しました");
+      // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
+      const id = saved?.id || e.id;
+      if (id) onSaved?.({ ...e, ...saved, id, color: e.color ?? null }, id !== event.id && event.id ? event.id : undefined);
       if (isNew) onCreated?.(e.calendarId);
       onClose();
     } catch (err) {

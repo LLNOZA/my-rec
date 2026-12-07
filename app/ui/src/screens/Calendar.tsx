@@ -340,6 +340,10 @@ export function CalendarScreen({ day }: { day?: string }) {
               anchor={selected.anchor}
               onClose={() => setSelected(null)}
               onPatched={(id, next) => mac.patchEvent(id, next)}
+              onSaved={(ev, gone) => {
+                if (gone) mac.patchEvent(gone, null);
+                mac.upsertEvent(ev);
+              }}
               onCreated={(id) => {
                 // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
                 if (mac.primary !== id) mac.setPrimary(id);
