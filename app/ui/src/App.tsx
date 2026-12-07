@@ -136,6 +136,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <a className="nav-logo" href={href({ name: "calendar" })} title="カレンダーを開く" aria-label="myrec（カレンダーを開く）">
           {compact ? <BrandMark /> : <BrandLogo className="nav-brand" />}
         </a>
+        <a className="nav-item" href={href({ name: "calendar" })} aria-current={screen.name === "calendar" ? "page" : undefined} title={tip("カレンダー")}>
+          <NavIcon d="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" />
+          <span className="nav-label">カレンダー</span>
+        </a>
         <a className="nav-item" href={href({ name: "home" })} aria-current={inMeetings ? "page" : undefined} title={tip("会議")}>
           <NavIcon d="M4 5h16M4 10h16M4 15h10M4 20h7" />
           <span className="nav-label">会議</span>
@@ -143,10 +147,6 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <a className="nav-item" href={href({ name: "ask" })} aria-current={screen.name === "ask" ? "page" : undefined} title={tip("AI に聞く")}>
           <NavIcon d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5" />
           <span className="nav-label">AI に聞く</span>
-        </a>
-        <a className="nav-item" href={href({ name: "calendar" })} aria-current={screen.name === "calendar" ? "page" : undefined} title={tip("カレンダー")}>
-          <NavIcon d="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" />
-          <span className="nav-label">カレンダー</span>
         </a>
         <a className="nav-item" href={href({ name: "settings" })} aria-current={screen.name === "settings" ? "page" : undefined} title={tip("設定")}>
           <NavIcon d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4" />
