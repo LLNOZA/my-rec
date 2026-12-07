@@ -72,6 +72,7 @@ final class AppModel {
     func put(_ id: String, _ c: Cached?) {
         docStore[id] = c
         uttCache[id] = nil
+        linkCache = nil
         guard var l = listCache else { return }
         if let i = l.meetings.firstIndex(where: { $0.id == id }) {
             l.meetings.remove(at: i)
@@ -89,12 +90,15 @@ final class AppModel {
     private func replaceAll(_ d: [String: Cached]) {
         docStore = d
         listCache = nil
+        linkCache = nil
         uttCache = [:]
     }
     /// 一覧（新しい順）と、一覧の行に出す中身。会議が変わるまで作り直さない（毎回すべての会議を並べ直すと重い）
     /// 会議ごとの、並べた字幕（隠したものを除く）。会議が変わるまで作り直さない
     @ObservationIgnored private var uttCache: [String: [Utterance]] = [:]
     @ObservationIgnored private var listCache: (meetings: [MeetingDoc], rows: [MeetingRowInfo])?
+    /// 予定と記録の結び付きを引く表（カレンダーが予定ごとに引く。会議が変わるまで作り直さない）
+    @ObservationIgnored private var linkCache: CalendarLinks?
     /// ファイルの書き込みは裏で（画面を止めない）。消す・書くの順を守るため 1 本に並べる
     @ObservationIgnored private lazy var writer = DocWriter(dir: docsDir)
     var syncing = false
@@ -163,6 +167,14 @@ final class AppModel {
         let ms = d.values.filter { !$0.deleted }.map { MeetingDoc(json: $0.doc) }.map { ($0, $0.startedAt) }.sorted { $0.1 > $1.1 }.map(\.0)
         let c = (ms, ms.map(MeetingRowInfo.init))
         listCache = c
+        return c
+    }
+    /// 予定と記録の結び付きの表。以前は予定を 1 つ描くたびに全部の会議を見て、始めた時刻を読み直していた（カレンダーが重かった）
+    var calendarLinks: CalendarLinks {
+        let l = list // docs を読む（会議が変われば描き直す）
+        if let c = linkCache { return c }
+        let c = CalendarLinks(l.meetings, starts: l.rows.map(\.startedAt))
+        linkCache = c
         return c
     }
     /// 並べた字幕（隠したものを除く）。画面を描くたびに全部を並べ直さない
