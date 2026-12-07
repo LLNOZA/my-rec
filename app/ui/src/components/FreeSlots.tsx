@@ -70,9 +70,10 @@ export function freeSlots(events: MacEvent[], calendars: MacCalendar[], hidden: 
 export const formatSlot = (x: { start: Date; end: Date }) =>
   `${p2(x.start.getMonth() + 1)}/${p2(x.start.getDate())} (${WD[x.start.getDay()]}) ${hm(x.start)}-${hm(x.end)}`;
 
-const KEY = "myrec.freeSlots";
+// v2：初めの時間帯を 9:00〜20:00 にした（前の版で覚えた 10:00〜18:00 を引き継がない）
+const KEY = "myrec.freeSlots.v2";
 type Saved = Pick<FreeOpts, "dayStart" | "dayEnd" | "minMin" | "skipWeekend" | "skipHoliday">;
-const DEFAULTS: Saved = { dayStart: "10:00", dayEnd: "18:00", minMin: 60, skipWeekend: true, skipHoliday: true };
+const DEFAULTS: Saved = { dayStart: "09:00", dayEnd: "20:00", minMin: 60, skipWeekend: true, skipHoliday: true };
 function loadSaved(): Saved {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || "{}") };
@@ -81,11 +82,13 @@ function loadSaved(): Saved {
   }
 }
 
-export function FreeSlotsDialog({ from, to, calendars, hidden, onClose }: { from: Date; to: Date; calendars: MacCalendar[]; hidden: Set<string>; onClose: () => void }) {
+export function FreeSlotsDialog({ calendars, hidden, onClose }: { calendars: MacCalendar[]; hidden: Set<string>; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const today = new Date();
-  const start0 = from < today ? today : from;
-  const [period, setPeriod] = useState({ from: dayKey(start0), to: dayKey(new Date(Math.max(to.getTime() - 86400000, start0.getTime()))) });
+  // 初めは明日から 2 週間（14 日）
+  const [period, setPeriod] = useState(() => {
+    const t = new Date();
+    return { from: dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1)), to: dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() + 14)) };
+  });
   const [opts, setOpts] = useState<Saved>(loadSaved);
   const [events, setEvents] = useState<MacEvent[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
