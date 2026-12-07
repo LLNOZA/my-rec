@@ -9,6 +9,7 @@ import type { CalendarItem, MacEvent } from "../types";
 import { navigate, openMeeting } from "../router";
 import { askRepeatScope, askSendUpdates, CalSidebar, EventPanel, planDelete, prefetchAround, rangeCache, useMacCalendar, type MacState } from "../components/CalendarKit";
 import { toast } from "../components/Toast";
+import { FreeSlotsDialog } from "../components/FreeSlots";
 import { askConfirm } from "../components/askConfirm";
 import { safeHref } from "../format";
 
@@ -106,6 +107,7 @@ export function CalendarScreen({ day }: { day?: string }) {
       /* */
     }
   };
+  const [freeOpen, setFreeOpen] = useState(false);
   const [selected, setSelected] = useState<{ event: MacEvent; meetingId: string | null; anchor: DOMRect | null } | null>(null);
   useEffect(() => {
     if (isWeb) return;
@@ -296,12 +298,18 @@ export function CalendarScreen({ day }: { day?: string }) {
           ))}
         </div>
         {view !== "list" && <span className="muted small cal-count">{items ? `${shown.filter((i) => { const t = new Date(i.start); return t >= range.from && t < range.to; }).length}件` : ""}</span>}
+        {view !== "list" && mac.calendars && (
+          <button type="button" className="btn btn-sm cal-free-btn" onClick={() => setFreeOpen(true)} title="表示しているカレンダーをすべて合わせて、空いている日時を出す">
+            空き日程
+          </button>
+        )}
         {view !== "list" && (
           <button type="button" className="btn btn-sm cal-side-toggle" aria-expanded={sideOpen} onClick={() => setSideOpen((o) => !o)}>
             {sideOpen ? "月とカレンダーを閉じる" : "月・カレンダーを選ぶ"}
           </button>
         )}
       </div>
+      {freeOpen && mac.calendars && <FreeSlotsDialog from={range.from} to={range.to} calendars={mac.calendars} hidden={mac.hidden} onClose={() => setFreeOpen(false)} />}
       {view === "list" ? (
         <ListMode query={query} tick={tick} open={open} />
       ) : (

@@ -1309,6 +1309,21 @@ html.call-window, html.call-window body, html.call-window #root { background: tr
 .cal-rsvp.tentative { background: #e0a400; }
 .cal-rsvp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 dialog.send-ask { width: min(460px, calc(100vw - 32px)); }
+/* 17.56 空き日程 */
+dialog.free-slots { width: min(520px, calc(100vw - 32px)); }
+dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-height: 20px; }
+.free-form { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+.free-field { display: grid; grid-template-columns: 88px 1fr; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+.free-field select { width: auto; justify-self: start; }
+.free-pair { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.free-pair .input { flex: 1; min-width: 0; }
+.free-checks { display: flex; gap: 20px; padding-left: 96px; font-size: 14px; }
+.free-checks label { display: inline-flex; align-items: center; gap: 6px; }
+.free-out { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, monospace); font-size: 14px; line-height: 22px; resize: vertical; margin-bottom: 16px; }
+@media (max-width: 520px) {
+  .free-field { grid-template-columns: 1fr; }
+  .free-checks { padding-left: 0; }
+}
 .cal-side-row { position: relative; }
 .cal-side-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
 .cal-star { border: 0; background: none; color: var(--ink-muted); cursor: pointer; font-size: 13px; width: 22px; height: 22px; border-radius: 6px; flex: none; opacity: 0; }
