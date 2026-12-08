@@ -37,8 +37,12 @@ export function freeSlots(events: MacEvent[], calendars: MacCalendar[], hidden: 
   const shown = events.filter((e) => !hidden.has(e.calendarId));
   const holidays = new Set<string>();
   for (const e of shown) if (e.allDay && isHolidayCal(cal.get(e.calendarId))) for (let d = new Date(e.start); d < new Date(e.end); d.setDate(d.getDate() + 1)) holidays.add(dayKey(d));
+  // 同じ予定（ほかのアカウント・Mac のカレンダーにも入っている会議など）は、カレンダーの表と同じく 1 つとみなす。
+  // どれか 1 つでも「空き」・「不参加」にしてあれば、ふさがっていない（以前は、ほかの写しが「予定あり」のままだとふさがっていた）
+  const key = (e: MacEvent) => `${e.uid || e.title}\u0000${e.start}\u0000${e.end}`;
+  const freed = new Set(shown.filter((e) => e.busy === false || e.myResponse === "declined").map(key));
   const busy = shown
-    .filter((e) => e.busy !== false && e.myResponse !== "declined" && !isHolidayCal(cal.get(e.calendarId)) && (!e.allDay || e.busy === true))
+    .filter((e) => !freed.has(key(e)) && !isHolidayCal(cal.get(e.calendarId)) && (!e.allDay || e.busy === true))
     .map((e) => ({ s: new Date(e.start).getTime(), e: new Date(e.end).getTime() }))
     .filter((x) => x.e > x.s)
     .sort((a, b) => a.s - b.s);
