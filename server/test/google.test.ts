@@ -280,3 +280,31 @@ test("Google：繰り返しの予定の「この予定」「これ以降」「�
     await c.close();
   }
 });
+
+test("Google：予定を読むときは、カレンダーの一覧を 2 分使い回し、トークンの更新はカレンダーが何個あっても 1 回", async () => {
+  const g = fakeGoogle();
+  const c = await setup({ env: { RECALL_MODE: "mock" }, googleFetch: g.f, fakeClock: true });
+  try {
+    await c.req("PUT", "/v1/config", { googleClientId: "123-abc.apps.googleusercontent.com", googleClientSecret: "GOCSPX-abcdefghijklmnop" });
+    const st = new URL((await c.req("POST", "/v1/google/connect", {})).json.url).searchParams.get("state")!;
+    await connectVia(c.base, "c1", st);
+    const q = "/v1/google/events?start=2026-12-01T00:00:00Z&end=2026-12-08T00:00:00Z";
+    const lists = () => g.calls.filter((x) => x.url.includes("/users/me/calendarList")).length;
+    const refreshes = () => g.calls.filter((x) => x.url.startsWith("https://oauth2.googleapis.com/token") && x.body?.grant_type === "refresh_token").length;
+    // 一覧の画面で読む → 予定はその一覧を使う
+    assert.equal((await c.req("GET", "/v1/google/calendars")).json.calendars.length, 2);
+    const n0 = lists();
+    const e1 = await c.req("GET", q);
+    assert.equal(e1.json.events.length, 2);
+    await c.req("GET", q);
+    assert.equal(lists(), n0, "2 分以内は一覧を聞き直さない");
+    // 2 分すぎたら聞き直す。トークンも切れているが、2 つのカレンダーを同時に読んでも更新は 1 回
+    c.clock.t += 2 * 3600_000;
+    const r0 = refreshes();
+    assert.equal((await c.req("GET", q)).json.events.length, 2);
+    assert.equal(lists(), n0 + 1);
+    assert.equal(refreshes(), r0 + 1, "更新は 1 回にまとめる");
+  } finally {
+    await c.close();
+  }
+});

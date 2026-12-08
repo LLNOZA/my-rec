@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, MacEvent } from "../types";
 import { navigate, openMeeting } from "../router";
-import { askRepeatScope, askSendUpdates, CalSidebar, EventPanel, planDelete, prefetchAround, rangeCache, useMacCalendar, type MacState } from "../components/CalendarKit";
+import { askRepeatScope, askSendUpdates, cacheGet, cachePut, CalSidebar, EventPanel, planDelete, prefetchAround, rangeCache, useMacCalendar, type MacState } from "../components/CalendarKit";
 import { toast } from "../components/Toast";
 import { FreeSlotsDialog } from "../components/FreeSlots";
 import { askConfirm } from "../components/askConfirm";
@@ -37,7 +37,13 @@ const weekStart = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
 const hm = (d: Date) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;
 const HOUR_PX = 48;
 /** 読んだ期間の会議（記録）を覚えておく（週を移ったとき、すぐ出す） */
-const meetingsCache = rangeCache<CalendarItem[]>();
+const meetingsCache = rangeCache<CalendarItem>(
+  (m) => {
+    const s = Date.parse(m.start);
+    return [s, m.end ? Date.parse(m.end) : s + (m.durationMin ?? 0) * 60_000];
+  },
+  (m) => `${m.id}|${m.start}`,
+);
 
 /** 日をまたぐ予定の時刻（12/9 17:00–12/10 2:00） */
 function spanText(s: Date, e: Date): string {
@@ -145,7 +151,7 @@ export function CalendarScreen({ day }: { day?: string }) {
   useEffect(
     () =>
       on("meeting_changed", () => {
-        meetingsCache.clear();
+        meetingsCache.weeks.clear();
         setTick((t) => t + 1);
       }),
     [],
@@ -154,6 +160,9 @@ export function CalendarScreen({ day }: { day?: string }) {
   // 17.20 選んでいる予定を Delete（Backspace）で消す。文字を打っている所・確認の画面が出ているときは何もしない
   const selRef = useRef(selected);
   selRef.current = selected;
+  // mac は描くたびに作り直されるので、入れ物から読む（キーの見張りを描くたびに付け直さない）
+  const macRef = useRef(mac);
+  macRef.current = mac;
   useEffect(() => {
     const key = (x: KeyboardEvent) => {
       if (x.key !== "Delete" && x.key !== "Backspace") return;
@@ -163,6 +172,7 @@ export function CalendarScreen({ day }: { day?: string }) {
       if (!sel || !sel.event.id || !sel.event.writable) return;
       x.preventDefault();
       const ev = sel.event;
+      const mac = macRef.current;
       void (async () => {
         const plan = await planDelete(ev, mac.calendars?.find((c) => c.id === ev.calendarId)?.account);
         if (!plan) return;
@@ -171,7 +181,6 @@ export function CalendarScreen({ day }: { day?: string }) {
         api.deleteEvent(ev.id, plan.send, plan.scope).then(
           () => {
             toast("予定を消しました");
-            mac.reload();
           },
           (err) => {
             toast(`消せませんでした：${errorMessage(err)}`);
@@ -182,20 +191,25 @@ export function CalendarScreen({ day }: { day?: string }) {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [mac]);
+  }, []);
 
   useEffect(() => {
     if (view === "list") return; // リストは ListMode が自分で読む
     let alive = true;
     // 覚えていれば、すぐ出す（そのあと読み直して差し替える）。前後の期間も裏で読んでおく
-    const key = `${range.fetchFrom.toISOString()}|${range.fetchTo.toISOString()}`;
-    const hit = meetingsCache.get(key);
+    const hit = cacheGet(meetingsCache, range.fetchFrom, range.fetchTo);
     // 週の表は、読み直すあいだも前の中身を出しておく（表を消さない）
     setItems((prev) => (hit ? hit.data : grid && prev ? prev : null));
     const load = (f: Date, t: Date) => api.listCalendar(f.toISOString(), t.toISOString());
+    // 1 分以内に読んだ週ばかりなら読み直さない（会議が変われば meeting_changed で捨てる）
+    if (hit?.fresh) {
+      setError(null);
+      prefetchAround(meetingsCache, range.fetchFrom, range.fetchTo, load);
+      return;
+    }
     load(range.fetchFrom, range.fetchTo).then(
       (l) => {
-        meetingsCache.set(key, { at: Date.now(), data: l });
+        cachePut(meetingsCache, range.fetchFrom, range.fetchTo, l);
         if (!alive) return;
         setItems(l);
         setError(null);
@@ -350,7 +364,7 @@ export function CalendarScreen({ day }: { day?: string }) {
               accountOrder={mac.accountOrder}
               meetingId={selected.meetingId}
               meetings={(items ?? []).filter((x) => x.source === "myrec")}
-              onLinked={() => (meetingsCache.clear(), setTick((t) => t + 1))}
+              onLinked={() => (meetingsCache.weeks.clear(), setTick((t) => t + 1))}
               anchor={selected.anchor}
               onClose={() => setSelected(null)}
               onPatched={(id, next) => mac.patchEvent(id, next)}
@@ -504,7 +518,9 @@ function ListView({ items, open }: { items: CalendarItem[]; open: (it: CalendarI
   const byDay = new Map<string, CalendarItem[]>();
   for (const it of items) {
     const k = dayKey(new Date(it.start));
-    byDay.set(k, [...(byDay.get(k) ?? []), it]);
+    const l = byDay.get(k);
+    if (l) l.push(it);
+    else byDay.set(k, [it]);
   }
   const today = dayKey(new Date());
   // 会議のある日だけを、新しい日から並べる（今日は会議がなくても出す）
@@ -570,7 +586,9 @@ function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: st
   const byKey = new Map<string, MacEvent[]>();
   for (const e of all) {
     const k = `${e.uid || e.title}\u0000${e.start}\u0000${e.end}`;
-    byKey.set(k, [...(byKey.get(k) ?? []), e]);
+    const g = byKey.get(k);
+    if (g) g.push(e);
+    else byKey.set(k, [e]);
   }
   // メインのカレンダー > メインと同じアカウント > 自分が主催 > 書き込める
   const primaryAccount = primary ? calOf.get(primary)?.account : undefined;
@@ -585,8 +603,16 @@ function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: st
   const used = new Set<string>();
   const out: CalendarItem[] = [];
   // 17.18 結び付け：まず記録に書いた予定（予定から始めた・あとから紐付けた）。それがない記録だけ、予定の時間の中で始めたものを結び付ける
-  const ids = (e: MacEvent) => [e.id, ...all.filter((x) => x !== e && (x.uid ? x.uid === e.uid : false)).map((x) => x.id)];
-  const linkedTo = (m: CalendarItem, e: MacEvent) => !!m.link && !m.link.detached && ((!!m.link.uid && m.link.uid === e.uid) || (!!m.link.id && ids(e).includes(m.link.id)));
+  // 同じ uid の予定の id（予定ごとに全件を探していたので、先にまとめておく）
+  const idsByUid = new Map<string, Set<string>>();
+  for (const x of all) {
+    if (!x.uid) continue;
+    const set = idsByUid.get(x.uid);
+    if (set) set.add(x.id);
+    else idsByUid.set(x.uid, new Set([x.id]));
+  }
+  const hasId = (e: MacEvent, id: string) => id === e.id || (!!e.uid && !!idsByUid.get(e.uid)?.has(id));
+  const linkedTo = (m: CalendarItem, e: MacEvent) => !!m.link && !m.link.detached && ((!!m.link.uid && m.link.uid === e.uid) || (!!m.link.id && hasId(e, m.link.id)));
   for (const e of events) {
     const s = new Date(e.start).getTime();
     const en = new Date(e.end).getTime();
@@ -736,8 +762,30 @@ function WeekView({
   shiftRef.current = onShift;
   // 24 時間以上続く時刻つきの予定は、Google と同じく終日の段に帯で出す（時刻の表を突き抜けないように）
   const long = (i: CalendarItem) => !i.event?.allDay && endOf(i).getTime() - new Date(i.start).getTime() >= 24 * 3600000;
-  const items = all.filter((i) => !i.event?.allDay && !long(i));
-  const allDay = all.filter((i) => i.event?.allDay || long(i));
+  const items = useMemo(() => all.filter((i) => !i.event?.allDay && !long(i)), [all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allDay = useMemo(() => all.filter((i) => i.event?.allDay || long(i)), [all]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 日ごとの予定と並べ方。ドラッグ・ホバー・時計で描き直すたびに 3 週分を数え直していたので、予定か期間が変わったときだけ数える
+  const perDay = useMemo(() => {
+    const m = new Map<string, { list: CalendarItem[]; clips: Map<CalendarItem, { s: Date; e: Date; cut: boolean }>; place: ReturnType<typeof layout> }>();
+    for (let k = 0; k < span * 3; k++) {
+      const d = addDays(from, k - span);
+      // 日をまたぐ予定は、またいだ日にも出す（その日の 0:00〜24:00 に切って描く）
+      const d0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const d1 = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      const clips = new Map<CalendarItem, { s: Date; e: Date; cut: boolean }>();
+      const list: CalendarItem[] = [];
+      for (const i of items) {
+        const st = new Date(i.start).getTime();
+        const en = endOf(i).getTime();
+        if (!((st >= d0 && st < d1) || (st < d0 && en > d0))) continue;
+        list.push(i);
+        clips.set(i, { s: new Date(Math.max(st, d0)), e: new Date(Math.min(en, d1)), cut: st < d0 || en > d1 });
+      }
+      const place = layout(list.map((i) => ({ ...i, start: clips.get(i)!.s.toISOString(), end: clips.get(i)!.e.toISOString() })));
+      m.set(dayKey(d), { list, clips, place });
+    }
+    return m;
+  }, [items, from.getTime(), span]); // eslint-disable-line react-hooks/exhaustive-deps
   const [drag, setDrag] = useState<Drag | null>(null);
   // 17.19 カーソルを合わせたら詳細（少し待ってから出す。ドラッグ中は出さない）
   const [hover, setHover] = useState<{ it: CalendarItem; rect: DOMRect } | null>(null);
@@ -775,12 +823,15 @@ function WeekView({
       if (!d) return;
       if (d.kind === "new") {
         const col = document.querySelector<HTMLElement>(`[data-day="${dayKey(d.day)}"]`);
-        if (col) setDrag({ ...d, b: snap(minOf(e, col)) });
+        if (!col) return;
+        const b = snap(minOf(e, col));
+        // 15 分の目盛りが変わらないうちは描き直さない（マウスが動くたびに 3 週分を描き直していた）
+        if (b !== d.b) setDrag({ ...d, b });
       } else {
         const dy = snap(((e.clientY - d.y0) / HOUR_PX) * 60);
         const dDays = d.kind === "move" && colW.current ? Math.round((e.clientX - d.x0) / colW.current) : 0;
         const moved = d.moved || Math.abs(e.clientY - d.y0) > 4 || Math.abs(e.clientX - d.x0) > 4;
-        setDrag({ ...d, dy, dDays, moved });
+        if (dy !== d.dy || dDays !== d.dDays || moved !== d.moved) setDrag({ ...d, dy, dDays, moved });
       }
     };
     const up = () => {
@@ -828,8 +879,8 @@ function WeekView({
         mac?.patchEvent(ev.id, { start: new Date(ns).toISOString(), end: new Date(ne).toISOString() });
         api.saveEvent({ id: ev.id, start: new Date(ns).toISOString(), end: new Date(ne).toISOString() }, send, scope).then(
           () => {
+            // 読み直しは、コアが出す calendar_changed がする（ここでも読むと二重になる）
             toast(`${new Date(ns).getMonth() + 1}/${new Date(ns).getDate()} ${hm(new Date(ns))}〜${hm(new Date(ne))} に動かしました`);
-            mac?.reload();
           },
           (err) => {
             mac?.patchEvent(ev.id, before);
@@ -1035,19 +1086,8 @@ function WeekView({
           ))}
         </div>
         {strip.map((d) => {
-          // 日をまたぐ予定は、またいだ日にも出す（その日の 0:00〜24:00 に切って描く）
-          const d0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-          const d1 = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-          const list = items.filter((i) => {
-            const st = new Date(i.start).getTime();
-            return (st >= d0 && st < d1) || (st < d0 && endOf(i).getTime() > d0);
-          });
-          const clip = (i: CalendarItem) => {
-            const st = new Date(i.start).getTime();
-            const en = endOf(i).getTime();
-            return { s: new Date(Math.max(st, d0)), e: new Date(Math.min(en, d1)), cut: st < d0 || en > d1 };
-          };
-          const place = layout(list.map((i) => ({ ...i, start: clip(i).s.toISOString(), end: clip(i).e.toISOString() })));
+          const { list, clips, place } = perDay.get(dayKey(d))!;
+          const clip = (i: CalendarItem) => clips.get(i)!;
           const gut = canWrite ? CREATE_GUTTER_PX : 0;
           const isToday = dayKey(d) === todayKey;
           return (
@@ -1162,7 +1202,9 @@ function MonthView({ anchor, from, items, open, selected }: { anchor: Date; from
   const byDay = new Map<string, CalendarItem[]>();
   for (const it of items) {
     const k = dayKey(new Date(it.start));
-    byDay.set(k, [...(byDay.get(k) ?? []), it]);
+    const l = byDay.get(k);
+    if (l) l.push(it);
+    else byDay.set(k, [it]);
   }
   const today = dayKey(new Date());
   const list = (byDay.get(sel) ?? []).sort((a, b) => a.start.localeCompare(b.start));

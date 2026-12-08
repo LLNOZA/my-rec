@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InlineTitle } from "../components/InlineTitle";
 import { api, errorMessage, isWeb, on } from "../api";
 import { GapRow } from "./Detail";
@@ -21,6 +21,50 @@ import { TermButton, useTermFixToasts } from "../components/TermFix";
 import { PrepBox } from "../components/Prep";
 
 const sortUtts = (list: Utterance[]) => [...list].sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
+const uttOrder = (a: Utterance, b: Utterance) => a.startMs - b.startMs || a.id.localeCompare(b.id);
+/** 字幕を 1 つ足す・差し替える。新しいものは末尾に付けるだけ（毎回、全部を並べ直していた） */
+function putUtt(list: Utterance[], u: Utterance): Utterance[] {
+  const i = list.findIndex((x) => x.id === u.id);
+  if (i >= 0) {
+    const old = list[i];
+    if (old.startMs === u.startMs) {
+      const next = list.slice();
+      next[i] = u;
+      return next;
+    }
+    return sortUtts([...list.slice(0, i), ...list.slice(i + 1), u]);
+  }
+  const last = list[list.length - 1];
+  if (!last || uttOrder(last, u) <= 0) return [...list, u];
+  return sortUtts([...list, u]);
+}
+
+type CaptionBuckets = { byUtterance: Map<string, { gaps: Gap[]; captures: CaptureItem[] }>; trailingGaps: Gap[]; trailingCaptures: CaptureItem[] };
+/**
+ * 字幕の行。メモを打つ・だれかが話し始める・待ちの数が変わるたびに、全部の行を描き直していたので分けた
+ * （字幕・空白・画像が変わったときだけ描き直す）
+ */
+const LiveLog = memo(function LiveLog({ visible, buckets, startMs, mid }: { visible: Utterance[]; buckets: CaptionBuckets; startMs: number; mid: string }) {
+  const start = useMemo(() => new Date(startMs), [startMs]);
+  return (
+    <div role="log" aria-live="polite" aria-relevant="additions text">
+      {visible.map((u) => {
+        const bucket = buckets.byUtterance.get(u.id);
+        return (
+          <Fragment key={u.id}>
+            {(bucket?.gaps ?? []).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
+            {(bucket?.captures ?? []).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
+            <p className={`cap-line ${speakerTextClass(u.speaker)}`}>
+              <span className="cap-time">{clock(start, u.startMs).slice(0, 5)}</span> <b className="cap-who">{speakerLabel(u.speaker)}</b> {u.text}
+            </p>
+          </Fragment>
+        );
+      })}
+      {buckets.trailingGaps.map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
+      {buckets.trailingCaptures.map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
+    </div>
+  );
+});
 
 function useNow(intervalMs = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -169,7 +213,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     const uns = [
       on("utterance", (u) => {
         if (u.meetingId !== mid) return;
-        setUtts((list) => sortUtts([...list.filter((x) => x.id !== u.id), u]));
+        setUtts((list) => putUtt(list, u));
       }),
       on("gap", (e) => e.meetingId === mid && setGaps((g) => [...g.filter((x) => x.startMs !== e.gap.startMs), e.gap].sort((a, b) => a.startMs - b.startMs))),
       on("speaking", (e) => e.meetingId === mid && setSpeaking((s) => ({ ...s, [e.speaker]: e.active }))),
@@ -471,22 +515,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             body: (
               <div className="captions captions-side">
                 <div className="captions-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} aria-label="字幕の一覧">
-                  <div role="log" aria-live="polite" aria-relevant="additions text">
-                    {visible.map((u) => {
-                      const bucket = captionBuckets.byUtterance.get(u.id);
-                      return (
-                        <Fragment key={u.id}>
-                          {(bucket?.gaps ?? []).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
-                          {(bucket?.captures ?? []).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
-                          <p className={`cap-line ${speakerTextClass(u.speaker)}`}>
-                            <span className="cap-time">{clock(start, u.startMs).slice(0, 5)}</span> <b className="cap-who">{speakerLabel(u.speaker)}</b> {u.text}
-                          </p>
-                        </Fragment>
-                      );
-                    })}
-                    {captionBuckets.trailingGaps.map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
-                    {captionBuckets.trailingCaptures.map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
-                  </div>
+                  <LiveLog visible={visible} buckets={captionBuckets} startMs={start.getTime()} mid={mid} />
                   {transcribing &&
                     speakers.map((s) => (
                       <p className="cap-line muted" key={`sp-${s}`} aria-hidden="true">

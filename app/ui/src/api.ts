@@ -89,7 +89,8 @@ function allMeetingsForCalendar(): Promise<MeetingSummary[]> {
     calWatch = true;
     on("meeting_changed", () => { calMeetings = null; });
   }
-  if (!calMeetings || Date.now() - calMeetings.at > 2000) {
+  // 会議が変われば meeting_changed で捨てるので、長めに使い回す（2 秒ごとに全会議を読み直していた）
+  if (!calMeetings || Date.now() - calMeetings.at > 60_000) {
     const p = call<MeetingSummary[]>("list_meetings", {});
     calMeetings = { at: Date.now(), p };
     p.catch(() => { if (calMeetings?.p === p) calMeetings = null; });
@@ -159,7 +160,7 @@ export const api = {
   saveServerConfig: (input: { openaiApiKey?: string | null; anthropicApiKey?: string | null; recallApiKey?: string | null; recallWebhookSecret?: string | null; recallRegion?: string; googleClientId?: string | null; googleClientSecret?: string | null }) =>
     call<ServerConfig>("save_server_config", { input }),
   testRecall: () => call<{ ok: boolean; message: string }>("test_recall"),
-  /** 9章：カレンダー（期間内の会議。CRM につないでいれば CRM の予定も） */
+  /** 9章：カレンダー（期間内の会議） */
   listCalendar: async (from: string, to: string): Promise<CalendarItem[]> => {
     const ms = await allMeetingsForCalendar();
     const f = Date.parse(from), t = Date.parse(to);
@@ -186,10 +187,7 @@ export const api = {
         state: "ready",
         link: m.calendarEvent ?? null,
       }));
-    const crm = await call<CalendarItem[]>("list_crm_events", { from, to }).catch(() => [] as CalendarItem[]);
-    // 取り込み済みの CRM の予定は、myrec の会議と重ねない
-    const linked = new Set(crm.map((c) => c.meetingId).filter(Boolean));
-    return [...mine.filter((m) => !linked.has(m.id)), ...crm];
+    return mine;
   },
   /** 9章：録画・音声の再生用 URL（なければ null） */
   mediaUrl: (meetingId: string, ref: MediaRef) => call<string | null>("media_url", { meetingId, media: ref }).catch(() => (ref.url ?? null)),

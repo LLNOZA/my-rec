@@ -86,6 +86,19 @@ function dec(id: string): string[] {
   return id.slice(2).split("|").map(decodeURIComponent);
 }
 
+/** アカウントごとのトークン更新。同時に何本も読むとき（カレンダーごとに読む）、更新を 1 回にまとめる。DB（＝サーバー）ごと */
+const refreshing = new WeakMap<object, Map<string, Promise<{ token: string; exp: number }>>>();
+type CalList = Awaited<ReturnType<Google["calendars"]>>;
+/** 予定を読むときに使うカレンダーの一覧。2 分だけ覚える（予定を読むたびに、全アカウントの一覧を Google に聞いていた）。
+ * カレンダーの一覧の画面（/v1/google/calendars）は毎回 Google に聞き、ここも新しくする */
+const calCache = new WeakMap<object, Map<string, { at: number; v: CalList }>>();
+const CAL_TTL_MS = 2 * 60_000;
+function mapOf<V>(w: WeakMap<object, Map<string, V>>, db: object): Map<string, V> {
+  let m = w.get(db);
+  if (!m) w.set(db, (m = new Map()));
+  return m;
+}
+
 export class Google {
   private db: SqlDb;
   private creds: () => GoogleCreds | null;
@@ -168,6 +181,7 @@ export class Google {
         .prepare("INSERT INTO google_accounts (id, user_id, email, refresh_token, access_token, access_exp, broken, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)")
         .run(randomBytes(9).toString("base64url"), row.user_id, email, refresh, t.access_token, exp, nowIso, nowIso);
     }
+    mapOf(calCache, this.db).delete(row.user_id);
     return email;
   }
 
@@ -181,6 +195,7 @@ export class Google {
     // Google 側の許可も取り消す（失敗しても、こちらの記録は消す）
     await this.f(REVOKE_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: a.refresh_token }) }).catch(() => null);
     this.db.prepare("DELETE FROM google_accounts WHERE id = ? AND user_id = ?").run(id, userId);
+    mapOf(calCache, this.db).delete(userId);
   }
 
   private account(userId: string, id: string): AccountRow {
@@ -192,6 +207,19 @@ export class Google {
   /** 使えるアクセストークン（切れていたら更新する） */
   private async token(a: AccountRow): Promise<string> {
     if (a.access_token && a.access_exp && a.access_exp > this.now() + 60_000) return a.access_token;
+    const m = mapOf(refreshing, this.db);
+    let p = m.get(a.id);
+    if (!p) {
+      p = this.refresh(a).finally(() => m.delete(a.id));
+      m.set(a.id, p);
+    }
+    const r = await p;
+    a.access_token = r.token;
+    a.access_exp = r.exp;
+    return r.token;
+  }
+
+  private async refresh(a: AccountRow): Promise<{ token: string; exp: number }> {
     const c = this.need();
     const r = await this.f(TOKEN_URL, {
       method: "POST",
@@ -208,9 +236,7 @@ export class Google {
     }
     const exp = this.now() + (t.expires_in ?? 3600) * 1000;
     this.db.prepare("UPDATE google_accounts SET access_token = ?, access_exp = ?, broken = NULL WHERE id = ?").run(t.access_token, exp, a.id);
-    a.access_token = t.access_token;
-    a.access_exp = exp;
-    return t.access_token;
+    return { token: t.access_token, exp };
   }
 
   private async api<T>(a: AccountRow, method: string, path: string, body?: unknown, q?: Record<string, string>): Promise<T> {
@@ -256,7 +282,18 @@ export class Google {
         }
       }),
     );
-    return { calendars: out, errors };
+    const v = { calendars: out, errors };
+    const cache = mapOf(calCache, this.db);
+    if (errors.length) cache.delete(userId);
+    else cache.set(userId, { at: this.now(), v });
+    return v;
+  }
+
+  /** 予定を読むときのカレンダーの一覧（2 分以内に読んだものがあれば使う） */
+  private async calendarsForEvents(userId: string): Promise<CalList> {
+    const hit = mapOf(calCache, this.db).get(userId);
+    if (hit && this.now() - hit.at < CAL_TTL_MS) return hit.v;
+    return this.calendars(userId);
   }
 
   /** 期間の予定（つないだアカウントの全カレンダー。隠すのは端末の側） */
@@ -264,7 +301,7 @@ export class Google {
     if (Number.isNaN(Date.parse(start)) || Number.isNaN(Date.parse(end)) || Date.parse(end) <= Date.parse(start) || Date.parse(end) - Date.parse(start) > 100 * 86400_000) {
       throw new HttpError(400, "bad_range", "期間が正しくありません（100 日まで）");
     }
-    const cals = calendarIds?.length ? calendarIds.map((id) => ({ id, writable: true })) : (await this.calendars(userId)).calendars;
+    const cals = calendarIds?.length ? calendarIds.map((id) => ({ id, writable: true })) : (await this.calendarsForEvents(userId)).calendars;
     const out: GEvent[] = [];
     const errors: { calendar: string; message: string }[] = [];
     await Promise.all(

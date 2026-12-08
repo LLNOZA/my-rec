@@ -64,39 +64,52 @@ impl Core {
     /// Google と直接つないだアカウントと同じアカウントの Mac 側のカレンダーは、二重に出ないよう除く
     pub async fn list_calendars(&self) -> Result<Value> {
         let cal_on = self.settings.read().unwrap().calendar_enabled;
+        // Mac の「カレンダー」と Google は、同時に読む（順に待っていた）
+        let mac = async {
+            if cal_on {
+                Some(self.cal_call("list_calendars", json!({}), 320).await)
+            } else {
+                None
+            }
+        };
+        let goog = async {
+            if self.bot_client().is_err() {
+                return None;
+            }
+            let a = self.google_get("/v1/google/accounts").await.ok()?;
+            let has = a["accounts"].as_array().is_some_and(|x| !x.is_empty());
+            *self.google_has_accounts.lock().unwrap() = Some(has);
+            let g = if has { Some(self.google_get("/v1/google/calendars").await) } else { None };
+            Some((a, g))
+        };
+        let (mac, goog) = tokio::join!(mac, goog);
         let mut cals: Vec<Value> = vec![];
         let mut mac_reason: Option<String> = None;
-        if cal_on {
-            match self.cal_call("list_calendars", json!({}), 320).await {
-                Ok(v) if v["authorized"] == json!(false) => mac_reason = Some("calendar_denied: カレンダーへのアクセスが許可されていません。システム設定 › プライバシーとセキュリティ › カレンダー で「myrec」をフルアクセスにしてください".into()),
-                Ok(v) => cals = v["calendars"].as_array().cloned().unwrap_or_default(),
-                Err(e) => mac_reason = Some(format!("{e:#}")),
-            }
-        } else {
-            mac_reason = Some("calendar_off: 設定の「カレンダー」をオンにすると、Mac の「カレンダー」の予定も出ます".into());
+        match mac {
+            Some(Ok(v)) if v["authorized"] == json!(false) => mac_reason = Some("calendar_denied: カレンダーへのアクセスが許可されていません。システム設定 › プライバシーとセキュリティ › カレンダー で「myrec」をフルアクセスにしてください".into()),
+            Some(Ok(v)) => cals = v["calendars"].as_array().cloned().unwrap_or_default(),
+            Some(Err(e)) => mac_reason = Some(format!("{e:#}")),
+            None => mac_reason = Some("calendar_off: 設定の「カレンダー」をオンにすると、Mac の「カレンダー」の予定も出ます".into()),
         }
         let mut google = json!({"accounts": [], "errors": [], "configured": false});
-        if self.bot_client().is_ok() {
-            if let Ok(a) = self.google_get("/v1/google/accounts").await {
-                google["configured"] = a["configured"].clone();
-                google["accounts"] = a["accounts"].clone();
-                if a["accounts"].as_array().is_some_and(|x| !x.is_empty()) {
-                    match self.google_get("/v1/google/calendars").await {
-                        Ok(g) => {
-                            google["errors"] = g["errors"].clone();
-                            let emails: Vec<String> = a["accounts"].as_array().unwrap().iter().filter_map(|x| x["email"].as_str().map(|e| e.to_lowercase())).collect();
-                            // Mac 側の同じアカウント（そのアカウントのカレンダーにメールアドレスの名前のものがある）を除く
-                            let shadow: std::collections::HashSet<String> = cals
-                                .iter()
-                                .filter(|c| c["title"].as_str().is_some_and(|t| emails.contains(&t.to_lowercase())))
-                                .filter_map(|c| c["accountId"].as_str().map(str::to_string))
-                                .collect();
-                            cals.retain(|c| !c["accountId"].as_str().is_some_and(|a| shadow.contains(a)));
-                            cals.extend(g["calendars"].as_array().cloned().unwrap_or_default());
-                        }
-                        Err(e) => google["errors"] = json!([{"account": "", "message": format!("{e:#}")}]),
-                    }
+        if let Some((a, g)) = goog {
+            google["configured"] = a["configured"].clone();
+            google["accounts"] = a["accounts"].clone();
+            match g {
+                Some(Ok(g)) => {
+                    google["errors"] = g["errors"].clone();
+                    let emails: Vec<String> = a["accounts"].as_array().unwrap().iter().filter_map(|x| x["email"].as_str().map(|e| e.to_lowercase())).collect();
+                    // Mac 側の同じアカウント（そのアカウントのカレンダーにメールアドレスの名前のものがある）を除く
+                    let shadow: std::collections::HashSet<String> = cals
+                        .iter()
+                        .filter(|c| c["title"].as_str().is_some_and(|t| emails.contains(&t.to_lowercase())))
+                        .filter_map(|c| c["accountId"].as_str().map(str::to_string))
+                        .collect();
+                    cals.retain(|c| !c["accountId"].as_str().is_some_and(|a| shadow.contains(a)));
+                    cals.extend(g["calendars"].as_array().cloned().unwrap_or_default());
                 }
+                Some(Err(e)) => google["errors"] = json!([{"account": "", "message": format!("{e:#}")}]),
+                None => {}
             }
         }
         if cals.is_empty() {
@@ -115,34 +128,47 @@ impl Core {
 
     /// 期間の予定（Mac と Google。隠したカレンダーも含めて返す。画面が隠す）
     pub async fn list_events_range(&self, start: &str, end: &str) -> Result<Value> {
+        let cal_on = self.settings.read().unwrap().calendar_enabled;
+        // つないだ Google アカウントがないと分かっていれば、Google には聞かない。
+        // 分からないうちは聞く（つないでいなければ空が返る）。毎回アカウントを先に聞いていた 1 往復をなくした
+        let known = *self.google_has_accounts.lock().unwrap();
+        let mac = async {
+            if cal_on {
+                Some(self.cal_call("list_events_range", json!({"start": start, "end": end}), 320).await)
+            } else {
+                None
+            }
+        };
+        let goog = async {
+            if self.bot_client().is_err() || known == Some(false) {
+                return None;
+            }
+            let q = format!("/v1/google/events?start={}&end={}", urlencode(start), urlencode(end));
+            Some(self.google_get(&q).await)
+        };
+        let (mac, goog) = tokio::join!(mac, goog);
         let mut out: Vec<Value> = vec![];
         let mut errs: Vec<String> = vec![];
-        if self.settings.read().unwrap().calendar_enabled {
-            match self.cal_call("list_events_range", json!({"start": start, "end": end}), 320).await {
-                Ok(v) if v["authorized"] == json!(false) => {}
-                Ok(v) => {
-                    // 17.53 この Mac で付けた予定の色
-                    let colors = self.settings.read().unwrap().event_colors.clone();
-                    out.extend(v["events"].as_array().cloned().unwrap_or_default().into_iter().map(|mut e| {
-                        if let Some(c) = e["id"].as_str().and_then(|id| colors.get(id)) {
-                            e["color"] = json!(c);
-                        }
-                        e
-                    }));
-                }
-                Err(e) => errs.push(format!("{e:#}")),
-            }
-        }
-        if self.bot_client().is_ok() {
-            let q = format!("/v1/google/events?start={}&end={}", urlencode(start), urlencode(end));
-            if let Ok(a) = self.google_get("/v1/google/accounts").await {
-                if a["accounts"].as_array().is_some_and(|x| !x.is_empty()) {
-                    match self.google_get(&q).await {
-                        Ok(g) => out.extend(g["events"].as_array().cloned().unwrap_or_default()),
-                        Err(e) => errs.push(format!("Google：{e:#}")),
+        match mac {
+            Some(Ok(v)) if v["authorized"] == json!(false) => {}
+            Some(Ok(v)) => {
+                // 17.53 この Mac で付けた予定の色
+                let colors = self.settings.read().unwrap().event_colors.clone();
+                out.extend(v["events"].as_array().cloned().unwrap_or_default().into_iter().map(|mut e| {
+                    if let Some(c) = e["id"].as_str().and_then(|id| colors.get(id)) {
+                        e["color"] = json!(c);
                     }
-                }
+                    e
+                }));
             }
+            Some(Err(e)) => errs.push(format!("{e:#}")),
+            None => {}
+        }
+        match goog {
+            Some(Ok(g)) => out.extend(g["events"].as_array().cloned().unwrap_or_default()),
+            // つないでいると分かっているときだけ知らせる（つないでいない・つながらないときは前と同じく黙る）
+            Some(Err(e)) if known == Some(true) => errs.push(format!("Google：{e:#}")),
+            _ => {}
         }
         if out.is_empty() && !errs.is_empty() {
             bail!("{}", errs.join(" / "));
