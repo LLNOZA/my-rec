@@ -13,5 +13,9 @@ fn main() {
             .last()
     });
     let url = std::env::var("MYREC_SERVER_URL").ok().filter(|s| !s.trim().is_empty()).or(from_file).unwrap_or_default();
+    if url.trim().is_empty() && std::env::var("PROFILE").as_deref() == Ok("release") {
+        // 配るビルドで既定のサーバーが空だと、ログイン画面の既定が空になる（自動更新はログイン中のサーバーで確かめる）
+        println!("cargo:warning=MYREC_SERVER_URL が空です（リポジトリ直下の .env.local がない）。配るビルドなら .env.local を置いてください");
+    }
     println!("cargo:rustc-env=MYREC_DEFAULT_SERVER_URL={}", url.trim().trim_end_matches('/'));
 }
