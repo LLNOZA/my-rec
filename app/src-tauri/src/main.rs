@@ -395,10 +395,12 @@ async fn do_check_update(app: &AppHandle, quiet: bool) -> Value {
     set_update_state(app, serde_json::json!({"state": "checking", "message": null}));
     let now = chrono_now();
     // 確かめる先は「既定のサーバー/updates/latest.json」（ビルド時の .env.local から）。
+    // ビルドに既定のサーバーが入っていないときは、ログインしているサーバーを使う
+    // （0.1.52・0.1.53 は .env.local なしでビルドしてしまい、確かめる先がなく自動更新が止まっていた）。
     // 試験のときだけ、環境変数 MYREC_UPDATE_URL で替えられる（署名の確認は同じ公開鍵で行う）
     let endpoint = std::env::var("MYREC_UPDATE_URL").ok().filter(|u| !u.is_empty()).or_else(|| {
-        let base = myrec_core::core::DEFAULT_SERVER_URL;
-        (!base.is_empty()).then(|| format!("{base}/updates/latest.json"))
+        let saved = app.try_state::<Arc<Core>>().map(|c| c.get_settings().server_url).unwrap_or_default();
+        update_base(myrec_core::core::DEFAULT_SERVER_URL, &saved).map(|base| format!("{base}/updates/latest.json"))
     });
     let updater = match endpoint.and_then(|u| u.parse().ok()) {
         Some(url) => app.updater_builder().endpoints(vec![url]).and_then(|b| b.build()),
@@ -433,6 +435,15 @@ async fn do_check_update(app: &AppHandle, quiet: bool) -> Value {
             }
         }
     }
+}
+
+/// 新しい版を確かめるサーバー：ビルドに入った既定のサーバー、なければログインしているサーバー（https のみ）
+fn update_base(default: &str, saved: &str) -> Option<String> {
+    [default, saved]
+        .into_iter()
+        .map(|u| u.trim().trim_end_matches('/'))
+        .find(|u| u.starts_with("https://"))
+        .map(str::to_string)
 }
 
 fn chrono_now() -> String {
@@ -1151,6 +1162,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_base_falls_back_to_logged_in_server() {
+        use super::update_base;
+        assert_eq!(update_base("https://a.example", "https://b.example").as_deref(), Some("https://a.example"));
+        assert_eq!(update_base("", "https://b.example/").as_deref(), Some("https://b.example"));
+        assert_eq!(update_base("", "http://localhost:8787").as_deref(), None);
+        assert_eq!(update_base("", "").as_deref(), None);
+    }
+
     /// 0.1.1 で、起動直後に BotClient::subscribe のタスクが panic した（Codex の報告）。
     /// 自動更新の部品が rustls の ring を、reqwest が aws-lc-rs を有効にし、WebSocket の TLS がどちらを使うか決められなかった。
     /// この試験は、アプリと同じ依存の組み合わせ（両方が有効）で、本番の wss:// に TLS でつなぐ。
