@@ -348,6 +348,14 @@ export class Google {
     return toEvent(accId, calId, r, true);
   }
 
+  /** 1 件の予定（消す前に、何を消すかを記録に残すため） */
+  async get(userId: string, id: string): Promise<GEvent> {
+    const [accId, calId, evId] = dec(id);
+    const a = this.account(userId, accId);
+    const r = await this.api<RawEvent>(a, "GET", `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(evId)}`);
+    return toEvent(accId, calId, r, true);
+  }
+
   async remove(userId: string, id: string, sendUpdates: string, scope: string = "this"): Promise<void> {
     if (!["all", "externalOnly", "none"].includes(sendUpdates)) throw new HttpError(400, "bad_send", "sendUpdates が正しくありません");
     if (!["this", "following", "all"].includes(scope)) throw new HttpError(400, "bad_scope", "scope が正しくありません");

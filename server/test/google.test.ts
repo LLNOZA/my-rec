@@ -178,6 +178,26 @@ test("Google：設定がなければ 503。つなぐ URL・戻ってくる・ア
     assert.match(le.result.content[0].text, /定例/);
     assert.match(le.result.content[0].text, /会議 URL: https:\/\/meet\.google\.com\/abc-defg-hij/);
     assert.equal((await mcp("tools/call", { name: "list_events", arguments: { from: "bad" } })).result.isError, true);
+    // 17.67 予定を消す：読むだけの URL では消せない。書ける URL ではこの回だけ消し、既定は知らせない。消したものは記録に残る
+    const delRo = await mcp("tools/call", { name: "delete_event", arguments: { id: e1.id } });
+    assert.equal(delRo.result.isError, true);
+    assert.equal(g.calls.filter((x) => x.method === "DELETE").length, 1, "読むだけでは消さない（前の 1 件は上の DELETE）");
+    const wt = await c.req("POST", "/v1/mcp-tokens", { name: "AI（書く）", write: true });
+    const mcpW = async (method: string, params: unknown) => (await (await fetch(`${c.base}/mcp/${wt.json.token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()) as any;
+    const dt = (await mcpW("tools/list", {})).result.tools.find((t: any) => t.name === "delete_event");
+    assert.equal(dt.annotations.destructiveHint, true);
+    const del = await mcpW("tools/call", { name: "delete_event", arguments: { id: e1.id } });
+    assert.equal(del.result.isError, false, JSON.stringify(del));
+    assert.match(del.result.content[0].text, /定例/);
+    const dcall = g.calls.filter((x) => x.method === "DELETE").at(-1)!;
+    assert.match(dcall.url, /\/calendars\/primary%40a\/events\/e1\?sendUpdates=none/);
+    const wlog = (await c.req("GET", "/v1/mcp-writes")).json.writes.find((x: any) => x.tool === "delete_event");
+    assert.match(wlog.target, /定例/);
+    assert.match(wlog.detail, /消した：2026-12-03T01:00:00\.000Z〜/);
+    assert.match(wlog.detail, /参加者には知らせていない/);
+    await mcpW("tools/call", { name: "delete_event", arguments: { id: e1.id, notify_attendees: true } });
+    assert.match(g.calls.filter((x) => x.method === "DELETE").at(-1)!.url, /sendUpdates=all/);
+    assert.equal((await mcpW("tools/call", { name: "delete_event", arguments: {} })).result.isError, true);
     // 許可が切れたら、そのアカウントは「つなぎ直す」
     g.setRefreshFails(true);
     c.clock.t += 2 * 3600_000;

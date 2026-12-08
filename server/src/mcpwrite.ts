@@ -1,5 +1,5 @@
 // 17.38 ほかの AI から myrec に書き込む MCP の道具（CONTRACTS.md 17.38）。
-// 「書き込みも許す」で発行した MCP 用のトークンだけが使える。消す道具は作らない。
+// 「書き込みも許す」で発行した MCP 用のトークンだけが使える。予定は消せる（17.67。この回だけ。消したものは記録に残す）。
 // 書いたことはすべて mcp_writes に残し、設定の「AI 連携（MCP）」で見られる。
 import { randomBytes } from "node:crypto";
 import type { SqlDb } from "./sql.ts";
@@ -89,7 +89,7 @@ export const WRITE_CAL_TOOLS = [
     name: "update_event",
     title: "予定を直す",
     description:
-      "つないだ Google カレンダーの予定（list_events の events[].id）の題名・日時・場所・説明を直す（渡した項目だけ）。繰り返しの予定はこの回だけ。参加者に知らせるのは notify_attendees が true のときだけ。予定は消せない。",
+      "つないだ Google カレンダーの予定（list_events の events[].id）の題名・日時・場所・説明を直す（渡した項目だけ）。繰り返しの予定はこの回だけ。参加者に知らせるのは notify_attendees が true のときだけ。消すときは delete_event。",
     inputSchema: {
       type: "object",
       properties: {
@@ -104,6 +104,21 @@ export const WRITE_CAL_TOOLS = [
       required: ["id"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: "delete_event",
+    title: "予定を消す",
+    description:
+      "つないだ Google カレンダーの予定（list_events の events[].id）を消す。繰り返しの予定はこの回だけ消す（シリーズ全体は消さない）。参加者にキャンセルを知らせるのは notify_attendees が true のときだけ（既定は知らせない）。消した予定の題名・日時・場所は myrec の「AI が書いたことの記録」に残る。消す前に、利用者が消すよう頼んだ予定かを確かめること。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "予定の id（list_events の events[].id）" },
+        notify_attendees: { type: "boolean", description: "参加者にキャンセルを知らせる（既定 false）" },
+      },
+      required: ["id"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
 ];
 
@@ -275,6 +290,24 @@ export async function callWriteCalTool(c: WriteCtx, g: Google, name: string, arg
       const ev = await g.save(c.userId, patch as never, send, "this");
       logWrite(c.db, c.userId, c.tokenId, name, `${ev.title}（${ev.start}）`, Object.keys(patch).filter((k) => k !== "id").join("・") + (send === "all" ? "・参加者に知らせた" : ""), c.nowIso);
       return text(`予定「${ev.title}」を直しました。`, { event: ev });
+    }
+    if (name === "delete_event") {
+      const id = str("id");
+      if (!id) return toolError("id を入れてください");
+      // 何を消すかを先に読む（見つからなければ消さない）。記録に、元に戻せるだけのことを残す
+      const ev = await g.get(c.userId, id);
+      await g.remove(c.userId, id, send, "this");
+      const when = ev.allDay ? `${ev.start.slice(0, 10)}（終日）` : `${ev.start}〜${ev.end}`;
+      logWrite(
+        c.db,
+        c.userId,
+        c.tokenId,
+        name,
+        `${ev.title || "（題名なし）"}（${ev.start}）`,
+        [`消した：${when}`, ev.location ? `場所：${ev.location}` : "", ev.attendees.length ? `参加者 ${ev.attendees.length} 人` : "", ev.recurring ? "繰り返しのこの回だけ" : "", send === "all" ? "参加者に知らせた" : "参加者には知らせていない"].filter(Boolean).join("・"),
+        c.nowIso,
+      );
+      return text(`予定「${ev.title}」（${when}）を消しました。${send === "all" ? "参加者にキャンセルを知らせました。" : ""}`, { deleted: { id: ev.id, title: ev.title, start: ev.start, end: ev.end } });
     }
   } catch (e) {
     return toolError(e instanceof Error ? e.message : String(e));
