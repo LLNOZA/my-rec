@@ -19,6 +19,7 @@ import { ensureAdmin, userOfToken } from "./users.ts";
 import type { Bot, RecallAdapter } from "./types.ts";
 import { GOOGLE_SCHEMA } from "./google.ts";
 import { PREP_SCHEMA } from "./prep.ts";
+import { BOOKING_SCHEMA } from "./booking.ts";
 import { MCP_WRITE_SCHEMA } from "./mcpwrite.ts";
 import { PREFS_SCHEMA } from "./prefs.ts";
 
@@ -118,6 +119,7 @@ export class Hub extends DurableObject<Env> {
     this.db.exec(SCHEMA);
     this.db.exec(GOOGLE_SCHEMA);
     this.db.exec(PREP_SCHEMA);
+    this.db.exec(BOOKING_SCHEMA);
     this.db.exec(MCP_WRITE_SCHEMA);
     this.db.exec(PREFS_SCHEMA);
     migrateStore(this.db);

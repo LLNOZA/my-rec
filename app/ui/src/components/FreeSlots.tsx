@@ -2,7 +2,7 @@
 // 「12/08 (火) 10:00-12:00」の形で出す。コピーしてメールなどに貼る。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
-import type { MacCalendar, MacEvent } from "../types";
+import type { BookingLink, BookingSettings, MacCalendar, MacEvent } from "../types";
 import { toast } from "./Toast";
 
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
@@ -89,7 +89,7 @@ function loadSaved(): Saved {
   }
 }
 
-export function FreeSlotsDialog({ calendars, hidden, onClose }: { calendars: MacCalendar[]; hidden: Set<string>; onClose: () => void }) {
+export function FreeSlotsDialog({ calendars, hidden, primary, onClose }: { calendars: MacCalendar[]; hidden: Set<string>; primary?: string | null; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   // 初めは明日から 2 週間（14 日）
   const [period, setPeriod] = useState(() => {
@@ -195,14 +195,179 @@ export function FreeSlotsDialog({ calendars, hidden, onClose }: { calendars: Mac
       ) : (
         <textarea className="input free-out" readOnly value={text || "この条件では空きがありません"} rows={Math.min(12, Math.max(3, slots.length))} style={{ height: Math.min(12, Math.max(3, slots.length)) * 22 + 22 }} aria-label="空き日程" />
       )}
+      <BookingSection calendars={calendars} primary={primary ?? null} period={period} opts={opts} />
       <div className="dialog-actions">
         <button type="button" className="btn btn-md" onClick={onClose}>
           閉じる
         </button>
         <button type="button" className="btn btn-md btn-primary" onClick={copy} disabled={!slots.length}>
-          コピー（{slots.length}件）
+          テキストでコピー（{slots.length}件）
         </button>
       </div>
     </dialog>
+  );
+}
+
+// ---- 17.65 日程調整リンク ----
+
+const DURATIONS = [15, 30, 45, 60, 90, 120];
+const BUFFERS = [0, 5, 10, 15, 30];
+const durLabel = (m: number) => (m < 60 ? `${m}分` : m % 60 ? `${Math.floor(m / 60)}時間${m % 60}分` : `${m / 60}時間`);
+type Draft = Pick<BookingSettings, "title" | "durationMin" | "bufferMin" | "meet" | "calendarId">;
+
+/** 上の条件（期間の終わり・時間帯・土日・祝日）で、外の人が予約できるリンクを作る。空き枠はつないだ Google のカレンダーすべてで数える */
+export function BookingSection({ calendars, primary, period, opts }: { calendars: MacCalendar[]; primary: string | null; period: { from: string; to: string }; opts: Saved }) {
+  const targets = useMemo(() => calendars.filter((c) => c.source === "google" && c.writable), [calendars]);
+  const fallback = targets.find((c) => c.id === primary)?.id ?? targets.find((c) => c.default)?.id ?? targets[0]?.id ?? "";
+  const [link, setLink] = useState<BookingLink | null | undefined>(undefined);
+  const [draft, setDraft] = useState<Draft>({ title: "", durationMin: 30, bufferMin: 0, meet: true, calendarId: fallback });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.getBookingLink().then(
+      (l) => {
+        if (!alive) return;
+        setLink(l);
+        if (l) setDraft({ title: l.title, durationMin: l.durationMin, bufferMin: l.bufferMin, meet: l.meet, calendarId: l.calendarId });
+      },
+      (e) => alive && (setLink(null), setErr(errorMessage(e))),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!draft.calendarId && fallback) setDraft((d) => ({ ...d, calendarId: fallback }));
+  }, [fallback, draft.calendarId]);
+  // リンクは毎日「明日から N 日」で数え直す。N は上の期間の終わりまで
+  const t = new Date();
+  const tomorrow = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
+  const days = Math.min(60, Math.max(1, Math.round((parseDay(period.to).getTime() - tomorrow.getTime()) / 86400000) + 1));
+  const settings = (): BookingSettings => ({ ...draft, title: draft.title.trim(), days, dayStart: opts.dayStart, dayEnd: opts.dayEnd, skipWeekend: opts.skipWeekend, skipHoliday: opts.skipHoliday, tzOffsetMin: -new Date().getTimezoneOffset() });
+  const run = async (fn: () => Promise<BookingLink | null>, done: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      setLink(await fn());
+      toast(done);
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
+      setConfirmStop(false);
+    }
+  };
+  const save = () => {
+    if (!draft.title.trim()) return setErr("相手に見せる名前を入れてください");
+    if (!draft.calendarId) return setErr("予定を入れるカレンダーを選んでください");
+    void run(() => api.saveBookingLink(settings()), link ? "日程調整リンクを、この条件に変えました" : "日程調整リンクを作りました");
+  };
+  const copyLink = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.url);
+      toast("日程調整リンクをコピーしました");
+    } catch (e) {
+      toast(`コピーできませんでした：${errorMessage(e)}`);
+    }
+  };
+  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  const accountsOf = [...new Set(targets.map((c) => c.account))];
+  return (
+    <section className="booking" aria-labelledby="booking-title">
+      <h3 id="booking-title">日程調整リンク</h3>
+      {link === undefined ? (
+        <p className="muted small">読んでいます…</p>
+      ) : !targets.length ? (
+        <p className="muted small">{err ?? "Google カレンダーを myrec につなぐと、外の人が空き枠から予約できるリンクを作れます（カレンダーの左の一覧の「Google とつなぐ」）。"}</p>
+      ) : (
+        <>
+          <p className="muted small booking-note">
+            相手はログインなしで、空いている開始時刻だけを見て予約できます（予定の中身は見えません）。空き枠は、つないだ Google のカレンダーすべてで数えます。期間は毎日「明日から {days} 日」、時間帯・土日・祝日は上の条件を使います。
+          </p>
+          {link && (
+            <div className="booking-url">
+              <input className="input" readOnly value={link.url} aria-label="日程調整リンク" onFocus={(e) => e.currentTarget.select()} />
+              <button type="button" className="btn btn-sm" onClick={copyLink}>
+                コピー
+              </button>
+            </div>
+          )}
+          <div className="free-form">
+            <label className="free-field">
+              <span>予定を入れる</span>
+              <select className="input" value={draft.calendarId} onChange={(e) => set("calendarId", e.target.value)}>
+                {accountsOf.map((a) => (
+                  <optgroup key={a} label={a}>
+                    {targets
+                      .filter((c) => c.account === a)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <label className="free-field">
+              <span>相手に見せる名前</span>
+              <input className="input" maxLength={60} value={draft.title} placeholder="〇〇との打ち合わせ" onChange={(e) => set("title", e.target.value)} />
+            </label>
+            <label className="free-field">
+              <span>長さ</span>
+              <select className="input" value={draft.durationMin} onChange={(e) => set("durationMin", Number(e.target.value))}>
+                {DURATIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {durLabel(m)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="free-field">
+              <span>前後にあける</span>
+              <select className="input" value={draft.bufferMin} onChange={(e) => set("bufferMin", Number(e.target.value))}>
+                {BUFFERS.map((m) => (
+                  <option key={m} value={m}>
+                    {m ? `${m}分` : "あけない"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="free-checks">
+              <label>
+                <input type="checkbox" checked={draft.meet} onChange={(e) => set("meet", e.target.checked)} /> Google Meet をつける
+              </label>
+            </div>
+          </div>
+          {err && <p className="error-text">{err}</p>}
+          <div className="booking-actions">
+            {link &&
+              (confirmStop ? (
+                <>
+                  <span className="muted small">止めると、このリンクは二度と開けません</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setConfirmStop(false)} disabled={busy}>
+                    やめる
+                  </button>
+                  <button type="button" className="btn btn-sm btn-danger" onClick={() => void run(() => api.revokeBookingLink(), "日程調整リンクを止めました")} disabled={busy}>
+                    止める
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn btn-sm" onClick={() => setConfirmStop(true)} disabled={busy}>
+                  リンクを止める
+                </button>
+              ))}
+            {!confirmStop && (
+              <button type="button" className="btn btn-sm" onClick={save} disabled={busy}>
+                {link ? "この条件に変える" : "リンクを作る"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
   );
 }

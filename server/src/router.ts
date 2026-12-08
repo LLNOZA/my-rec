@@ -4,6 +4,7 @@ import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
+import { bookingOf, bookingPage, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
 import { MAX_FILE_BYTES, contentTypeOf, meetingPrefix, parseRange, validFileKey } from "./files.ts";
 import type { SqlDb } from "./sql.ts";
 import { BotService, HttpError } from "./service.ts";
@@ -148,6 +149,17 @@ async function readJson(req: Request, limit = MAX_BODY): Promise<unknown> {
   } catch {
     throw new HttpError(400, "bad_json", "JSON ではありません");
   }
+}
+
+/** 回数の制限に使う相手の IP。IPv6 は /64 でまとめる（1 人が持つ範囲） */
+export function ipKey(raw: string): string {
+  const ip = raw.trim().slice(0, 64).toLowerCase();
+  if (!ip.includes(":") || /^::ffff:\d+\.\d+\.\d+\.\d+$/.test(ip)) return ip.replace(/^::ffff:/, "");
+  const [head, tail = ""] = ip.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -379,6 +391,20 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
   const sp = /^\/s\/([A-Za-z0-9_-]{1,80})$/.exec(path);
   if (sp && method === "GET") return sharePage(d.db, sp[1]);
 
+  // 17.65 日程調整リンク：ログインなしで空き枠を見て、予約する
+  const bp = /^\/b\/([A-Za-z0-9_-]{1,80})$/.exec(path);
+  if (bp && (method === "GET" || method === "POST")) {
+    const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
+    const ip = ipKey(req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "local");
+    if (method === "GET") return bookingPage(d.db, g, bp[1], url, ip, d.service.now());
+    if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers.get("content-type") ?? "")) throw new HttpError(415, "bad_type", "フォームの送り方が正しくありません");
+    // 同じサイトのページから送られたものだけ（Origin か Sec-Fetch-Site で見る。どちらもない古い道具は通す）
+    const origin = req.headers.get("origin");
+    const site = req.headers.get("sec-fetch-site");
+    const sameOrigin = (origin === null || origin === url.origin || origin === `https://${url.host}`) && (site === null || site === "same-origin");
+    return bookingSubmit(d.db, g, bp[1], new URLSearchParams(await readText(req, 8 * 1024)), ip, d.service.now(), sameOrigin);
+  }
+
   if (!path.startsWith("/v1/")) throw new HttpError(404, "not_found", "見つかりません");
 
   // 署名つき URL での音声の取り出し（トークンなし）
@@ -584,6 +610,27 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const device = typeof body.device === "string" ? body.device.slice(0, 64) : "";
     d.publish?.(uid, { type: "live", meetingId: lv[1], kind, data: body.data ?? null, device, at: new Date(d.service.now()).toISOString() });
     return json(200, { ok: true });
+  }
+
+  // ---- 17.65 日程調整リンク（1 人 1 つ） ----
+  if (path === "/v1/booking") {
+    const view = () => {
+      const b = bookingOf(d.db, uid);
+      return json(200, { link: b ? { url: `${url.origin}/b/${b.token}`, ...b.settings } : null });
+    };
+    if (method === "GET") return view();
+    if (method === "POST") {
+      const s = parseSettings(await readJson(req));
+      const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
+      const { calendars } = await g.calendars(uid);
+      if (!calendars.some((c) => c.id === s.calendarId && c.writable)) throw new HttpError(400, "bad_calendar", "予定を入れるカレンダーは、自分が書ける Google のカレンダーから選んでください");
+      saveBooking(d.db, uid, s, new Date(d.service.now()).toISOString());
+      return view();
+    }
+    if (method === "DELETE") {
+      revokeBooking(d.db, uid);
+      return view();
+    }
   }
 
   // ---- 議事メモの共有リンク（17.10） ----

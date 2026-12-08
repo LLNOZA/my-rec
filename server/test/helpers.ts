@@ -54,6 +54,9 @@ export interface TestCtx {
   close(): Promise<void>;
 }
 
+// 試験では、X-Forwarded-For で相手の IP を変える（17.65）
+process.env.TRUST_PROXY ??= "1";
+
 export async function setup(o: {
   env?: Record<string, string>;
   adapter?: RecallAdapter;

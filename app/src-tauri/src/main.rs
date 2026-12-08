@@ -496,6 +496,12 @@ fn web_live_meeting(core: State<'_, Arc<Core>>) -> Option<String> {
     core.inner().active_meeting()
 }
 
+/// 17.65 日程調整リンク：op は get / save（settings で作る・変える）/ revoke
+#[tauri::command]
+async fn booking_link(core: State<'_, Arc<Core>>, op: String, settings: Option<Value>) -> R<Value> {
+    core.inner().booking_link(&op, settings).await.map_err(e)
+}
+
 #[tauri::command]
 async fn share_link(core: State<'_, Arc<Core>>, meeting_id: String, op: String) -> R<Option<String>> {
     core.inner().share_link(&meeting_id, &op).await.map_err(e)
@@ -1090,6 +1096,7 @@ fn main() {
             list_capture_targets,
             set_mic_muted,
             share_link,
+            booking_link,
             web_live_meeting,
             mic_muted,
             set_capture_target,

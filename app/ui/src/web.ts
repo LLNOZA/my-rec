@@ -1399,6 +1399,10 @@ export function createWebBackend(): Backend {
       const r = await http<{ url: string | null }>(op === "create" ? "POST" : op === "revoke" ? "DELETE" : "GET", `/v1/shares/${id}`, op === "create" ? {} : undefined);
       return r.url;
     },
+    booking_link: async ({ op, settings }) => {
+      const r = await http<{ link: unknown }>(op === "save" ? "POST" : op === "revoke" ? "DELETE" : "GET", "/v1/booking", op === "save" ? settings ?? {} : undefined);
+      return r.link;
+    },
     set_mic_muted: ({ meetingId, on }) => {
       if (!live || live.meetingId !== String(meetingId)) throw new Error("この会議は文字起こし中ではありません");
       live.cap.setMicMuted(!!on);

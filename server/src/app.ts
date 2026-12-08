@@ -140,6 +140,11 @@ export function createApp(opts: AppOptions): App {
       if (Array.isArray(v)) for (const x of v) headers.append(k, x);
       else if (v !== undefined) headers.set(k, v);
     }
+    // 17.65 相手の IP（回数の制限に使う）：前に置いたプロキシ（TRUST_PROXY=1）のときだけ、送られてきた見出しを信じる
+    if (process.env.TRUST_PROXY !== "1") {
+      headers.delete("cf-connecting-ip");
+      headers.set("x-forwarded-for", req.socket.remoteAddress ?? "local");
+    }
     const hasBody = method !== "GET" && method !== "HEAD";
     const request = new Request(`http://${req.headers.host ?? "localhost"}${req.url ?? "/"}`, {
       method, headers,
