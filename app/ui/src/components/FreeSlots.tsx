@@ -41,8 +41,11 @@ export function freeSlots(events: MacEvent[], calendars: MacCalendar[], hidden: 
   // どれか 1 つでも「空き」・「不参加」にしてあれば、ふさがっていない（以前は、ほかの写しが「予定あり」のままだとふさがっていた）
   const key = (e: MacEvent) => `${e.uid || e.title}\u0000${e.start}\u0000${e.end}`;
   const freed = new Set(shown.filter((e) => e.busy === false || e.myResponse === "declined").map(key));
+  // 24 時間以上続く時刻つきの予定（出張・数日の会議など）は、カレンダーの表と同じく終日の予定として扱う：
+  // 「予定あり」の終日と同じにはせず、ふさがっていないとみなす（以前は、その間の日がまるごとふさがっていた）
+  const long = (e: MacEvent) => !e.allDay && new Date(e.end).getTime() - new Date(e.start).getTime() >= 24 * 3600000;
   const busy = shown
-    .filter((e) => !freed.has(key(e)) && !isHolidayCal(cal.get(e.calendarId)) && (!e.allDay || e.busy === true))
+    .filter((e) => !freed.has(key(e)) && !isHolidayCal(cal.get(e.calendarId)) && !long(e) && (!e.allDay || e.busy === true))
     .map((e) => ({ s: new Date(e.start).getTime(), e: new Date(e.end).getTime() }))
     .filter((x) => x.e > x.s)
     .sort((a, b) => a.s - b.s);
@@ -145,7 +148,7 @@ export function FreeSlotsDialog({ calendars, hidden, onClose }: { calendars: Mac
     >
       <h2 id="free-slots-title">空き日程</h2>
       <p className="muted small free-accounts">
-        左で表示している {accounts.length} 個のカレンダーの予定を合わせて探します{accounts.length ? `（${accounts.join("・")}）` : ""}。「空き」の予定・断った予定は、ふさがっていないとみなします。
+        左で表示している {accounts.length} 個のカレンダーの予定を合わせて探します{accounts.length ? `（${accounts.join("・")}）` : ""}。「空き」の予定・断った予定・終日や 24 時間以上続く予定は、ふさがっていないとみなします（「予定あり」にした終日の予定は除く）。
       </p>
       <div className="free-form">
         <label className="free-field">
