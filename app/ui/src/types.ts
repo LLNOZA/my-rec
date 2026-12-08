@@ -535,6 +535,26 @@ export interface AccountUser {
 
 /** 9章 カレンダーの1件（myrec の会議、または CRM の予定） */
 /** 17.16 Mac の「カレンダー」のカレンダー（Google などのアカウントごと） */
+/** 17.65 日程調整リンクの設定（サーバーに 1 人 1 つ） */
+export interface BookingSettings {
+  title: string;
+  durationMin: number;
+  bufferMin: number;
+  meet: boolean;
+  /** 予約を入れる Google のカレンダー */
+  calendarId: string;
+  /** 明日から何日ぶん */
+  days: number;
+  dayStart: string;
+  dayEnd: string;
+  skipWeekend: boolean;
+  skipHoliday: boolean;
+  tzOffsetMin: number;
+}
+export interface BookingLink extends BookingSettings {
+  url: string;
+}
+
 export interface MacCalendar {
   id: string;
   title: string;

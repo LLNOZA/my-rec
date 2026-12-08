@@ -19,7 +19,7 @@ RECALL_MODE = "live"
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/v1/*", "/webhooks/*", "/admin/*", "/healthz", "/mcp", "/mcp/*", "/s/*", "/about", "/privacy"]
+run_worker_first = ["/v1/*", "/webhooks/*", "/admin/*", "/healthz", "/mcp", "/mcp/*", "/s/*", "/b/*", "/about", "/privacy"]
 
 [[durable_objects.bindings]]
 name = "HUB"

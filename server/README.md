@@ -74,6 +74,7 @@ npm run typecheck # 任意
 | `DATABASE_PATH` | `./data/myrec-server.sqlite` | SQLite のファイル |
 | `SUMMARY_MODEL` | `claude-opus-5-5` | 要約に使う Claude のモデル |
 | `OPENAI_MOCK` | なし | `1` にすると、OpenAI と Claude を呼ばずに決まった形の字幕と要約を返す（手元の確認用。Node 版だけ） |
+| `TRUST_PROXY` | なし | `1` にすると、前に置いたプロキシの `CF-Connecting-IP`・`X-Forwarded-For` を相手の IP として信じる（ログインの失敗・日程調整リンクの回数の制限に使う）。なければ接続元の IP |
 | `LOGIN_PASSWORD` | なし | ブラウザ版のログイン用パスワード（Cloudflare では `wrangler secret put LOGIN_PASSWORD`） |
 | `FILES_DIR` | `./data/files` | 同期する音声の置き場。`off` で使わない |
 | `RECALL_MODE` | `live` | `live`（本物の Recall）か `mock`（通信なし） |

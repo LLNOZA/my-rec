@@ -216,7 +216,7 @@ export class Google {
   private async api<T>(a: AccountRow, method: string, path: string, body?: unknown, q?: Record<string, string>): Promise<T> {
     const tok = await this.token(a);
     const url = `${API}${path}${q ? `?${new URLSearchParams(q)}` : ""}`;
-    const r = await this.f(url, { method, headers: { Authorization: `Bearer ${tok}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const r = await this.f(url, { method, headers: { Authorization: `Bearer ${tok}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
     if (r.status === 204) return undefined as T;
     const j = (await r.json().catch(() => ({}))) as { error?: { message?: string; code?: number } };
     if (!r.ok) {
@@ -281,6 +281,8 @@ export class Google {
             pageToken = r.nextPageToken;
             if (!pageToken) break;
           }
+          // 読みきれなかった（予定が多すぎる）ことを知らせる。日程調整リンクは、そのとき枠を出さない
+          if (pageToken) errors.push({ calendar: cal.id, message: "予定が多すぎて、一部を読めませんでした" });
         } catch (e) {
           errors.push({ calendar: cal.id, message: e instanceof Error ? e.message : String(e) });
         }

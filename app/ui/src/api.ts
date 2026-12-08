@@ -1,5 +1,5 @@
 // 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
-import type { AskAllAnswer, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
+import type { AskAllAnswer, BookingLink, BookingSettings, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
   BotSession,
   CalendarItem,
   MediaRef,
@@ -205,6 +205,10 @@ export const api = {
   getShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "get" }),
   createShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "create" }),
   revokeShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "revoke" }),
+  /** 17.65：日程調整リンク（外の人が空き枠から予約する） */
+  getBookingLink: () => call<BookingLink | null>("booking_link", { op: "get" }),
+  saveBookingLink: (settings: BookingSettings) => call<BookingLink | null>("booking_link", { op: "save", settings }),
+  revokeBookingLink: () => call<BookingLink | null>("booking_link", { op: "revoke" }),
   /** 17.9：自分のマイクをミュートする・戻す（記録中の会議だけ） */
   setMicMuted: (meetingId: string, on: boolean) => call<void>("set_mic_muted", { meetingId, on }),
   micMuted: () => call<boolean>("mic_muted"),

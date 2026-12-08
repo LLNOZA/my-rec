@@ -182,6 +182,17 @@ impl Core {
         Ok(())
     }
 
+    /// 17.65 日程調整リンク（サーバーに 1 人 1 つ）。返すのは { url, ...設定 } か null
+    pub async fn booking_link(&self, op: &str, settings: Option<Value>) -> Result<Value> {
+        let c = self.bot_client().map_err(|_| anyhow!("日程調整リンクには、設定の「アカウント」で myrec にログインしてください"))?;
+        let v = match op {
+            "save" => c.call_json(reqwest::Method::POST, "/v1/booking", Some(&settings.unwrap_or(json!({}))), 60).await?,
+            "revoke" => c.call_json(reqwest::Method::DELETE, "/v1/booking", None, 30).await?,
+            _ => c.call_json(reqwest::Method::GET, "/v1/booking", None, 30).await?,
+        };
+        Ok(v["link"].clone())
+    }
+
     /// 17.17 Google の予定の出欠（accepted・tentative・declined）
     pub async fn rsvp_event(&self, event_id: &str, response: &str) -> Result<Value> {
         let c = self.bot_client()?;

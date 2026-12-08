@@ -315,7 +315,7 @@ export function CalendarScreen({ day }: { day?: string }) {
           </button>
         )}
       </div>
-      {freeOpen && mac.calendars && <FreeSlotsDialog calendars={mac.calendars} hidden={mac.hidden} onClose={() => setFreeOpen(false)} />}
+      {freeOpen && mac.calendars && <FreeSlotsDialog calendars={mac.calendars} hidden={mac.hidden} primary={mac.primary} onClose={() => setFreeOpen(false)} />}
       {view === "list" ? (
         <ListMode query={query} tick={tick} open={open} />
       ) : (

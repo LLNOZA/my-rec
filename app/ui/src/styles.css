@@ -1324,9 +1324,19 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 .free-checks { display: flex; gap: 20px; padding-left: 96px; font-size: 14px; }
 .free-checks label { display: inline-flex; align-items: center; gap: 6px; }
 .free-out { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, monospace); font-size: 14px; line-height: 22px; resize: vertical; margin-bottom: 16px; }
+/* 17.65 日程調整リンク */
+.booking { border-top: 1px solid var(--line); padding-top: 16px; margin-bottom: 16px; }
+.booking h3 { font-size: 15px; margin: 0 0 6px; }
+.booking .booking-note { margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.booking .free-field { grid-template-columns: 120px 1fr; }
+.booking .free-field .input:not(select) { width: 100%; box-sizing: border-box; }
+.booking .free-checks { padding-left: 128px; }
+.booking-url { display: flex; gap: 8px; margin-bottom: 12px; }
+.booking-url .input { flex: 1; min-width: 0; font-size: 13px; }
+.booking-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 520px) {
-  .free-field { grid-template-columns: 1fr; }
-  .free-checks { padding-left: 0; }
+  .free-field, .booking .free-field { grid-template-columns: 1fr; }
+  .free-checks, .booking .free-checks { padding-left: 0; }
 }
 .cal-side-row { position: relative; }
 .cal-side-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
