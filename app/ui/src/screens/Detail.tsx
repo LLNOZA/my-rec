@@ -51,20 +51,33 @@ function usePlayer(src: string | null, simulated: boolean, estimateSec: number, 
     a.addEventListener("ended", onPause);
     // 2 つ目の音は、1 つ目に合わせて動かす（再生・停止・位置・速さ）。ずれたら寄せる
     const b = companion ? new Audio(companion) : null;
+    let offB = () => {};
     if (b) {
       b.preload = "metadata";
       const follow = () => {
         if (Math.abs(b.currentTime - a.currentTime) > 0.25) b.currentTime = a.currentTime;
       };
-      a.addEventListener("play", () => {
+      const bPlay = () => {
         follow();
         void b.play().catch(() => {});
-      });
-      a.addEventListener("pause", () => b.pause());
-      a.addEventListener("ended", () => b.pause());
+      };
+      const bPause = () => b.pause();
+      const bRate = () => (b.playbackRate = a.playbackRate);
+      a.addEventListener("play", bPlay);
+      a.addEventListener("pause", bPause);
+      a.addEventListener("ended", bPause);
       a.addEventListener("seeked", follow);
       a.addEventListener("timeupdate", follow);
-      a.addEventListener("ratechange", () => (b.playbackRate = a.playbackRate));
+      a.addEventListener("ratechange", bRate);
+      // 動画は使い回すので、外さないと聞き手が積み重なる
+      offB = () => {
+        a.removeEventListener("play", bPlay);
+        a.removeEventListener("pause", bPause);
+        a.removeEventListener("ended", bPause);
+        a.removeEventListener("seeked", follow);
+        a.removeEventListener("timeupdate", follow);
+        a.removeEventListener("ratechange", bRate);
+      };
     }
     return () => {
       a.removeEventListener("timeupdate", onTime);
@@ -72,6 +85,7 @@ function usePlayer(src: string | null, simulated: boolean, estimateSec: number, 
       a.removeEventListener("play", onPlay);
       a.removeEventListener("pause", onPause);
       a.removeEventListener("ended", onPause);
+      offB();
       if (!video) {
         a.pause();
         a.src = "";

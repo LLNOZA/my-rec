@@ -360,6 +360,8 @@ mark.hl { background: var(--mint-soft); color: var(--mint-ink); border-radius: 3
 .seg button[aria-pressed="true"], .seg button[aria-checked="true"] { border-color: var(--mint-ink); background: var(--mint-soft); color: var(--mint-ink); font-weight: 700; }
 .tx { padding: 8px 0; display: flex; flex-direction: column; }
 .tx-row { display: grid; grid-template-columns: 84px 100px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 10px 20px; }
+/* 長い会議（1,000 行〜）でも、画面の外の行は組み立て・描画を省く。行の中にはみ出すもの（メニューなど）はない */
+.tx-row { content-visibility: auto; contain-intrinsic-size: auto 58px; }
 .tx-row.playing { background: var(--mint-soft); }
 .tx-row.hidden-utt { color: var(--ink-muted); }
 .tx-row.hidden-utt .tx-text { text-decoration: line-through; text-decoration-color: var(--line); }

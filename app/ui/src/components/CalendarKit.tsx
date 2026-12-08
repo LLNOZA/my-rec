@@ -53,29 +53,80 @@ export interface MacState {
  * 読んだ期間の予定を覚えておく（週を移ったとき、すぐ出す）。表の前後の期間も裏で先に読んでおく。
  * 予定が変わったら（calendar_changed・保存・消す）捨てる。
  */
-type RangeCache<T> = Map<string, { at: number; data: T }>;
+type RangeCache<T> = {
+  /** 週の初め（ISO）→ その週にかかるもの */
+  weeks: Map<string, { at: number; data: T[] }>;
+  span: (x: T) => [number, number];
+  key: (x: T) => string;
+};
 const FRESH_MS = 60_000;
-export function rangeCache<T>(): RangeCache<T> {
-  return new Map();
+const MAX_WEEKS = 40;
+/**
+ * 読んだ予定を「週」ごとに覚える。表の期間（週は 4 週、月は 6 週）は週にそろっているので、
+ * 1 週・1 か月動いても、覚えている週を組み合わせてすぐ出せる（0.1.57 まで、期間ごとに覚えていたので前後へ動くとほぼ当たらなかった）
+ */
+export function rangeCache<T>(span: (x: T) => [number, number], key: (x: T) => string): RangeCache<T> {
+  return { weeks: new Map(), span, key };
 }
-export const macEventsCache = rangeCache<MacEvent[]>();
+function weekStarts(from: Date, to: Date): Date[] {
+  const out: Date[] = [];
+  for (let d = new Date(from.getTime()); d < to; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7)) out.push(d);
+  return out;
+}
+/** 期間の週をすべて覚えていれば、まとめて返す（fresh：どの週も読んでから 1 分以内） */
+export function cacheGet<T>(c: RangeCache<T>, from: Date, to: Date): { data: T[]; fresh: boolean } | null {
+  const seen = new Set<string>();
+  const data: T[] = [];
+  let fresh = true;
+  for (const w of weekStarts(from, to)) {
+    const e = c.weeks.get(w.toISOString());
+    if (!e) return null;
+    if (Date.now() - e.at >= FRESH_MS) fresh = false;
+    for (const x of e.data) {
+      const k = c.key(x);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      data.push(x);
+    }
+  }
+  data.sort((a, b) => c.span(a)[0] - c.span(b)[0]);
+  return { data, fresh };
+}
+/** 読んだ期間のものを、週ごとに分けて覚える */
+export function cachePut<T>(c: RangeCache<T>, from: Date, to: Date, list: T[]) {
+  const at = Date.now();
+  for (const w of weekStarts(from, to)) {
+    const ws = w.getTime();
+    const we = new Date(w.getFullYear(), w.getMonth(), w.getDate() + 7).getTime();
+    const data = list.filter((x) => {
+      const [s, e] = c.span(x);
+      return s < we && (e > ws || (s >= ws && e <= s));
+    });
+    const k = w.toISOString();
+    c.weeks.delete(k);
+    c.weeks.set(k, { at, data });
+  }
+  // 古いものから捨てる
+  while (c.weeks.size > MAX_WEEKS) c.weeks.delete(c.weeks.keys().next().value!);
+}
+const evSpan = (e: MacEvent): [number, number] => [Date.parse(e.start), Date.parse(e.end)];
+export const macEventsCache = rangeCache<MacEvent>(evSpan, (e) => `${e.id}|${e.start}`);
 /** カレンダーの一覧（最後に読んだもの）。開き直したとき、すぐ出す */
 let lastCalendars: Awaited<ReturnType<typeof api.listCalendars>> | null = null;
-/** 前後の期間を、まだ読んでいない（古い）ときだけ裏で読む */
-export function prefetchAround<T>(cache: RangeCache<T>, from: Date, to: Date, load: (f: Date, t: Date) => Promise<T>) {
+/** Google のつなぎをブラウザで始めた時刻。戻ってきたら、一覧ごと読み直す */
+let googleConnectAt = 0;
+/** 前後の期間（表と同じ長さ）を、覚えていない・古い週があるときだけ裏で読む */
+export function prefetchAround<T>(cache: RangeCache<T>, from: Date, to: Date, load: (f: Date, t: Date) => Promise<T[]>) {
   const len = to.getTime() - from.getTime();
   for (const f of [new Date(from.getTime() - len), new Date(to.getTime())]) {
     const t = new Date(f.getTime() + len);
-    const k = `${f.toISOString()}|${t.toISOString()}`;
-    const c = cache.get(k);
-    if (c && Date.now() - c.at < FRESH_MS) continue;
+    const hit = cacheGet(cache, f, t);
+    if (hit?.fresh) continue;
     load(f, t).then(
-      (d) => cache.set(k, { at: Date.now(), data: d }),
+      (d) => cachePut(cache, f, t, d),
       () => {},
     );
   }
-  // 古いものから捨てる（30 期間まで）
-  while (cache.size > 30) cache.delete(cache.keys().next().value!);
 }
 
 /** 表示している期間の予定と、カレンダーの一覧 */
@@ -105,14 +156,24 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   useEffect(
     () =>
       on("calendar_changed", () => {
-        macEventsCache.clear();
+        macEventsCache.weeks.clear();
         setTick((t) => t + 1);
       }),
     [],
   );
-  // Google のつなぎはブラウザで行うので、myrec に戻ってきたら読み直す
+  // Google のつなぎはブラウザで行うので、myrec に戻ってきたら読み直す。
+  // ほかのアプリから戻るたびに全部読み直していたので、つなぎ中でなければ 2 分に 1 回まで（予定は 1 分以内に読んでいれば読まない）
+  const focusAt = useRef(Date.now());
   useEffect(() => {
-    const f = () => setTick((t) => t + 1);
+    const f = () => {
+      const now = Date.now();
+      if (googleConnectAt && now - googleConnectAt < 15 * 60_000) {
+        googleConnectAt = 0;
+        macEventsCache.weeks.clear();
+      } else if (now - focusAt.current < 2 * 60_000) return;
+      focusAt.current = now;
+      setTick((t) => t + 1);
+    };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
   }, []);
@@ -146,16 +207,20 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     if (!enabled) return;
     let alive = true;
     const key = `${from.toISOString()}|${to.toISOString()}`;
-    // 覚えていれば、すぐ出す（そのあと読み直して差し替える）
-    const hit = macEventsCache.get(key);
+    const load = (f: Date, t: Date) => api.listEventsRange(f.toISOString(), t.toISOString());
+    // 覚えていれば、すぐ出す。1 分以内に読んだものなら読み直さない（古ければ読み直して差し替える）
+    const hit = cacheGet(macEventsCache, from, to);
     if (hit) {
       setEvents(hit.data);
       setEventsKey(key);
+      if (hit.fresh) {
+        prefetchAround(macEventsCache, from, to, load);
+        return;
+      }
     }
-    const load = (f: Date, t: Date) => api.listEventsRange(f.toISOString(), t.toISOString());
     load(from, to).then(
       (l) => {
-        macEventsCache.set(key, { at: Date.now(), data: l });
+        cachePut(macEventsCache, from, to, l);
         if (!alive) return;
         setEvents(l);
         setEventsKey(key);
@@ -199,11 +264,11 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   };
   const patchEvent = (id: string, next: Partial<MacEvent> | null) => {
     // 覚えている前後の週は、読み直すまで古い：捨てる
-    macEventsCache.clear();
+    macEventsCache.weeks.clear();
     patchEventNow(id, next);
   };
   const upsertEvent = (ev: MacEvent) => {
-    macEventsCache.clear();
+    macEventsCache.weeks.clear();
     setEvents((l) => (l.some((x) => x.id === ev.id) ? l.map((x) => (x.id === ev.id ? ev : x)) : [...l, ev]));
   };
   const patchEventNow = (id: string, next: Partial<MacEvent> | null) => setEvents((l) => (next === null ? l.filter((x) => x.id !== id) : l.map((x) => (x.id === id ? { ...x, ...next } : x))));
@@ -211,7 +276,7 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   const everLoaded = useRef(false);
   if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
   const loaded = !enabled || everLoaded.current;
-  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => setTick((t) => t + 1) };
+  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => (macEventsCache.weeks.clear(), setTick((t) => t + 1)) };
 }
 
 /** カレンダーの色を選ぶ（Google カレンダー・Notion と同じく、決まった色から選ぶか、好きな色を選ぶ） */
@@ -1322,6 +1387,7 @@ function GoogleAccounts({ mac }: { mac: MacState }) {
   const connect = async (hint?: string) => {
     setBusy(true);
     try {
+      googleConnectAt = Date.now();
       await api.googleConnect(hint);
       toast("ブラウザで Google にログインして許可してください。終わったら myrec に戻ると出ます", undefined);
     } catch (e) {

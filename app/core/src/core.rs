@@ -133,6 +133,8 @@ pub struct Core {
     prep_lock: Mutex<()>,
     /// 17.17 Google と直接つないだアカウントの、これからの予定（取った時刻と中身）
     google_upcoming: Mutex<Option<(std::time::Instant, Vec<CalendarEvent>)>>,
+    /// Google と直接つないだアカウントがあるか（カレンダーの一覧を読んだときに分かる。まだ分からなければ None）
+    pub(crate) google_has_accounts: Mutex<Option<bool>>,
 }
 
 /// 右上の知らせ（17.13）
@@ -284,6 +286,7 @@ impl Core {
             term_fixing: Default::default(),
             prep_lock: Mutex::new(()),
             google_upcoming: Mutex::new(None),
+            google_has_accounts: Mutex::new(None),
         });
         // 17.11：流す列。ログインしていて、クラウド同期がオンのときだけ流す
         {
