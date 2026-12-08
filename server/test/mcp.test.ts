@@ -171,3 +171,20 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     assert.deepEqual(badBatch.json[1].result, {});
   } finally { await c.close(); }
 });
+
+test("17.67 それまでに発行した MCP 用の URL には、1 度だけ書き込み（消すことも含む）を許す", async () => {
+  const { openDb } = await import("../src/db.ts");
+  const { issueToken, migrateStore } = await import("../src/store.ts");
+  const db = openDb(":memory:");
+  const before = issueToken(db, "前からの AI", "mcp");
+  const dev = issueToken(db, "Mac", "device");
+  db.prepare("DELETE FROM app_config WHERE key = 'migr:mcp-write-all'").run();
+  migrateStore(db);
+  const w = (id: string) => Number((db.prepare("SELECT can_write FROM tokens WHERE id = ?").get(id) as { can_write: number }).can_write);
+  assert.equal(w(before.id), 1);
+  assert.equal(w(dev.id), 0, "MCP 用でないトークンは変えない");
+  // 2 度目は動かない（このあと「読むだけ」で発行した URL は読むだけのまま）
+  const after = issueToken(db, "あとの AI", "mcp");
+  migrateStore(db);
+  assert.equal(w(after.id), 0);
+});

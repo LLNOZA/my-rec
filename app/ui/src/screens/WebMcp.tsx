@@ -1,5 +1,5 @@
 // 14章 AI 連携（MCP）：ほかの AI（Claude・ChatGPT など）から、自分の会議を読むための URL を発行する。
-// 17.38「書き込みも許す」にすると、メモを足す・予定の議題・前提を書く・予定を作る／直すもできる（消すことはできない）
+// 17.38「書き込みも許す」にすると、メモを足す・予定の議題・前提を書く・予定を作る／直す／消すもできる（17.67）
 import { useEffect, useState } from "react";
 import { account, type McpToken, type McpWrite } from "../account";
 import { errorMessage } from "../api";
@@ -56,7 +56,7 @@ export function McpSection() {
     setBusy(true);
     setMsg(null);
     try {
-      if (write && !(await askConfirm("この URL を登録した AI は、会議のメモに書き足したり、予定の議題・前提を書いたり、Google カレンダーの予定を作ったり直したりできます（消すことはできません）。AI が会議の字幕の中の文に乗せられて書くこともありえます。書いたことはすべて下の記録に残ります。", { title: "書き込みも許しますか？", ok: "許して発行" }))) return;
+      if (write && !(await askConfirm("この URL を登録した AI は、会議のメモに書き足したり、予定の議題・前提を書いたり、Google カレンダーの予定を作ったり直したり消したりできます（繰り返しの予定はその回だけ）。AI が会議の字幕の中の文に乗せられて書くこともありえます。書いたことはすべて下の記録に残ります。", { title: "書き込みも許しますか？", ok: "許して発行" }))) return;
       const r = await account.createMcpToken(name.trim() || "AI 連携", write);
       setIssued({ name: r.name, url: r.url, write: !!r.write });
       setName("");
@@ -88,7 +88,7 @@ export function McpSection() {
         AI 連携（MCP）
       </h2>
       <p className="hint" style={{ margin: 0 }}>
-        Claude や ChatGPT などの AI から、自分の会議（字幕・メモ・要約）と予定を読めるようにします。見えるのはクラウドに同期した会議だけです。「書き込みも許す」にした URL では、AI が会議のメモに書き足す・予定の議題・前提を書く・Google カレンダーの予定を作る／直すこともできます（消すことはできません）。
+        Claude や ChatGPT などの AI から、自分の会議（字幕・メモ・要約）と予定を読めるようにします。見えるのはクラウドに同期した会議だけです。「書き込みも許す」にした URL では、AI が会議のメモに書き足す・予定の議題・前提を書く・Google カレンダーの予定を作る／直す／消すこともできます。
       </p>
 
       {issued && (
@@ -127,7 +127,7 @@ export function McpSection() {
             </ul>
             <p className="hint" style={{ margin: 0 }}>
               登録したら、AI に「myrec で先週の定例の決まったことをまとめて」のように頼めます。使える道具：会議の一覧・会議の詳細・字幕・字幕の検索・カレンダーの予定
-              {issued.write ? "。書く道具：会議にメモを足す・予定の議題・前提を書く・予定を作る・予定を直す（例：「明日の A 社との打ち合わせの議題を、前回の会議から作って myrec に書いて」）。" : "。"}
+              {issued.write ? "。書く道具：会議にメモを足す・予定の議題・前提を書く・予定を作る・予定を直す・予定を消す（例：「明日の A 社との打ち合わせの議題を、前回の会議から作って myrec に書いて」）。" : "。"}
             </p>
           </details>
           <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} onClick={() => setIssued(null)}>

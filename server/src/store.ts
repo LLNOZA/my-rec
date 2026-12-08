@@ -110,6 +110,11 @@ export function migrateStore(db: SqlDb): void {
   } catch {
     /* もうある */
   }
+  // 17.67 予定を消せるようにしたとき、それまでに発行した MCP 用の URL にも書き込み（消すことも含む）を許す。1 度だけ
+  if (!db.prepare("SELECT 1 FROM app_config WHERE key = 'migr:mcp-write-all'").get()) {
+    db.prepare("UPDATE tokens SET can_write = 1 WHERE kind = 'mcp' AND revoked_at IS NULL").run();
+    db.prepare("INSERT INTO app_config (key, value, updated_at) VALUES ('migr:mcp-write-all', '1', ?)").run(new Date().toISOString());
+  }
   try {
     // 17.42 ログインの失敗を、アカウント（メール。パスワードだけなら #admin）ごとにも数える
     db.exec("ALTER TABLE login_failures ADD COLUMN account TEXT");
