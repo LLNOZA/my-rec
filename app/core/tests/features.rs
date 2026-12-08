@@ -87,6 +87,22 @@ async fn start_from_event_creates_meeting_and_navigates() {
     assert!(c.start_from_event("missing", true, false).await.unwrap_err().to_string().contains("予定が見つかりません"));
 }
 
+/// カレンダーの画面の予定（明日以降など、これから 12 時間の控えにない）からも、画面が渡した予定で始められる
+#[tokio::test(flavor = "multi_thread")]
+async fn start_from_event_uses_the_event_the_screen_has() {
+    let d = tempfile::tempdir().unwrap();
+    let (c, _sink) = core(d.path()).await;
+    let tomorrow = ev("g:acc|cal|tomorrow", 21 * 3600, Some("https://meet.google.com/xyz-abcd-efg"));
+    assert!(c.start_from_event("g:acc|cal|tomorrow", false, false).await.is_err(), "控えになければ見つからない");
+    // ID がちがう予定は使わない
+    assert!(c.start_from_event_with("g:acc|cal|other", false, false, Some(tomorrow.clone())).await.is_err());
+    let m = c.start_from_event_with("g:acc|cal|tomorrow", false, false, Some(tomorrow)).await.unwrap();
+    let full = c.get_meeting(&m.id).unwrap();
+    assert_eq!(full.meeting.title, "予定g:acc|cal|tomorrow");
+    assert_eq!(full.meeting.meeting_url.as_deref(), Some("https://meet.google.com/xyz-abcd-efg"));
+    assert_eq!(full.extra.as_ref().unwrap()["participants"][0]["name"], "佐藤 花子");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn local_audio_is_deleted_after_retention() {
     let d = tempfile::tempdir().unwrap();

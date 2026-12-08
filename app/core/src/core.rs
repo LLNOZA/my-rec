@@ -2652,7 +2652,19 @@ impl Core {
 
     /// 予定から会議を作り、指定どおり文字起こし・ボットを始める
     pub async fn start_from_event(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool) -> Result<Meeting> {
+        self.start_from_event_with(event_id, transcribe, bot, None).await
+    }
+
+    /// 画面が持っている予定（given）からも始められる。カレンダーの画面の予定は、これから 12 時間の予定の控えにないことがある
+    /// （明日以降の予定・設定の「カレンダー」がオフで Google と直接つないでいるとき）
+    pub async fn start_from_event_with(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>) -> Result<Meeting> {
         let mut ev = self.events_cache.lock().unwrap().get(event_id).cloned();
+        if ev.is_none() {
+            if let Some(g) = given.filter(|g| g.id == event_id && !g.id.is_empty()) {
+                self.events_cache.lock().unwrap().insert(g.id.clone(), g.clone());
+                ev = Some(g);
+            }
+        }
         if ev.is_none() {
             self.list_upcoming_events().await;
             ev = self.events_cache.lock().unwrap().get(event_id).cloned();
