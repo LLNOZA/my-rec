@@ -371,7 +371,7 @@ export function CalendarScreen({ day }: { day?: string }) {
               }}
               onOpenMeeting={(id) => openMeeting(id, [id])}
               onStart={(e, bot) => {
-                api.startFromEvent(e.id, !bot, bot).then(
+                api.startFromEvent(e.id, !bot, bot, e).then(
                   (m) => navigate({ name: "meeting", id: m.id }),
                   (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
                 );

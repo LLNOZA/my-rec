@@ -128,8 +128,26 @@ export const api = {
   // 6.2
   listUpcomingEvents: () => call<CalendarEvent[]>("list_upcoming_events"),
   findMeetingUrl: () => call<FoundUrl>("find_meeting_url"),
-  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean) =>
-    call<Meeting>("start_from_event", { eventId, transcribe, bot }),
+  /** event：画面が持っている予定（カレンダーの画面から。これから 12 時間の予定の控えになくても始められる） */
+  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean, event?: MacEvent) =>
+    call<Meeting>("start_from_event", {
+      eventId,
+      transcribe,
+      bot,
+      event: event
+        ? {
+            id: event.id,
+            title: event.title,
+            start: event.start,
+            end: event.end,
+            url: event.url,
+            calendar: null,
+            calendarId: event.calendarId,
+            uid: event.uid ?? null,
+            attendees: event.attendees.filter((a) => !a.self).map((a) => ({ name: a.name || a.email || "", email: a.email })).filter((a) => a.name),
+          }
+        : null,
+    }),
   getUsage: () => call<Usage | null>("get_usage"),
   // 6.4
   testServer: () => call<{ ok: boolean; message: string }>("test_server"),

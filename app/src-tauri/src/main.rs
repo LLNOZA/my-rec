@@ -194,8 +194,8 @@ async fn find_meeting_url(core: State<'_, Arc<Core>>) -> R<Value> {
     Ok(core.find_meeting_url().await)
 }
 #[tauri::command]
-async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool) -> R<Meeting> {
-    core.inner().clone().start_from_event(&event_id, transcribe, bot).await.map_err(e)
+async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>) -> R<Meeting> {
+    core.inner().clone().start_from_event_with(&event_id, transcribe, bot, event).await.map_err(e)
 }
 
 #[tauri::command]
