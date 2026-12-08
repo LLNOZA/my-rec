@@ -43,7 +43,7 @@ export interface FileStore {
 /** 音声 1 ファイルの上限（3 時間の m4a でも収まる大きさ）。 */
 export const MAX_FILE_BYTES = 500 * 1024 * 1024;
 
-/** キーは meetings/<会議ID>/<ファイル名> の形だけを受け付ける。 */
+/** キーは meetings/<会議ID>/<ファイル名> または preps/<ユーザー>/<資料ID> の形だけを受け付ける。 */
 export function validFileKey(key: string): boolean {
   // 17.37 予定の資料は preps/<ユーザー>/<資料 ID>
   return /^(meetings|preps)\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(key) && !key.includes("..");
