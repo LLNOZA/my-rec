@@ -1201,3 +1201,17 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 - 会議の画面（録音中）：字幕の行を分け、メモを打つ・話し始める・待ちの数が変わるたびに全部の行を描き直さない。新しい字幕は末尾に付けるだけ。
 - 会議の詳細：画面の外の字幕の行は組み立て・描画を省く（`content-visibility: auto`）。2 つ目の音声を合わせる聞き手を、動画を閉じるときに外す（積み重なっていた）。
 - カレンダーの記録の一覧：2 秒ごとに全会議を読み直していたのを、会議が変わるまで（最長 1 分）使い回す。使っていない `list_crm_events` の呼び出しをやめた。
+
+## 17.69 会社・人のマスタと、会議とのひもづけ（0.1.59）
+
+会議を「どの会社の、だれとの会議か」でたどれるようにする。マスタはサーバーにある（`server/src/directory.ts`）。中身を整える（ひもづけ・表記ゆれや二重の整理）のは主に AI（MCP）で、アプリは持つ・見せる・手で直す。
+
+- 表（利用者ごと）：`dir_companies`（名前・社外/社内・メモ）、`dir_company_domains`、`dir_people`（名前・会社・肩書き・メモ）、`dir_person_emails`、`dir_meeting_people`、`dir_meeting_companies`、`dir_meeting_hidden`（外したことの印）、`dir_meeting_names`（会議に出てくる名前の控え）、`dir_log`（変更の記録）。
+- 自動のひもづけ：`/v1/sync/push` で会議が入るたびに `indexDoc`。主催者・参加者のうちメールアドレスのある人は、そのメールアドレスの人につなぐ（いなければ作る）。会社は、登録してあるドメインで入る（gmail.com などだれでも使えるドメインは会社に付けられない）。メールアドレスのない名前（参加者・話者名）は「まだつないでいない名前」として残し、AI か手でつなぐ。前からある会議は、最初に読むときにまとめて入れる（`ensureIndexed`）。
+- 会議の「相手の会社」＝付いている人の所属（社内の会社は除く）＋直接付けた会社。
+- だれが決めたかを持つ（`auto` / `ai` / `user`）。利用者が画面で直した名前・所属には鍵が付き（`name_locked` / `company_locked`）、AI は変えられない。利用者が作ったものを AI は消せず、利用者が付けたひもづけを AI は外せず、利用者が外したものを AI も自動も付け直さない。鍵は画面の「AI に任せる」で外せる。
+- 二重の登録は断る：名前から法人の種類・空白・全角半角・敬称を除いた形（`companyKey` / `personKey`）が同じなら 409 で、今あるものの id を返す。
+- 変更はすべて `dir_log` に残り（だれが・何を）、1 件ずつ元に戻せる（`undo`）。あとの変更が同じ行に触れているときは 409 `undo_blocked`（新しいほうから戻す）。
+- REST（ログインした利用者）：`/v1/dir/overview`、`meeting-index`、`unlinked`、`companies[/:id[/merge]]`、`people[/:id[/merge]]`、`meetings/:id[/links|/reviewed]`、`log[/:seq/undo]`。
+- MCP：読む `list_companies` `get_company` `list_people` `get_person` `list_unlinked_meetings` `get_meeting_links` `list_directory_changes`。書く（書き込みを許した URL だけ）`create_company` `update_company` `merge_companies` `delete_company` `create_person` `update_person` `set_people_company` `merge_people` `delete_person` `link_meeting` `unlink_meeting` `mark_meetings_reviewed` `undo_directory_change`。`list_meetings` は `company_id` / `person_id` で絞れ、`get_meeting` に相手の会社・人・まだつないでいない名前が出る。AI が書いたことは `mcp_writes` にも残る。
+- アプリ：メニュー「会社・人」（`#/directory`、`screens/Directory.tsx`）に、会社／人／未整理の会議／変更の記録。会社・人のページで直す・まとめる・消す。会議の詳細の参加者の下に会社・人（`components/MeetingLinks.tsx`）。Mac 版はコマンド `directory`（`/v1/dir/` をそのまま呼ぶ）、ブラウザ版は `http`。ログインしていないと使えない。iPhone 版にはまだない。

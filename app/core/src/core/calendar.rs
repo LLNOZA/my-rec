@@ -208,6 +208,22 @@ impl Core {
         Ok(())
     }
 
+    /// 17.69 会社・人のマスタと会議とのひもづけ（サーバーにある）。画面からの読み書きを、そのままサーバーの /v1/dir/ に渡す
+    pub async fn directory(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        if !path.starts_with("/v1/dir/") || path.contains("..") {
+            bail!("path が正しくありません");
+        }
+        let c = self.bot_client().map_err(|_| anyhow!("会社・人を使うには、設定の「アカウント」で myrec にログインしてください"))?;
+        let m = match method {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "PATCH" => reqwest::Method::PATCH,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => bail!("method が正しくありません"),
+        };
+        c.call_json(m, path, body.as_ref(), 60).await
+    }
+
     /// 17.65 日程調整リンク（サーバーに 1 人 1 つ）。返すのは { url, ...設定 } か null
     pub async fn booking_link(&self, op: &str, settings: Option<Value>) -> Result<Value> {
         let c = self.bot_client().map_err(|_| anyhow!("日程調整リンクには、設定の「アカウント」で myrec にログインしてください"))?;

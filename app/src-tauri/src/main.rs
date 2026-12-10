@@ -496,6 +496,12 @@ fn web_live_meeting(core: State<'_, Arc<Core>>) -> Option<String> {
     core.inner().active_meeting()
 }
 
+/// 17.69 会社・人のマスタ（サーバーの /v1/dir/ をそのまま呼ぶ）
+#[tauri::command]
+async fn directory(core: State<'_, Arc<Core>>, method: String, path: String, body: Option<Value>) -> R<Value> {
+    core.inner().directory(&method, &path, body).await.map_err(e)
+}
+
 /// 17.65 日程調整リンク：op は get / save（settings で作る・変える）/ revoke
 #[tauri::command]
 async fn booking_link(core: State<'_, Arc<Core>>, op: String, settings: Option<Value>) -> R<Value> {
@@ -1097,6 +1103,7 @@ fn main() {
             set_mic_muted,
             share_link,
             booking_link,
+            directory,
             web_live_meeting,
             mic_muted,
             set_capture_target,

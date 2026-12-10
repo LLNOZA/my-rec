@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 // 17.45 開いたときに要る画面だけを最初に読む。ほかは開いたときに読む（最初の読み込みを軽くする）
 const AskAllScreen = lazy(() => import("./screens/AskAll").then((m) => ({ default: m.AskAllScreen })));
 const SettingsScreen = lazy(() => import("./screens/Settings").then((m) => ({ default: m.SettingsScreen })));
+const DirectoryScreen = lazy(() => import("./screens/Directory").then((m) => ({ default: m.DirectoryScreen })));
 const CalendarScreen = lazy(() => import("./screens/Calendar").then((m) => ({ default: m.CalendarScreen })));
 const WebLogin = lazy(() => import("./screens/WebLogin").then((m) => ({ default: m.WebLogin })));
 const WebSettings = lazy(() => import("./screens/WebSettings").then((m) => ({ default: m.WebSettings })));
@@ -144,6 +145,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           <NavIcon d="M4 5h16M4 10h16M4 15h10M4 20h7" />
           <span className="nav-label">会議</span>
         </a>
+        <a className="nav-item" href={href({ name: "directory" })} aria-current={screen.name === "directory" ? "page" : undefined} title={tip("会社・人")}>
+          <NavIcon d="M4 20V6l7-3v17M11 9h9v11M4 20h16M7 9h1M7 13h1M14 13h3M14 16h3" />
+          <span className="nav-label">会社・人</span>
+        </a>
         <a className="nav-item" href={href({ name: "ask" })} aria-current={screen.name === "ask" ? "page" : undefined} title={tip("AI に聞く")}>
           <NavIcon d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5" />
           <span className="nav-label">AI に聞く</span>
@@ -180,6 +185,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         {screen.name === "calendar" && (
           <main className="main-scroll">
             <Suspense fallback={null}><CalendarScreen key={screen.day ?? "today"} day={screen.day} /></Suspense>
+          </main>
+        )}
+        {screen.name === "directory" && (
+          <main className="main-scroll">
+            <Suspense fallback={null}><DirectoryScreen route={screen} /></Suspense>
           </main>
         )}
         {screen.name === "settings" && (

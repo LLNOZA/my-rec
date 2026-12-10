@@ -7,6 +7,7 @@ import { GOOGLE_SCHEMA } from "./google.ts";
 import { PREP_SCHEMA } from "./prep.ts";
 import { BOOKING_SCHEMA } from "./booking.ts";
 import { MCP_WRITE_SCHEMA } from "./mcpwrite.ts";
+import { DIRECTORY_SCHEMA } from "./directory.ts";
 import { PREFS_SCHEMA } from "./prefs.ts";
 export { SCHEMA, hashToken, issueToken, findTokenId, migrateStore, type BotRow } from "./store.ts";
 
@@ -19,6 +20,7 @@ export function openDb(path: string): DatabaseSync {
   db.exec(PREP_SCHEMA);
   db.exec(BOOKING_SCHEMA);
   db.exec(MCP_WRITE_SCHEMA);
+  db.exec(DIRECTORY_SCHEMA);
   db.exec(PREFS_SCHEMA);
   migrateStore(db);
   return db;

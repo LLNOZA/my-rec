@@ -1,12 +1,24 @@
 import { useEffect, useState } from "react";
 
-export type Route = { name: "home" } | { name: "ask" } | { name: "meeting"; id: string } | { name: "settings" } | { name: "calendar"; day?: string };
+/** 17.69 会社・人：一覧（tab）か、会社・人 1 件（kind と id） */
+export type DirRoute = { name: "directory"; tab?: "companies" | "people" | "unlinked" | "log"; kind?: "company" | "person"; id?: string };
+export type Route = { name: "home" } | { name: "ask" } | { name: "meeting"; id: string } | { name: "settings" } | { name: "calendar"; day?: string } | DirRoute;
 
 export function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "ask") return { name: "ask" };
   if (parts[0] === "calendar") return { name: "calendar", day: /^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? "") ? parts[1] : undefined };
+  if (parts[0] === "directory") {
+    if ((parts[1] === "company" || parts[1] === "person") && parts[2]) {
+      try {
+        return { name: "directory", kind: parts[1], id: decodeURIComponent(parts[2]) };
+      } catch {
+        return { name: "directory" };
+      }
+    }
+    return { name: "directory", tab: parts[1] === "people" || parts[1] === "unlinked" || parts[1] === "log" ? parts[1] : "companies" };
+  }
   if (parts[0] === "meeting" && parts[1]) {
     try {
       return { name: "meeting", id: decodeURIComponent(parts[1]) };
@@ -27,6 +39,9 @@ export function href(r: Route): string {
       return "#/ask";
     case "calendar":
       return r.day ? `#/calendar/${r.day}` : "#/calendar";
+    case "directory":
+      if (r.kind && r.id) return `#/directory/${r.kind}/${encodeURIComponent(r.id)}`;
+      return r.tab && r.tab !== "companies" ? `#/directory/${r.tab}` : "#/directory";
     case "meeting":
       return `#/meeting/${encodeURIComponent(r.id)}`;
   }

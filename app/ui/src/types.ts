@@ -664,3 +664,69 @@ export interface UpdateState {
   message: string | null;
   checkedAt: string | null;
 }
+
+// ---- 17.69 会社・人のマスタと、会議とのひもづけ ----
+export interface DirCompany {
+  id: string;
+  name: string;
+  kind: "external" | "internal";
+  domains: string[];
+  note: string;
+  /** 利用者が名前を決めた（AI は変えられない） */
+  nameLocked: boolean;
+  createdBy: "auto" | "user" | "ai";
+  people: number;
+  meetings: number;
+  lastMeetingAt: string | null;
+  updatedAt: string;
+}
+export interface DirPerson {
+  id: string;
+  name: string;
+  emails: string[];
+  companyId: string | null;
+  companyName: string | null;
+  title: string;
+  note: string;
+  nameLocked: boolean;
+  companyLocked: boolean;
+  createdBy: "auto" | "user" | "ai";
+  /** ログインしている本人 */
+  self: boolean;
+  meetings: number;
+  lastMeetingAt: string | null;
+  updatedAt: string;
+}
+export interface DirMeetingHead {
+  id: string;
+  title: string;
+  startedAt: string;
+}
+export interface DirMeetingLinks extends DirMeetingHead {
+  people: (DirPerson & { label: string; source: "auto" | "user" | "ai" })[];
+  /** source が derived のものは、人の所属から出ている */
+  companies: (DirCompany & { source: "derived" | "user" | "ai" })[];
+  /** メールアドレスがなく、まだだれにもつないでいない名前 */
+  unresolved: { name: string; kind: "organizer" | "participant" | "speaker" }[];
+  noCompany: { id: string; name: string; emails: string[] }[];
+  reviewed: boolean;
+  needs: boolean;
+}
+export interface DirOverview {
+  companies: DirCompany[];
+  people: DirPerson[];
+  /** まだ整理していない会議の数 */
+  unlinked: number;
+  meetings: number;
+}
+export interface DirLogEntry {
+  id: number;
+  at: string;
+  actor: "user" | "ai";
+  /** 「自分」か、AI の URL に付けた名前 */
+  by: string;
+  op: string;
+  summary: string;
+  undoneAt: string | null;
+  canUndo: boolean;
+}
