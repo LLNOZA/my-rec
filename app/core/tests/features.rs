@@ -83,6 +83,13 @@ async fn start_from_event_creates_meeting_and_navigates() {
     assert!(c.list_notices().iter().any(|n| n.kind == "start_failed" && n.body.contains("文字起こし")));
     let nav = sink.named("navigate");
     assert_eq!(nav.last().unwrap()["route"], format!("#/meeting/{}", ms[0].id));
+    // 画面は、録音の開始（とその失敗の通知）を待たずに移る
+    {
+        let evs = sink.events.lock().unwrap();
+        let at_nav = evs.iter().position(|(n, _)| n == "navigate").expect("navigate");
+        let at_fail = evs.iter().position(|(n, v)| n == "notice" && v["kind"] == "start_failed").expect("start_failed notice");
+        assert!(at_nav < at_fail, "navigate {at_nav} before failure {at_fail}");
+    }
     // 予定がなければ分かる言葉で断る
     assert!(c.start_from_event("missing", true, false).await.unwrap_err().to_string().contains("予定が見つかりません"));
 }

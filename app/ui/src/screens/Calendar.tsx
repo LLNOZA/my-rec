@@ -6,7 +6,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, MacEvent } from "../types";
-import { navigate, openMeeting } from "../router";
+import { openMeeting } from "../router";
 import { askRepeatScope, askSendUpdates, cacheGet, cachePut, CalSidebar, EventPanel, planDelete, prefetchAround, rangeCache, useMacCalendar, type MacState } from "../components/CalendarKit";
 import { toast } from "../components/Toast";
 import { FreeSlotsDialog } from "../components/FreeSlots";
@@ -385,8 +385,9 @@ export function CalendarScreen({ day }: { day?: string }) {
               }}
               onOpenMeeting={(id) => openMeeting(id, [id])}
               onStart={(e, bot) => {
+                // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
                 api.startFromEvent(e.id, !bot, bot, e).then(
-                  (m) => navigate({ name: "meeting", id: m.id }),
+                  () => {},
                   (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
                 );
               }}
