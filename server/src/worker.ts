@@ -21,6 +21,7 @@ import { GOOGLE_SCHEMA } from "./google.ts";
 import { PREP_SCHEMA } from "./prep.ts";
 import { BOOKING_SCHEMA } from "./booking.ts";
 import { MCP_WRITE_SCHEMA } from "./mcpwrite.ts";
+import { DIRECTORY_SCHEMA } from "./directory.ts";
 import { PREFS_SCHEMA } from "./prefs.ts";
 
 // ---- 使う分だけの型（@cloudflare/workers-types は Node の型とぶつかるので入れない）----
@@ -121,6 +122,7 @@ export class Hub extends DurableObject<Env> {
     this.db.exec(PREP_SCHEMA);
     this.db.exec(BOOKING_SCHEMA);
     this.db.exec(MCP_WRITE_SCHEMA);
+    this.db.exec(DIRECTORY_SCHEMA);
     this.db.exec(PREFS_SCHEMA);
     migrateStore(this.db);
     const mode = (env.RECALL_MODE ?? "live").toLowerCase();

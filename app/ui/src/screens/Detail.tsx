@@ -8,6 +8,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { askConfirm } from "../components/askConfirm";
 import { toast } from "../components/Toast";
 import { Participants } from "../components/Participants";
+import { MeetingLinks } from "../components/MeetingLinks";
 import { AskClaude } from "../components/AskClaude";
 import { MinutesView } from "../components/MinutesView";
 import { Dock, type DockPane } from "../components/Dock";
@@ -1161,6 +1162,7 @@ function MeetingInfo({ meetingId, extra, hideMedia = false, onChanged }: { meeti
   return (
     <>
       <Participants meetingId={meetingId} extra={extra} onSaved={onChanged} />
+      <MeetingLinks meetingId={meetingId} refreshKey={JSON.stringify([extra.participants ?? [], extra.organizer ?? null])} />
       {!hideMedia && extra.video && <MediaCard meetingId={meetingId} media={extra.video} kind="video" />}
       {!hideMedia && !extra.video && extra.audio && <MediaCard meetingId={meetingId} media={extra.audio} kind="audio" />}
     </>

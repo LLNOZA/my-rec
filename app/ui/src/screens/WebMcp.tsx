@@ -10,6 +10,19 @@ const TOOL_LABEL: Record<string, string> = {
   write_event_prep: "予定の議題・前提を書いた",
   create_event: "予定を作った",
   update_event: "予定を直した",
+  create_company: "会社を作った",
+  update_company: "会社を直した",
+  merge_companies: "会社をまとめた",
+  delete_company: "会社を消した",
+  create_person: "人を作った",
+  update_person: "人を直した",
+  set_people_company: "人の会社を決めた",
+  merge_people: "人をまとめた",
+  delete_person: "人を消した",
+  link_meeting: "会議に会社・人を付けた",
+  unlink_meeting: "会議から会社・人を外した",
+  mark_meetings_reviewed: "会議を整理済みにした",
+  undo_directory_change: "会社・人の変更を元に戻した",
 };
 
 function when(iso: string | null): string {
@@ -56,7 +69,7 @@ export function McpSection() {
     setBusy(true);
     setMsg(null);
     try {
-      if (write && !(await askConfirm("この URL を登録した AI は、会議のメモに書き足したり、予定の議題・前提を書いたり、Google カレンダーの予定を作ったり直したり消したりできます（繰り返しの予定はその回だけ）。AI が会議の字幕の中の文に乗せられて書くこともありえます。書いたことはすべて下の記録に残ります。", { title: "書き込みも許しますか？", ok: "許して発行" }))) return;
+      if (write && !(await askConfirm("この URL を登録した AI は、会議のメモに書き足したり、予定の議題・前提を書いたり、Google カレンダーの予定を作ったり直したり消したりできます（繰り返しの予定はその回だけ）。会社・人のマスタを整える（作る・直す・まとめる・会議に付ける）こともできます（「会社・人」の「変更の記録」から元に戻せます）。AI が会議の字幕の中の文に乗せられて書くこともありえます。書いたことはすべて下の記録に残ります。", { title: "書き込みも許しますか？", ok: "許して発行" }))) return;
       const r = await account.createMcpToken(name.trim() || "AI 連携", write);
       setIssued({ name: r.name, url: r.url, write: !!r.write });
       setName("");
@@ -88,7 +101,7 @@ export function McpSection() {
         AI 連携（MCP）
       </h2>
       <p className="hint" style={{ margin: 0 }}>
-        Claude や ChatGPT などの AI から、自分の会議（字幕・メモ・要約）と予定を読めるようにします。見えるのはクラウドに同期した会議だけです。「書き込みも許す」にした URL では、AI が会議のメモに書き足す・予定の議題・前提を書く・Google カレンダーの予定を作る／直す／消すこともできます。
+        Claude や ChatGPT などの AI から、自分の会議（字幕・メモ・要約）・予定・会社と人を読めるようにします。見えるのはクラウドに同期した会議だけです。「書き込みも許す」にした URL では、AI が会議のメモに書き足す・予定の議題・前提を書く・Google カレンダーの予定を作る／直す／消す、会社・人のマスタを整える（会議にひもづける・表記ゆれや二重をそろえる）こともできます。
       </p>
 
       {issued && (

@@ -1549,3 +1549,60 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 .assist-kind.k-propose, .assist-kind.k-angle { background: var(--spk-2-bg); color: var(--spk-2-ink); }
 .assist-kind.k-organize { background: var(--spk-4-bg); color: var(--spk-4-ink); }
 @media (prefers-reduced-motion: reduce) { .assist-item { transition: none; } }
+
+/* ---------- 17.69 会社・人 ---------- */
+.dir { gap: 20px; }
+.dir-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.dir-search { flex: 1 1 220px; min-width: 0; height: 36px; }
+.dir-check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.dir-list { display: flex; flex-direction: column; overflow: hidden; }
+.dir-row {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.6fr) 64px 64px 96px; gap: 12px; align-items: center;
+  padding: 10px 16px; min-height: 48px; border: none; border-top: 1px solid var(--line); background: none; color: inherit; text-decoration: none; text-align: left; font: inherit; font-size: 14px;
+}
+.dir-row:first-child { border-top: none; }
+a.dir-row:hover, button.dir-row:hover { background: var(--surface-sunken); cursor: pointer; }
+.dir-list[aria-label="人の一覧"] .dir-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1.4fr) 64px 96px; }
+.dir-row-un { grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr) 96px auto; }
+.dir-row-log { grid-template-columns: 96px auto minmax(0, 1fr) auto; }
+.dir-row-log.undone .dir-sum { color: var(--ink-muted); text-decoration: line-through; text-decoration-color: var(--line); }
+.dir-row-meeting { grid-template-columns: 96px minmax(0, 1fr); width: 100%; }
+.dir-row-person { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.8fr) 64px auto; }
+.dir-row-add { grid-template-columns: minmax(0, 1fr) auto; }
+.dir-name { display: flex; align-items: center; gap: 8px; min-width: 0; color: inherit; text-decoration: none; }
+.dir-name b, .dir-row-meeting .dir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
+.dir-open { border: none; background: none; padding: 0; font: inherit; text-align: left; cursor: pointer; }
+.dir-sub, .dir-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-sum { white-space: normal; }
+.dir-num { white-space: nowrap; color: var(--ink-muted); }
+.dir-date { white-space: nowrap; text-align: right; }
+.dir-row-log .dir-date, .dir-row-meeting .dir-date { text-align: left; }
+.dir-more { margin: 0; padding: 10px 16px; border-top: 1px solid var(--line); }
+.dir-form, .dir-detail { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.dir-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.dir-form-actions { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.dir-hint, .dir-lock { font-weight: 400; }
+.dir-lock { display: flex; gap: 8px; align-items: baseline; }
+.dir-title { font-size: 18px; font-weight: 700; height: 44px; }
+.dir-h2 { margin: 0 0 8px; font-size: 16px; line-height: 24px; }
+.dir-back { align-self: flex-start; font-size: 14px; color: var(--ink-muted); }
+.dir-ai { display: flex; align-items: flex-start; gap: 16px; padding: 14px 16px; background: var(--mint-soft); border-color: transparent; flex-wrap: wrap; }
+.dir-ai > span { display: flex; flex-direction: column; gap: 6px; flex: 1 1 320px; line-height: 22px; }
+.dir-prompt { display: block; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); font-family: inherit; font-size: 13px; line-height: 20px; white-space: normal; }
+.dir-danger { padding: 4px 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.dir-danger > .btn { align-self: flex-start; margin-left: 16px; }
+.badge-ai { background: var(--mint-soft); color: var(--mint-ink); border-color: transparent; font-weight: 700; }
+.link-chip { padding-right: 4px; }
+.link-chip a { color: inherit; text-decoration: none; }
+.link-chip a:hover { text-decoration: underline; }
+.link-x { border: none; background: none; width: 22px; height: 22px; border-radius: 50%; color: var(--ink-muted); cursor: pointer; font-size: 14px; line-height: 1; }
+.link-x:hover { background: var(--line); color: var(--ink); }
+.link-none { padding-top: 4px; }
+@media (max-width: 720px) {
+  .dir-row, .dir-list[aria-label="人の一覧"] .dir-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dir-row > .dir-sub, .dir-row > .dir-date { display: none; }
+  .dir-row-un, .dir-row-log, .dir-row-person { grid-template-columns: minmax(0, 1fr) auto; }
+  .dir-row-log > .dir-date { display: block; }
+  .dir-fields { grid-template-columns: minmax(0, 1fr); }
+}

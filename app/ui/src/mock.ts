@@ -931,6 +931,20 @@ export function createMockBackend(): Backend {
       if (op === "revoke") delete mockShares[id];
       return mockShares[id] ?? null;
     },
+    // 17.69 会社・人（モックは読むだけ）
+    directory: async ({ method, path }) => {
+      await sleep(150);
+      const p = String(path).split("?")[0];
+      if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
+      const company = { id: "c_1", name: "株式会社ABC商事", kind: "external", domains: ["abc.example"], note: "", nameLocked: false, createdBy: "ai", people: 1, meetings: 1, lastMeetingAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      const person = { id: "p_1", name: "山田 太郎", emails: ["yamada@abc.example"], companyId: "c_1", companyName: company.name, title: "部長", note: "", nameLocked: false, companyLocked: false, createdBy: "auto", self: false, meetings: 1, lastMeetingAt: company.lastMeetingAt, updatedAt: company.updatedAt };
+      if (p === "/v1/dir/overview") return { companies: [company], people: [person], unlinked: 0, meetings: 1 };
+      if (p.startsWith("/v1/dir/companies/")) return { company, people: [person], meetings: [] };
+      if (p.startsWith("/v1/dir/people/")) return { person, meetings: [] };
+      if (p === "/v1/dir/unlinked") return { total: 0, meetings: [] };
+      if (p === "/v1/dir/log") return { log: [] };
+      throw new Error("見つかりません");
+    },
     booking_link: async ({ op, settings }) => {
       await sleep(300);
       if (op === "save") mockBooking = { url: mockBooking?.url ?? "https://myrec.example/b/mockBookingToken000000", ...(settings as object) };

@@ -1,5 +1,5 @@
 // 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
-import type { AskAllAnswer, BookingLink, BookingSettings, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
+import type { AskAllAnswer, BookingLink, BookingSettings, DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
   BotSession,
   CalendarItem,
   MediaRef,
@@ -97,6 +97,8 @@ function allMeetingsForCalendar(): Promise<MeetingSummary[]> {
   }
   return calMeetings.p;
 }
+
+const dirCall = <T>(method: string, path: string, body?: unknown) => call<T>("directory", { method, path, body });
 
 export const api = {
   listMeetings: (query?: string) => call<MeetingSummary[]>("list_meetings", query ? { query } : {}),
@@ -221,6 +223,27 @@ export const api = {
   getShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "get" }),
   createShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "create" }),
   revokeShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "revoke" }),
+  /** 17.69：会社・人のマスタと、会議とのひもづけ（サーバーにある。ログインが要る） */
+  dir: {
+    overview: () => dirCall<DirOverview>("GET", "/v1/dir/overview"),
+    company: (id: string) => dirCall<{ company: DirCompany; people: DirPerson[]; meetings: DirMeetingHead[] }>("GET", `/v1/dir/companies/${encodeURIComponent(id)}`),
+    createCompany: (body: { name: string; domains?: string[]; kind?: string; note?: string }) => dirCall<{ company: DirCompany }>("POST", "/v1/dir/companies", body),
+    updateCompany: (id: string, body: Record<string, unknown>) => dirCall<{ company: DirCompany }>("PATCH", `/v1/dir/companies/${encodeURIComponent(id)}`, body),
+    deleteCompany: (id: string) => dirCall<{ ok: boolean }>("DELETE", `/v1/dir/companies/${encodeURIComponent(id)}`),
+    mergeCompanies: (keep: string, from: string[]) => dirCall<{ company: DirCompany }>("POST", `/v1/dir/companies/${encodeURIComponent(keep)}/merge`, { from }),
+    person: (id: string) => dirCall<{ person: DirPerson; meetings: DirMeetingHead[] }>("GET", `/v1/dir/people/${encodeURIComponent(id)}`),
+    createPerson: (body: { name: string; emails?: string[]; companyId?: string | null; title?: string; note?: string }) => dirCall<{ person: DirPerson }>("POST", "/v1/dir/people", body),
+    updatePerson: (id: string, body: Record<string, unknown>) => dirCall<{ person: DirPerson }>("PATCH", `/v1/dir/people/${encodeURIComponent(id)}`, body),
+    deletePerson: (id: string) => dirCall<{ ok: boolean }>("DELETE", `/v1/dir/people/${encodeURIComponent(id)}`),
+    mergePeople: (keep: string, from: string[]) => dirCall<{ person: DirPerson }>("POST", `/v1/dir/people/${encodeURIComponent(keep)}/merge`, { from }),
+    meeting: (id: string) => dirCall<DirMeetingLinks>("GET", `/v1/dir/meetings/${encodeURIComponent(id)}`),
+    link: (meetingId: string, body: { personIds?: string[]; companyIds?: string[]; label?: string }) => dirCall<DirMeetingLinks>("POST", `/v1/dir/meetings/${encodeURIComponent(meetingId)}/links`, body),
+    unlink: (meetingId: string, body: { personIds?: string[]; companyIds?: string[] }) => dirCall<DirMeetingLinks>("DELETE", `/v1/dir/meetings/${encodeURIComponent(meetingId)}/links`, body),
+    setReviewed: (meetingId: string, reviewed: boolean) => dirCall<{ ok: boolean }>("POST", `/v1/dir/meetings/${encodeURIComponent(meetingId)}/reviewed`, { reviewed }),
+    unlinked: () => dirCall<{ total: number; meetings: DirMeetingLinks[] }>("GET", "/v1/dir/unlinked?limit=100"),
+    log: () => dirCall<{ log: DirLogEntry[] }>("GET", "/v1/dir/log?limit=200"),
+    undo: (id: number) => dirCall<{ ok: boolean }>("POST", `/v1/dir/log/${id}/undo`, {}),
+  },
   /** 17.65：日程調整リンク（外の人が空き枠から予約する） */
   getBookingLink: () => call<BookingLink | null>("booking_link", { op: "get" }),
   saveBookingLink: (settings: BookingSettings) => call<BookingLink | null>("booking_link", { op: "save", settings }),

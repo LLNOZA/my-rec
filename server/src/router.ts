@@ -1,5 +1,6 @@
 // HTTP の入口（WebSocket 以外）。fetch の Request / Response だけで書き、Node と Cloudflare の両方から呼ぶ。
 import type { FileStore } from "./files.ts";
+import { Directory, handleDirHttp } from "./directory.ts";
 import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
@@ -349,7 +350,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const w: WriteCtx | null = canWrite
       ? { db: d.db, userId: u.id, tokenId: tid, nowIso, editDoc: (id, fn) => d.sync.serverEdit(u.id, id, tid, fn), publish: (msg) => d.publish?.(u.id, msg) }
       : null;
-    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w);
+    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso));
   }
 
   // 17.17 Google から戻ってくるところ（ブラウザで開く。トークンなし。state で誰の手続きかを確かめる）
@@ -826,6 +827,12 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     throw new HttpError(405, "method_not_allowed", "使えないメソッドです");
   }
 
+  // ---- 17.69 会社・人のマスタと、会議とのひもづけ ----
+  if (path.startsWith("/v1/dir/")) {
+    const dir = new Directory(d.db, uid, { kind: "user", tokenId }, new Date(d.service.now()).toISOString());
+    return json(200, await handleDirHttp(dir, method, path, url.searchParams, () => readJson(req)));
+  }
+
   // ---- 同期（CONTRACTS.md 7章）----
   if (path === "/v1/sync/stats" && method === "GET") return json(200, { ...d.sync.stats(uid), files: d.files !== null });
   if (path === "/v1/sync/pull" && method === "GET") {
@@ -837,6 +844,19 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
   if (path === "/v1/sync/push" && method === "POST") {
     const docs = SyncStore.parsePush(await readJson(req, MAX_SYNC_BODY));
     const { results, deletedIds } = d.sync.push(tokenId, uid, docs);
+    // 17.69 置いた会議の参加者を、メールアドレスで人マスタにつなぐ（消した会議はひもづけも消す）
+    const dir = new Directory(d.db, uid, { kind: "user", tokenId }, new Date(d.service.now()).toISOString());
+    for (const r of results) {
+      if (!r.ok) continue;
+      const doc = docs.find((x) => x.id === r.id);
+      if (!doc) continue;
+      try {
+        if (doc.deleted) dir.forgetMeeting(doc.id);
+        else dir.indexDoc(doc.id, doc.data);
+      } catch {
+        /* ひもづけの失敗で同期は止めない（次に読むときに入れ直す） */
+      }
+    }
     if (d.files) for (const id of deletedIds) await d.files.deletePrefix(meetingPrefix(id));
     return json(200, { results });
   }
