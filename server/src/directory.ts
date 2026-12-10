@@ -71,6 +71,14 @@ type Row = Record<string, SqlValue>;
 const NAME_MAX = 120;
 const NOTE_MAX = 2000;
 const LOG_KEEP = 3000;
+/** これまでの会議を目録に入れるのは、1 回の呼び出しでここまで（残りは次の呼び出しで） */
+const INDEX_BATCH = 150;
+const WRITE_METHODS = ["createCompany", "updateCompany", "mergeCompanies", "deleteCompany", "createPerson", "updatePerson", "setPeopleCompany", "mergePeople", "deletePerson", "linkMeeting", "unlinkMeeting", "setReviewed", "undo"] as const;
+const sameRow = (a: Row | null, b: Row | null): boolean => {
+  if (!a || !b) return a === b || (!a && !b);
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => (a[k] ?? null) === (b[k] ?? null));
+};
 const UNDO_MAX_BYTES = 600_000;
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const DOMAIN_RE = /^(?=.{3,100}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
@@ -158,16 +166,26 @@ class Tx {
   get touched() {
     return this.prior.size;
   }
+  /** 途中で断ったとき：ここまでに書いたものを、書く前に戻す */
+  rollback() {
+    for (const p of [...this.prior.values()].reverse()) {
+      if (p.row) rawPut(this.db, p.table, p.row);
+      else rawDel(this.db, p.table, p.key);
+    }
+    this.prior.clear();
+  }
   commit(userId: string, actor: Actor, op: string, summary: string, nowIso: string): number | null {
     if (!this.prior.size) return null;
-    const priors = [...this.prior.values()];
+    // after：この変更のあとの姿。元に戻すとき、そのあとで（同期などで）変わっていないかを見る
+    const priors = [...this.prior.values()].map((p) => ({ ...p, after: this.read(p.table, p.key) }));
     let undo: string | null = JSON.stringify(priors);
     if (undo.length > UNDO_MAX_BYTES) undo = null;
     this.db
       .prepare("INSERT INTO dir_log (user_id, at, actor, token_id, op, summary, keys, undo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(userId, nowIso, actor.kind, actor.tokenId, op, summary.slice(0, 400), JSON.stringify([...this.prior.keys()]), undo);
     const seq = Number((this.db.prepare("SELECT MAX(seq) AS s FROM dir_log WHERE user_id = ?").get(userId) as { s: number }).s);
-    this.db.prepare("DELETE FROM dir_log WHERE user_id = ? AND seq <= ?").run(userId, seq - LOG_KEEP);
+    // 記録は利用者ごとに新しいほうから LOG_KEEP 件（seq は全員で通しなので、引き算では数えない）
+    this.db.prepare("DELETE FROM dir_log WHERE user_id = ? AND seq <= (SELECT seq FROM dir_log WHERE user_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)").run(userId, userId, LOG_KEEP);
     return seq;
   }
 }
@@ -234,7 +252,25 @@ export class Directory {
     this.userId = userId;
     this.actor = actor;
     this.nowIso = nowIso;
+    // 書く操作は「全部か、何もなしか」：途中で断ったら、そこまでに書いたものを戻す（SQL のトランザクションは Durable Object で使えないので、控えから戻す）
+    const self = this as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const k of WRITE_METHODS) {
+      const f = self[k].bind(this);
+      self[k] = (...a: unknown[]) => {
+        try {
+          return f(...a);
+        } catch (e) {
+          this.cur?.rollback();
+          throw e;
+        } finally {
+          this.cur = null;
+        }
+      };
+    }
   }
+  private cur: Tx | null = null;
+  /** これまでの会議のうち、まだ目録に入れていない数（多いときは何回かに分けて入れる） */
+  pending = 0;
 
   // ---------- 読む ----------
   private company(id: string): CompanyRow {
@@ -268,6 +304,8 @@ export class Directory {
     const mp = this.db.prepare("SELECT meeting_id, person_id, label, source FROM dir_meeting_people WHERE user_id = ?").all(u) as { meeting_id: string; person_id: string; label: string; source: string }[];
     const mc = this.db.prepare("SELECT meeting_id, company_id, source FROM dir_meeting_companies WHERE user_id = ?").all(u) as { meeting_id: string; company_id: string; source: string }[];
     const hidden = this.db.prepare("SELECT meeting_id, kind, ref_id FROM dir_meeting_hidden WHERE user_id = ?").all(u) as { meeting_id: string; kind: string; ref_id: string }[];
+    const nameRows = this.db.prepare("SELECT meeting_id, names, sig, reviewed_sig FROM dir_meeting_names WHERE user_id = ?").all(u) as { meeting_id: string; names: string; sig: string; reviewed_sig: string | null }[];
+    const namesOf = new Map(nameRows.map((r) => [r.meeting_id, r]));
     const heads = this.db.prepare("SELECT id, json_extract(meta, '$.title') AS title, started_at FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL").all(u) as { id: string; title: string | null; started_at: string | null }[];
     const meetings = new Map(heads.map((h) => [h.id, { id: h.id, title: h.title ?? "", startedAt: h.started_at ?? "" }]));
     const cById = new Map(companies.map((c) => [c.id, c]));
@@ -322,7 +360,7 @@ export class Directory {
       title: p.title, note: p.note, nameLocked: p.name_locked === 1, companyLocked: p.company_locked === 1, createdBy: p.created_by, self: !!self && (emailsOf.get(p.id) ?? []).includes(self),
       meetings: meetingsOfPerson.get(p.id)?.size ?? 0, lastMeetingAt: last(meetingsOfPerson.get(p.id)), updatedAt: p.updated_at,
     });
-    return { companies, people, meetings, cById, pById, peopleOfMeeting, companiesOfMeeting, meetingsOfCompany, meetingsOfPerson, companyOut, personOut };
+    return { namesOf, companies, people, meetings, cById, pById, peopleOfMeeting, companiesOfMeeting, meetingsOfCompany, meetingsOfPerson, companyOut, personOut };
   }
 
   private sortMeetings(ids: Iterable<string>, meetings: Map<string, MeetingHead>): MeetingHead[] {
@@ -337,6 +375,7 @@ export class Directory {
       people: s.people.map(s.personOut).sort(byRecent),
       unlinked: this.unlinked({ limit: 1 }, s).total,
       meetings: s.meetings.size,
+      pending: this.pending,
     };
   }
 
@@ -373,8 +412,8 @@ export class Directory {
     return { person: s.personOut(p), meetings: this.sortMeetings(s.meetingsOfPerson.get(id) ?? [], s.meetings) };
   }
 
-  private namesRow(meetingId: string): { names: NameEntry[]; sig: string; reviewed_sig: string | null } {
-    const r = this.db.prepare("SELECT names, sig, reviewed_sig FROM dir_meeting_names WHERE user_id = ? AND meeting_id = ?").get(this.userId, meetingId) as { names: string; sig: string; reviewed_sig: string | null } | undefined;
+  private namesRow(meetingId: string, pre?: Map<string, { names: string; sig: string; reviewed_sig: string | null }>): { names: NameEntry[]; sig: string; reviewed_sig: string | null } {
+    const r = pre ? pre.get(meetingId) : (this.db.prepare("SELECT names, sig, reviewed_sig FROM dir_meeting_names WHERE user_id = ? AND meeting_id = ?").get(this.userId, meetingId) as { names: string; sig: string; reviewed_sig: string | null } | undefined);
     if (!r) return { names: [], sig: "", reviewed_sig: null };
     try {
       return { names: JSON.parse(r.names) as NameEntry[], sig: r.sig, reviewed_sig: r.reviewed_sig };
@@ -385,7 +424,7 @@ export class Directory {
 
   /** 会議 1 件のひもづけ。unresolved：メールアドレスがなく、まだだれにもつないでいない名前 */
   private meetingView(m: MeetingHead, s: ReturnType<Directory["load"]>) {
-    const nr = this.namesRow(m.id);
+    const nr = this.namesRow(m.id, s.namesOf);
     const linked = s.peopleOfMeeting.get(m.id) ?? [];
     const keys = new Set(linked.flatMap((l) => [personKey(l.person.name), l.label ? personKey(l.label) : ""]).filter(Boolean));
     const unresolved = nr.names.filter((n) => !n.email && !keys.has(personKey(n.name))).map((n) => ({ name: n.name, kind: n.kind }));
@@ -479,8 +518,9 @@ export class Directory {
     const missing = this.db
       .prepare("SELECT s.id FROM sync_docs s LEFT JOIN dir_meeting_names n ON n.user_id = s.user_id AND n.meeting_id = s.id WHERE s.user_id = ? AND s.deleted = 0 AND s.data IS NOT NULL AND n.meeting_id IS NULL")
       .all(this.userId) as { id: string }[];
+    this.pending = Math.max(0, missing.length - INDEX_BATCH);
     const get = this.db.prepare("SELECT data FROM sync_docs WHERE id = ?");
-    for (const { id } of missing) {
+    for (const { id } of missing.slice(0, INDEX_BATCH)) {
       const r = get.get(id) as { data: string | null } | undefined;
       let doc: unknown = {};
       try {
@@ -494,10 +534,27 @@ export class Directory {
 
   // ---------- 書く ----------
   private tx() {
-    return new Tx(this.db);
+    this.cur = new Tx(this.db);
+    return this.cur;
   }
   private done(tx: Tx, op: string, summary: string): number | null {
+    this.cur = null;
     return tx.commit(this.userId, this.actor, op, summary, this.nowIso);
+  }
+  /** AI は、利用者がその会議で付けた・外したものがある人・会社を消せない（消すと、その決定も消える） */
+  private userDecided(kind: "person" | "company", id: string): boolean {
+    const u = this.userId;
+    const t = kind === "person" ? "dir_meeting_people" : "dir_meeting_companies", col = kind === "person" ? "person_id" : "company_id";
+    return !!this.db.prepare(`SELECT 1 FROM ${t} WHERE user_id = ? AND ${col} = ? AND source = 'user' LIMIT 1`).get(u, id) || !!this.db.prepare("SELECT 1 FROM dir_meeting_hidden WHERE user_id = ? AND kind = ? AND ref_id = ? AND by = 'user' LIMIT 1").get(u, kind, id);
+  }
+  /** まとめるとき：外した印を、残す側へ移す（残す側がその会議に付いていれば、印は要らない） */
+  private moveHidden(tx: Tx, kind: "person" | "company", fromId: string, intoId: string) {
+    const u = this.userId;
+    for (const h of this.db.prepare("SELECT * FROM dir_meeting_hidden WHERE user_id = ? AND kind = ? AND ref_id = ?").all(u, kind, fromId) as Row[]) {
+      tx.del("dir_meeting_hidden", [u, h.meeting_id, kind, fromId]);
+      const linked = tx.read(kind === "person" ? "dir_meeting_people" : "dir_meeting_companies", [u, h.meeting_id, intoId]);
+      if (!linked && !tx.read("dir_meeting_hidden", [u, h.meeting_id, kind, intoId])) tx.put("dir_meeting_hidden", { ...h, ref_id: intoId });
+    }
   }
   private get isAi() {
     return this.actor.kind === "ai";
@@ -596,6 +653,8 @@ export class Directory {
     const into = this.company(intoId);
     const froms = [...new Set(fromIds)].filter((x) => x !== intoId).map((x) => this.company(x));
     if (!froms.length) throw bad("まとめる相手の会社（別の id）を指定してください");
+    const keepC = this.isAi ? froms.find((f) => f.name_locked === 1 || f.created_by === "user") : undefined;
+    if (keepC) throw locked(`「${keepC.name}」（id: ${keepC.id}）は利用者が作った・直した会社なので、まとめて消すことはできません。そちらを残す側（keep_id）にしてください`);
     const u = this.userId;
     const tx = this.tx();
     for (const f of froms) {
@@ -605,7 +664,7 @@ export class Directory {
         tx.del("dir_meeting_companies", [u, l.meeting_id, f.id]);
         if (!tx.read("dir_meeting_companies", [u, l.meeting_id, intoId])) tx.put("dir_meeting_companies", { ...l, company_id: intoId });
       }
-      for (const h of this.db.prepare("SELECT * FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'company' AND ref_id = ?").all(u, f.id) as Row[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "company", f.id]);
+      this.moveHidden(tx, "company", f.id, intoId);
       tx.del("dir_companies", [f.id]);
     }
     // まとめた先にメモがなければ、まとめられた側のメモを残す
@@ -619,6 +678,7 @@ export class Directory {
     const c = this.company(id);
     if (this.isAi && (c.name_locked === 1 || c.created_by === "user")) throw locked(`「${c.name}」は利用者が作った・直した会社なので、消せません`);
     const u = this.userId;
+    if (this.isAi && (this.userDecided("company", id) || this.db.prepare("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? AND company_locked = 1 LIMIT 1").get(u, id))) throw locked(`「${c.name}」には、利用者が決めたこと（所属・会議とのひもづけ）があるので、消せません`);
     const tx = this.tx();
     for (const p of this.db.prepare("SELECT * FROM dir_people WHERE user_id = ? AND company_id = ?").all(u, id) as PersonRow[]) tx.put("dir_people", { ...p, company_id: null, updated_at: this.nowIso } as unknown as Row);
     for (const d of this.db.prepare("SELECT domain FROM dir_company_domains WHERE user_id = ? AND company_id = ?").all(u, id) as { domain: string }[]) tx.del("dir_company_domains", [u, d.domain]);
@@ -747,6 +807,8 @@ export class Directory {
     const into = this.person(intoId);
     const froms = [...new Set(fromIds)].filter((x) => x !== intoId).map((x) => this.person(x));
     if (!froms.length) throw bad("まとめる相手の人（別の id）を指定してください");
+    const keepP = this.isAi ? froms.find((f) => f.name_locked === 1 || f.company_locked === 1 || f.created_by === "user") : undefined;
+    if (keepP) throw locked(`「${keepP.name}」（id: ${keepP.id}）は利用者が作った・直した人なので、まとめて消すことはできません。そちらを残す側（keep_id）にしてください`);
     const u = this.userId;
     const tx = this.tx();
     const next = { ...into };
@@ -756,9 +818,9 @@ export class Directory {
         tx.del("dir_meeting_people", [u, l.meeting_id, f.id]);
         if (!tx.read("dir_meeting_people", [u, l.meeting_id, intoId])) tx.put("dir_meeting_people", { ...l, person_id: intoId });
       }
-      for (const h of this.db.prepare("SELECT * FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'person' AND ref_id = ?").all(u, f.id) as Row[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "person", f.id]);
-      // 残す側にないものだけ、まとめられた側から引き継ぐ
-      if (!next.company_id && f.company_id) next.company_id = f.company_id;
+      this.moveHidden(tx, "person", f.id, intoId);
+      // 残す側にないものだけ、まとめられた側から引き継ぐ（利用者が「会社なし」と決めた人には、AI は会社を入れない）
+      if (!next.company_id && f.company_id && !(this.isAi && next.company_locked === 1)) next.company_id = f.company_id;
       if (!next.title && f.title) next.title = f.title;
       if (f.note) next.note = [next.note, f.note].filter(Boolean).join("\n").slice(0, NOTE_MAX);
       // 残す側の名前がメールアドレスのままなら、まとめられた側の名前を使う
@@ -776,6 +838,7 @@ export class Directory {
   deletePerson(id: string) {
     const p = this.person(id);
     if (this.isAi && (p.name_locked === 1 || p.company_locked === 1 || p.created_by === "user")) throw locked(`「${p.name}」は利用者が作った・直した人なので、消せません`);
+    if (this.isAi && this.userDecided("person", id)) throw locked(`「${p.name}」には、利用者が会議に付けた・外した記録があるので、消せません`);
     const u = this.userId;
     const tx = this.tx();
     const emails = (this.db.prepare("SELECT email FROM dir_person_emails WHERE user_id = ? AND person_id = ?").all(u, id) as { email: string }[]).map((e) => e.email);
@@ -829,7 +892,7 @@ export class Directory {
       if (this.isAi && cur.source === "user") throw locked(`「${p.name}」は、利用者がこの会議に付けた人なので、外せません`);
       tx.del("dir_meeting_people", [u, meetingId, pid]);
       // 自動でつないだ人は、外した印を残す（次の同期でまたつながないように）
-      tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "person", ref_id: pid, by: this.actor.kind, at: this.nowIso });
+      if (tx.read("dir_meeting_hidden", [u, meetingId, "person", pid])?.by !== "user") tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "person", ref_id: pid, by: this.actor.kind, at: this.nowIso });
       names.push(p.name);
     }
     for (const cid of companyIds) {
@@ -838,7 +901,7 @@ export class Directory {
       if (cur && this.isAi && cur.source === "user") throw locked(`「${c.name}」は、利用者がこの会議に付けた会社なので、外せません`);
       if (cur) tx.del("dir_meeting_companies", [u, meetingId, cid]);
       // 人の所属から出ている会社も、この会議には出さない
-      tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "company", ref_id: cid, by: this.actor.kind, at: this.nowIso });
+      if (tx.read("dir_meeting_hidden", [u, meetingId, "company", cid])?.by !== "user") tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "company", ref_id: cid, by: this.actor.kind, at: this.nowIso });
       names.push(c.name);
     }
     const logId = this.done(tx, "unlink_meeting", `会議「${m.title}」から ${names.join("、")} を外した`);
@@ -868,22 +931,43 @@ export class Directory {
   }
   /** 変更を 1 つ元に戻す。そのあとに同じものを変えた記録が残っていれば、そちらを先に戻してもらう */
   undo(seq: number) {
-    const r = this.db.prepare("SELECT seq, summary, keys, undo, undone_at FROM dir_log WHERE seq = ? AND user_id = ?").get(seq, this.userId) as { seq: number; summary: string; keys: string; undo: string | null; undone_at: string | null } | undefined;
+    const r = this.db.prepare("SELECT seq, actor, summary, keys, undo, undone_at FROM dir_log WHERE seq = ? AND user_id = ?").get(seq, this.userId) as { seq: number; actor: string; summary: string; keys: string; undo: string | null; undone_at: string | null } | undefined;
     if (!r) throw new HttpError(404, "not_found", "その記録は見つかりません");
+    if (this.isAi && r.actor !== "ai") throw locked("利用者が自分で行った変更は、AI からは元に戻せません");
     if (r.undone_at) throw new HttpError(409, "already_undone", "この変更は、もう元に戻してあります");
     if (!r.undo) throw new HttpError(409, "cannot_undo", "この変更は大きすぎて、元に戻す控えがありません");
     const keys = new Set(JSON.parse(r.keys) as string[]);
     const later = this.db.prepare("SELECT seq, summary, keys FROM dir_log WHERE user_id = ? AND seq > ? AND undone_at IS NULL ORDER BY seq").all(this.userId, seq) as { seq: number; summary: string; keys: string }[];
     const block = later.find((l) => (JSON.parse(l.keys) as string[]).some((k) => keys.has(k)));
     if (block) throw new HttpError(409, "undo_blocked", `このあとの変更（id: ${block.seq}「${block.summary}」）が同じものを変えています。先にそちらを元に戻してください`);
-    const priors = JSON.parse(r.undo) as { table: Table; key: SqlValue[]; row: Row | null }[];
+    const priors = (JSON.parse(r.undo) as { table: Table; key: SqlValue[]; row: Row | null; after?: Row | null }[]).filter((p) => p.table in KEYS);
+    const blocked = (why: string) => new HttpError(409, "undo_blocked", `${why}ので、この変更は元に戻せません。今の状態から直してください`);
+    const tx = this.tx();
+    // 記録に残らない変更（同期での自動のひもづけ）も見る：この変更のあとの姿から変わっていたら、戻さない
+    for (const p of priors) if (p.after !== undefined && !sameRow(tx.read(p.table, p.key), p.after)) throw blocked("このあとの同期や変更で、同じものが変わっている");
     const emails: string[] = [];
-    for (const p of priors.reverse()) {
-      if (!(p.table in KEYS)) continue;
-      if (p.row) rawPut(this.db, p.table, p.row);
-      else rawDel(this.db, p.table, p.key);
+    for (const p of priors.slice().reverse()) {
+      if (p.row) tx.put(p.table, p.row);
+      else tx.del(p.table, p.key);
       if (p.table === "dir_person_emails") emails.push(String(p.key[1]));
     }
+    // 戻した結果、消えた会社・人を指すものが残るなら、戻さない（その会社・人を、あとの変更が使っている）
+    const u = this.userId;
+    const one = (sql: string, ...a: SqlValue[]) => !!this.db.prepare(sql).get(u, ...a);
+    for (const p of priors) {
+      const id = String(p.key[0]);
+      if (p.table === "dir_companies") {
+        if (!p.row && (one("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_company_domains WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_companies WHERE user_id = ? AND company_id = ? LIMIT 1", id))) throw blocked("このあとの変更が、この会社を使っている");
+        if (p.row && this.sameCompany(String(p.row.name), id)) throw blocked(`同じ名前の会社「${String(p.row.name)}」がもうある`);
+      }
+      if (p.table === "dir_people") {
+        if (!p.row && (one("SELECT 1 FROM dir_person_emails WHERE user_id = ? AND person_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_people WHERE user_id = ? AND person_id = ? LIMIT 1", id))) throw blocked("このあとの変更や同期が、この人を使っている");
+        if (p.row && p.row.company_id && !one("SELECT 1 FROM dir_companies WHERE user_id = ? AND id = ?", String(p.row.company_id))) throw blocked("この人の会社が、もうない");
+      }
+      if (p.table === "dir_person_emails" && p.row && !one("SELECT 1 FROM dir_people WHERE user_id = ? AND id = ?", String(p.row.person_id))) throw blocked("このメールアドレスの人が、もういない");
+      if (p.table === "dir_company_domains" && p.row && !one("SELECT 1 FROM dir_companies WHERE user_id = ? AND id = ?", String(p.row.company_id))) throw blocked("このドメインの会社が、もうない");
+    }
+    this.cur = null;
     this.db.prepare("UPDATE dir_log SET undone_at = ? WHERE seq = ?").run(this.nowIso, seq);
     this.relinkEmails(emails);
     return { ok: true, undone: { id: seq, summary: r.summary } };
@@ -893,7 +977,13 @@ export class Directory {
 // ---------- 画面からの API（/v1/dir/...）----------
 export async function handleDirHttp(dir: Directory, method: string, path: string, query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
   const body = async () => ((await readBody()) ?? {}) as Record<string, unknown>;
-  const seg = path.replace(/^\/v1\/dir\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const seg = path.replace(/^\/v1\/dir\/?/, "").split("/").filter(Boolean).map((x) => {
+    try {
+      return decodeURIComponent(x);
+    } catch {
+      throw new HttpError(404, "not_found", "見つかりません");
+    }
+  });
   const num = (k: string, def: number, max: number) => {
     const n = Number(query.get(k));
     return Number.isFinite(n) && n >= 0 && query.get(k) !== null ? Math.min(max, Math.floor(n)) : def;
@@ -1136,7 +1226,7 @@ function fmtMeetingView(v: ReturnType<Directory["getMeeting"]>): string {
 }
 
 type ToolResult = { content: { type: string; text: string }[]; structuredContent?: unknown; isError?: boolean };
-const ok = (t: string, structured?: unknown): ToolResult => ({ content: [{ type: "text", text: t }], ...(structured !== undefined ? { structuredContent: structured } : {}), isError: false });
+const okRaw = (t: string, structured?: unknown): ToolResult => ({ content: [{ type: "text", text: t }], ...(structured !== undefined ? { structuredContent: structured } : {}), isError: false });
 
 /** 会社・人の道具を呼ぶ。知らない名前なら null。断るとき（見つからない・利用者が決めたもの など）は isError で理由を返す */
 export function callDirTool(dir: Directory, name: string, args: Record<string, unknown>, onWrite?: (tool: string, target: string, detail: string) => void): ToolResult | null {
@@ -1155,6 +1245,8 @@ export function callDirTool(dir: Directory, name: string, args: Record<string, u
     if (r.logId != null) onWrite?.(name, target, `${detail}（元に戻す id: ${r.logId}）`);
     return r;
   };
+  // これまでの会議が多いときは、何回かに分けて目録に入れる。途中なら、そのことを伝える
+  const ok = (t: string, structured?: unknown): ToolResult => okRaw(dir.pending > 0 ? `${t}\n（これまでの会議を読み込んでいる途中です：あと約 ${dir.pending} 件。もう一度呼ぶと続きが入ります）` : t, structured);
   const undoNote = (logId: number | null | undefined) => (logId != null ? `（変更の id: ${logId}。undo_directory_change で元に戻せます）` : "（変わったところはありません）");
   try {
     switch (name) {
@@ -1223,7 +1315,7 @@ export function callDirTool(dir: Directory, name: string, args: Record<string, u
         return ok(`人を消しました。${undoNote(r.logId)}`, r);
       }
       case "link_meeting": {
-        const people = Array.isArray(args.people) ? (args.people as { id?: unknown; label?: unknown }[]).filter((p) => p && typeof p.id === "string").map((p) => ({ id: p.id as string, label: typeof p.label === "string" ? p.label : undefined })) : [];
+        const people = Array.isArray(args.people) ? (args.people as { id?: unknown; label?: unknown }[]).filter((p) => p && typeof p.id === "string").slice(0, 200).map((p) => ({ id: p.id as string, label: typeof p.label === "string" ? p.label : undefined })) : [];
         const r = wrote(dir.linkMeeting(str("meeting_id"), people, idList(args.company_ids, "company_ids")), str("meeting_id"), "会議に付けた");
         return ok(`付けました。${undoNote(r.logId)}\n${fmtMeetingView(r)}`, r);
       }

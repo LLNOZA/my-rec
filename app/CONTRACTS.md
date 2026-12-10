@@ -1215,3 +1215,7 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 - REST（ログインした利用者）：`/v1/dir/overview`、`meeting-index`、`unlinked`、`companies[/:id[/merge]]`、`people[/:id[/merge]]`、`meetings/:id[/links|/reviewed]`、`log[/:seq/undo]`。
 - MCP：読む `list_companies` `get_company` `list_people` `get_person` `list_unlinked_meetings` `get_meeting_links` `list_directory_changes`。書く（書き込みを許した URL だけ）`create_company` `update_company` `merge_companies` `delete_company` `create_person` `update_person` `set_people_company` `merge_people` `delete_person` `link_meeting` `unlink_meeting` `mark_meetings_reviewed` `undo_directory_change`。`list_meetings` は `company_id` / `person_id` で絞れ、`get_meeting` に相手の会社・人・まだつないでいない名前が出る。AI が書いたことは `mcp_writes` にも残る。
 - アプリ：メニュー「会社・人」（`#/directory`、`screens/Directory.tsx`）に、会社／人／未整理の会議／変更の記録。会社・人のページで直す・まとめる・消す。会議の詳細の参加者の下に会社・人（`components/MeetingLinks.tsx`）。Mac 版はコマンド `directory`（`/v1/dir/` をそのまま呼ぶ）、ブラウザ版は `http`。ログインしていないと使えない。iPhone 版にはまだない。
+- 書く操作は「全部か、何もなしか」：途中で断ったら（ドメイン・メールアドレスが取られている、id が違う、鍵）、そこまでに書いた行を控えから戻す（Durable Object では SQL のトランザクションを使えないため）。
+- AI が回り道で利用者の決定を変えないこと：AI は利用者の変更を元に戻せない。利用者が作った・直した会社・人を「まとめる」で消せない（残す側にする）。利用者が会議に付けた・外した記録のある会社・人を消せない。利用者の「外した印」を AI の印で上書きしない。まとめるとき、外した印は残す側へ移す。
+- 元に戻すのを断るとき（409 `undo_blocked`）：あとの変更が同じ行に触れている／記録に残らない変更（同期での自動のひもづけ）で、変更のあとの姿（`after`）から変わっている／戻すと、消える会社・人を指す行が残る／同じ名前の会社がもうある。断ったら何も変えない。
+- 変更の記録は利用者ごとに新しいほうから 3000 件。これまでの会議の読み込みは 1 回の呼び出しで 150 件まで（`overview.pending` が残りの数。画面は 0 になるまで読み直し、MCP は結果の末尾で知らせる）。
