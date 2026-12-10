@@ -718,6 +718,8 @@ export interface DirOverview {
   /** まだ整理していない会議の数 */
   unlinked: number;
   meetings: number;
+  /** これまでの会議のうち、まだ読み込んでいない数（0 になるまで読み直す） */
+  pending?: number;
 }
 export interface DirLogEntry {
   id: number;

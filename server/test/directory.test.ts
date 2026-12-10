@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "./helpers.ts";
-import { companyKey, personKey, namesOfDoc } from "../src/directory.ts";
+import { companyKey, personKey, namesOfDoc, Directory } from "../src/directory.ts";
+import { openDb } from "../src/db.ts";
+import { createUser } from "../src/users.ts";
 
 const doc = (id: string, title: string, startedAt: string, extra: Record<string, unknown> = {}, baseSeq = 0) => ({
   id, baseSeq, deleted: false,
@@ -199,4 +201,105 @@ test("会社・人：AI（MCP）が整える。利用者が決めたものは守
   } finally {
     await c.close();
   }
+});
+
+test("会社・人：断った書き込みは何も残さない。AI は回り道でも利用者の決定を変えられない。戻せないものは戻さない", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    const push = (id: string, people: { name: string; email?: string }[], baseSeq = 0) => c.req("POST", "/v1/sync/push", { docs: [doc(id, `会議 ${id}`, "2026-11-20T01:00:00Z", { participants: people }, baseSeq)] });
+    const seqOf = async (id: string) => (await c.req("GET", "/v1/sync/pull?since=0")).json.docs.find((x: any) => x.id === id).seq;
+    await push("m1", [{ name: "山田", email: "yamada@abc.example" }, { name: "田中", email: "tanaka@abc.example" }]);
+    const ai = await mcpOf(c, true);
+    const logCount = async () => (await c.req("GET", "/v1/dir/log")).json.log.length;
+    const ov = async () => (await c.req("GET", "/v1/dir/overview")).json;
+    const abc = (await c.req("POST", "/v1/dir/companies", { name: "ABC商事", domains: ["abc.example"] })).json.company;
+    const people0 = (await ov()).people;
+    const y = people0.find((p: any) => p.name === "山田"), t = people0.find((p: any) => p.name === "田中");
+
+    // 1. 途中で断ったら、何も残らない
+    let n = await logCount();
+    assert.equal((await c.req("POST", "/v1/dir/companies", { name: "XYZ", domains: ["abc.example"] })).status, 409);
+    assert.equal((await c.req("POST", "/v1/dir/people", { name: "幽霊", emails: ["yamada@abc.example"] })).status, 409);
+    assert.equal((await c.req("PATCH", `/v1/dir/people/${t.id}`, { name: "変わらない", emails: ["yamada@abc.example"] })).status, 409);
+    assert.equal((await c.req("POST", `/v1/dir/companies/${abc.id}/people`, { personIds: [t.id, "p_nope"] })).status, 404);
+    const o1 = await ov();
+    assert.deepEqual([o1.companies.map((x: any) => x.name), o1.people.map((x: any) => x.name).sort(), await logCount()], [["ABC商事"], ["山田", "田中"], n]);
+    assert.equal((await c.req("POST", "/v1/dir/companies", { name: "XYZ" })).status, 200, "断られた名前は、あとで使える");
+    assert.equal((await c.req("GET", "/v1/dir/companies/%E0%A4%A")).status, 404);
+
+    // 2. AI は、利用者の変更を元に戻せない
+    const xyz = (await ai.call("create_company", { name: "Acme" })).structuredContent.company;
+    await c.req("PATCH", `/v1/dir/companies/${xyz.id}`, { name: "Acme Japan" });
+    const renameLog = (await c.req("GET", "/v1/dir/log")).json.log[0];
+    assert.equal((await ai.call("undo_directory_change", { id: renameLog.id })).isError, true);
+    assert.equal((await c.req("GET", `/v1/dir/companies/${xyz.id}`)).json.company.name, "Acme Japan");
+
+    // 3. 利用者が外したものは、AI が「外す→付ける」でも戻せない
+    await c.req("DELETE", "/v1/dir/meetings/m1/links", { companyIds: [abc.id], personIds: [y.id] });
+    assert.equal((await ai.call("unlink_meeting", { meeting_id: "m1", company_ids: [abc.id] })).isError, false);
+    assert.equal((await ai.call("link_meeting", { meeting_id: "m1", company_ids: [abc.id] })).isError, true);
+    assert.equal((await ai.call("link_meeting", { meeting_id: "m1", people: [{ id: y.id }] })).isError, true);
+
+    // 4. AI は、利用者が作った・直したものを「まとめる」で消せない。逆向き（利用者のものを残す）はできる
+    const mine = (await c.req("POST", "/v1/dir/people", { name: "鈴木" })).json.person;
+    await c.req("PATCH", `/v1/dir/people/${mine.id}`, { companyId: null, companyLocked: true });
+    const aiP = (await ai.call("create_person", { name: "鈴木 一郎", company_id: xyz.id })).structuredContent.person;
+    assert.equal((await ai.call("merge_people", { keep_id: aiP.id, merge_ids: [mine.id] })).isError, true);
+    assert.equal((await ai.call("merge_companies", { keep_id: (await ai.call("create_company", { name: "AiCo" })).structuredContent.company.id, merge_ids: [xyz.id] })).isError, true, "名前に鍵のある会社は消せない");
+    const merged = (await ai.call("merge_people", { keep_id: mine.id, merge_ids: [aiP.id] })).structuredContent.person;
+    assert.equal(merged.companyId, null, "利用者が「会社なし」と決めた人に、AI は会社を入れない");
+
+    // 5. 利用者が外した印は、まとめても・AI が消そうとしても残る（次の同期でまたつながらない）
+    assert.equal((await ai.call("delete_person", { id: y.id })).isError, true);
+    const y2 = (await ai.call("create_person", { name: "山田 太郎" })).structuredContent.person;
+    assert.equal((await ai.call("merge_people", { keep_id: y2.id, merge_ids: [y.id] })).isError, false);
+    await push("m1", [{ name: "山田", email: "yamada@abc.example" }, { name: "田中", email: "tanaka@abc.example" }, { name: "増えた", email: "new@other.example" }], await seqOf("m1"));
+    assert.ok(!(await c.req("GET", "/v1/dir/meetings/m1")).json.people.some((p: any) => p.id === y2.id), "外した人は、まとめたあとの同期でも戻らない");
+
+    // 6. 消したあとに同期で作り直された人：消したことは戻せない（二重にしない）
+    await push("m2", [{ name: "佐々木", email: "sasaki@d.example" }]);
+    const sasaki = (await ov()).people.find((p: any) => p.name === "佐々木");
+    const del = (await c.req("DELETE", `/v1/dir/people/${sasaki.id}`)).json;
+    await push("m2", [{ name: "佐々木", email: "sasaki@d.example" }, { name: "x" }], await seqOf("m2"));
+    const blocked = await c.req("POST", `/v1/dir/log/${del.logId}/undo`, {});
+    assert.equal([blocked.status, blocked.json.error].join(), "409,undo_blocked");
+    assert.equal((await ov()).people.filter((p: any) => p.name === "佐々木").length, 1);
+
+    // 7. 作った会社をあとの変更が使っていたら、作ったことは戻せない（指す先のない所属を残さない）
+    const tmp = (await ai.call("create_company", { name: "Tmp" })).structuredContent;
+    await ai.call("set_people_company", { company_id: tmp.company.id, person_ids: [t.id] });
+    // 田中は ABC商事 にドメインで入っている（鍵なし）ので、AI が移せる
+    assert.equal((await c.req("GET", `/v1/dir/people/${t.id}`)).json.person.companyId, tmp.company.id);
+    n = await logCount();
+    const createLog = (await c.req("GET", "/v1/dir/log")).json.log.find((l: any) => l.op === "create_company" && /Tmp/.test(l.summary));
+    assert.equal((await c.req("POST", `/v1/dir/log/${createLog.id}/undo`, {})).status, 409);
+    assert.equal((await c.req("GET", `/v1/dir/companies/${tmp.company.id}`)).status, 200, "断った「元に戻す」は何も変えない");
+  } finally {
+    await c.close();
+  }
+});
+
+test("会社・人：これまでの会議は何回かに分けて読み込む。変更の記録は利用者ごとに数える", () => {
+  const db = openDb(":memory:");
+  const now = "2026-12-01T00:00:00.000Z";
+  const u1 = createUser(db, { email: "a@example.com", password: "password-1", role: "member" }, now).id;
+  const u2 = createUser(db, { email: "b@example.com", password: "password-1", role: "member" }, now).id;
+  // 前からある会議が 170 件：1 回の呼び出しでは 150 件まで。残りは次の呼び出しで入る
+  const ins = db.prepare("INSERT INTO sync_docs (id, seq, deleted, data, updated_at, user_id, meta, started_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?)");
+  for (let i = 0; i < 170; i++) ins.run(`b${i}`, i + 1, JSON.stringify({ meeting: { id: `b${i}` }, participants: [{ name: `人${i}`, email: `p${i}@many.example` }] }), now, u1, JSON.stringify({ title: `会議 ${i}` }), now);
+  const dir = new Directory(db, u1, { kind: "user", tokenId: null }, now);
+  const first = dir.overview();
+  assert.deepEqual([first.pending, first.people.length], [20, 150]);
+  const second = dir.overview();
+  assert.deepEqual([second.pending, second.people.length], [0, 170]);
+  // ほかの人がたくさん変えても、自分の記録は消えない
+  const mine = dir.createCompany({ name: "自分の会社" }).logId;
+  const other = new Directory(db, u2, { kind: "user", tokenId: null }, now);
+  db.exec("BEGIN");
+  for (let i = 0; i < 3010; i++) other.createCompany({ name: `会社${i}` });
+  db.exec("COMMIT");
+  dir.createCompany({ name: "もう 1 つ" });
+  assert.ok(dir.log(10).some((l) => l.id === mine));
+  assert.equal(other.log(5000).length, 3000, "記録は新しいほうから 3000 件");
+  db.close();
 });

@@ -60,6 +60,11 @@ function LoadError({ message }: { message: string }) {
 
 function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
   const { data: ov, error, reload } = useLoad<DirOverview>(() => api.dir.overview(), []);
+  // これまでの会議が多いと、サーバーは何回かに分けて読み込む。終わるまで読み直す
+  const pending = ov?.pending ?? 0;
+  useEffect(() => {
+    if (pending > 0) reload();
+  }, [ov]); // eslint-disable-line react-hooks/exhaustive-deps
   const [q, setQ] = useState("");
   const [noCompany, setNoCompany] = useState(false);
   const [adding, setAdding] = useState<"company" | "person" | null>(null);
@@ -82,6 +87,7 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
         <span className="muted">会議の相手を、会社と人でたどれます</span>
       </div>
       {error && <LoadError message={error} />}
+      {pending > 0 && <p className="muted small" role="status">これまでの会議を読み込んでいます…（あと約 {pending} 件）</p>}
       <div className="dir-bar">
         <div className="seg" role="tablist" aria-label="表示">
           {tabs.map((t) => (
