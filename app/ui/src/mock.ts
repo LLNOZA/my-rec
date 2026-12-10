@@ -822,10 +822,10 @@ export function createMockBackend(): Backend {
     if (bot && !e.url) throw new Error("この予定には会議URLがありません");
     const m = handlers.create_meeting({ title: e.title, meetingUrl: e.url ?? undefined }) as Meeting;
     const r = get(m.id);
+    window.setTimeout(() => emit("navigate", { route: `#/meeting/${encodeURIComponent(m.id)}` }), 0);
     if (transcribe) startRun(r, settings.defaultEngine);
     if (bot && e.url) callBot(r, e.url);
     dropNotice((n) => n.id === `upcoming:${e.id}`);
-    window.setTimeout(() => emit("navigate", { route: `#/meeting/${encodeURIComponent(m.id)}` }), 0);
     return structuredClone(r.meeting);
   }
 

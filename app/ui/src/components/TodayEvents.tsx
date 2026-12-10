@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarEvent } from "../types";
 import { hm, isMeet, joinAccount, joinUrl } from "../format";
-import { href, navigate } from "../router";
+import { href } from "../router";
 import { Sparkle } from "./Sparkle";
 import { EventPrep } from "./Prep";
 
@@ -62,8 +62,8 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
     setBusy(`${e.id}:${bot ? "bot" : "tr"}`);
     setError(null);
     try {
-      const m = await api.startFromEvent(e.id, !bot, bot);
-      navigate({ name: "meeting", id: m.id });
+      // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
+      await api.startFromEvent(e.id, !bot, bot);
     } catch (err) {
       setError(`${bot ? "録音ボットを呼べませんでした" : "文字起こしを開始できませんでした"}：${errorMessage(err)}`);
     } finally {

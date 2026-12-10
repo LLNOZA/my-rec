@@ -996,6 +996,8 @@ impl Core {
         }
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していないため、音声を取得できません"))?;
         let (run, tx, eng) = self.begin_run(meeting_id, engine, Source::Helper)?;
+        // 開始中であることを、ブラウザの一覧や音声の開始を待たずに画面へ知らせる
+        self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
         let st = self.settings.read().unwrap().clone();
         // 相手の音の取り込み先：会議の見張りから始めたときはそのアプリ（17.13）、ふだんは設定のブラウザ
         let (target, prefixes, watch_elsewhere) = match self.capture_override.lock().unwrap().take() {
@@ -2675,8 +2677,10 @@ impl Core {
         let ev = ev.ok_or_else(|| anyhow!("予定が見つかりません"))?;
         let m = self.create_meeting(Some(&ev.title), ev.url.as_deref())?;
         self.attach_attendees(&m.id, &ev.attendees);
-        self.apply_event_prep(&m.id, &ev).await;
         self.link_event(&m.id, &ev);
+        // 会議の画面へ先に移す。音声の開始（最大 20 秒）や議題の取り寄せ（通信）を待つと、
+        // 会議に入ったあとも元の画面のままに見える
+        self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id)}));
         let mut errs: Vec<String> = vec![];
         if transcribe {
             if let Err(e) = self.start_transcription(&m.id, None).await {
@@ -2697,7 +2701,8 @@ impl Core {
         if !errs.is_empty() {
             self.notices.raise("start_failed", Some(&m.id), "一部を開始できませんでした", &errs.join("\n"), &[("dismiss", "閉じる")]);
         }
-        self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id)}));
+        // 議題・前提の写しは録音を始めたあと（通信を待って出だしを取りこぼさないように）
+        self.apply_event_prep(&m.id, &ev).await;
         Ok(m)
     }
 
