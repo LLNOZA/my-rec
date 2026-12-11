@@ -79,7 +79,8 @@ function fakeGoogle() {
 }
 
 const form = (base: string, path: string, o: Record<string, string>, ip = "1.1.1.1") =>
-  fetch(base + path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": ip }, body: new URLSearchParams(o).toString() });
+  // ブラウザと同じく、ページの Origin と Sec-Fetch-Site を付けて送る
+  fetch(base + path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": ip, Origin: new URL(base).origin, "Sec-Fetch-Site": "same-origin" }, body: new URLSearchParams(o).toString() });
 
 test("日程調整リンク：作る・相手のページ（予定の中身は出さない）・予約（招待は相手だけ）・制限・止める", async () => {
   const g = fakeGoogle();
@@ -141,7 +142,15 @@ test("日程調整リンク：作る・相手のページ（予定の中身は�
     // ほかのサイトのページからの送信は断る
     const cross = await fetch(c.base + u.pathname, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://evil.example" }, body: new URLSearchParams({ slot: String(freeT), name: "山田", email: "y@x.example" }).toString() });
     assert.equal(cross.status, 403);
+    // 「Origin: null」は、同じサイトから（Sec-Fetch-Site: same-origin）のときだけ通す。ほかのサイト・不明は断る
+    const nullFrom = (site: string | null) =>
+      fetch(c.base + u.pathname, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null", ...(site ? { "Sec-Fetch-Site": site } : {}) }, body: new URLSearchParams({ slot: String(busyT), name: "山田", email: "y@x.example" }).toString() });
+    assert.equal((await nullFrom("cross-site")).status, 403);
+    assert.equal((await nullFrom(null)).status, 403);
+    assert.equal((await nullFrom("same-origin")).status, 409, "同じサイトからなら受け付けて、空きを確かめる");
     assert.equal(posts().length, 0);
+    // ページは、ほかのサイトへリンクの URL を渡さず、フォームの送信には本当の Origin が付く設定
+    assert.equal((await fetch(c.base + u.pathname)).headers.get("referrer-policy"), "same-origin");
     // 予約する：選んだカレンダーに、相手だけを招待して入れる。名前のタグは文字のまま
     const ok = await form(c.base, u.pathname, { slot: String(freeT), name: "<script>山田</script>\n太郎", email: "y@x.example", note: "見積もり\nの相談 https://spam.example/x と www.spam.example と spam.com/a" });
     assert.equal(ok.status, 200);

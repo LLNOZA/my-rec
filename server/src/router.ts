@@ -399,10 +399,12 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const ip = ipKey(req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "local");
     if (method === "GET") return bookingPage(d.db, g, bp[1], url, ip, d.service.now());
     if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers.get("content-type") ?? "")) throw new HttpError(415, "bad_type", "フォームの送り方が正しくありません");
-    // 同じサイトのページから送られたものだけ（Origin か Sec-Fetch-Site で見る。どちらもない古い道具は通す）
+    // 同じサイトのページから送られたものだけ（Origin か Sec-Fetch-Site で見る。どちらもない古い道具は通す）。
+    // 「Origin: null」は、リファラーを送らない設定のページ（前の版のページ）からの送信でも付く。そのときは Sec-Fetch-Site で決める
     const origin = req.headers.get("origin");
     const site = req.headers.get("sec-fetch-site");
-    const sameOrigin = (origin === null || origin === url.origin || origin === `https://${url.host}`) && (site === null || site === "same-origin");
+    const fromHere = origin === url.origin || origin === `https://${url.host}`;
+    const sameOrigin = (origin === null || fromHere || (origin === "null" && site === "same-origin")) && (site === null || site === "same-origin");
     return bookingSubmit(d.db, g, bp[1], new URLSearchParams(await readText(req, 8 * 1024)), ip, d.service.now(), sameOrigin);
   }
 
