@@ -938,9 +938,11 @@ export function createMockBackend(): Backend {
       return mockShares[id] ?? null;
     },
     // 17.69 会社・人（モックは読むだけ）
-    directory: async ({ method, path }) => {
+    directory: async ({ method, path, body }) => {
       await sleep(150);
       const p = String(path).split("?")[0];
+      // 17.70 録画の保存先（?storage=drive で、Drive を選んで移している途中から）
+      if (p.startsWith("/v1/storage")) return mockStorageCall(String(method), String(path), body as Record<string, unknown> | undefined);
       if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
       const company = { id: "c_1", name: "株式会社ABC商事", kind: "external", domains: ["abc.example"], note: "", nameLocked: false, createdBy: "ai", people: 1, meetings: 1, lastMeetingAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       const person = { id: "p_1", name: "山田 太郎", emails: ["yamada@abc.example"], companyId: "c_1", companyName: company.name, title: "部長", note: "", nameLocked: false, companyLocked: false, createdBy: "auto", self: false, meetings: 1, lastMeetingAt: company.lastMeetingAt, updatedAt: company.updatedAt };
@@ -1461,4 +1463,43 @@ export function createMockBackend(): Backend {
     },
     audioSrc: () => null,
   };
+}
+
+
+// ---- 17.70 録画の保存先（モック） ----
+const mockStorage = {
+  drive: new URLSearchParams(location.search).get("storage") === "drive"
+    ? { accountId: "ga1", folderId: "fold-rec", folderName: "myrec 録画", url: "https://drive.google.com/drive/folders/fold-rec", moving: true, movedFiles: 12, movedBytes: 3.2 * 1024 ** 3, lastError: null as string | null }
+    : null,
+  left: { files: 41, bytes: 17.4 * 1024 ** 3 },
+  inDrive: { files: 0, bytes: 0 },
+  failed: [] as { key: string; message: string }[],
+  accounts: [{ id: "ga1", email: "me@example.com", broken: null }],
+  googleConfigured: true,
+};
+const mockDriveTree: Record<string, { id: string; name: string; kind: "root" | "shared" | "folder" }[]> = {
+  "": [{ id: "root", name: "マイドライブ", kind: "root" }, { id: "sd1", name: "営業チーム", kind: "shared" }],
+  root: [{ id: "fold-rec", name: "myrec 録画", kind: "folder" }, { id: "fold-docs", name: "資料", kind: "folder" }],
+  sd1: [{ id: "fold-team", name: "会議の録画", kind: "folder" }],
+};
+async function mockStorageCall(method: string, path: string, body?: Record<string, unknown>) {
+  const u = new URL(path, "http://x");
+  if (u.pathname === "/v1/storage/folders") return { parent: null, folders: mockDriveTree[u.searchParams.get("parent") ?? ""] ?? [] };
+  if (u.pathname === "/v1/storage/connect") return { url: "https://accounts.google.com/o/oauth2/v2/auth?mock=1" };
+  if (u.pathname === "/v1/storage/drive" && method === "PUT") {
+    const id = String(body?.folder ?? "");
+    const name = Object.values(mockDriveTree).flat().find((f) => f.id === id)?.name ?? "貼ったフォルダ";
+    mockStorage.drive = { accountId: "ga1", folderId: id, folderName: name, url: `https://drive.google.com/drive/folders/${id}`, moving: true, movedFiles: 0, movedBytes: 0, lastError: null };
+  }
+  if (u.pathname === "/v1/storage/drive" && method === "DELETE") mockStorage.drive = null;
+  if (u.pathname === "/v1/storage/move" && mockStorage.drive) mockStorage.drive.moving = body?.on !== false;
+  // 移している途中なら、読むたびに 1 件進める
+  if (mockStorage.drive?.moving && mockStorage.left.files > 0) {
+    const b = mockStorage.left.bytes / mockStorage.left.files;
+    mockStorage.left = { files: mockStorage.left.files - 1, bytes: mockStorage.left.bytes - b };
+    mockStorage.drive.movedFiles += 1;
+    mockStorage.drive.movedBytes += b;
+    if (mockStorage.left.files === 0) mockStorage.drive.moving = false;
+  }
+  return structuredClone(mockStorage);
 }

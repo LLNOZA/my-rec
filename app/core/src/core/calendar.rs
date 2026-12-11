@@ -208,15 +208,19 @@ impl Core {
         Ok(())
     }
 
-    /// 17.69 会社・人のマスタと会議とのひもづけ（サーバーにある）。画面からの読み書きを、そのままサーバーの /v1/dir/ に渡す
+    /// 17.69 会社・人のマスタと会議とのひもづけ（サーバーにある）。画面からの読み書きを、そのままサーバーの /v1/dir/ に渡す。
+    /// 17.70 録画の保存先（/v1/storage）も同じく渡す
     pub async fn directory(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        if !path.starts_with("/v1/dir/") || path.contains("..") {
+        let storage = path == "/v1/storage" || path.starts_with("/v1/storage/") || path.starts_with("/v1/storage?");
+        if !(path.starts_with("/v1/dir/") || storage) || path.contains("..") {
             bail!("path が正しくありません");
         }
-        let c = self.bot_client().map_err(|_| anyhow!("会社・人を使うには、設定の「アカウント」で myrec にログインしてください"))?;
+        let what = if storage { "録画の保存先を選ぶ" } else { "会社・人を使う" };
+        let c = self.bot_client().map_err(|_| anyhow!("{what}には、設定の「アカウント」で myrec にログインしてください"))?;
         let m = match method {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
             "PATCH" => reqwest::Method::PATCH,
             "DELETE" => reqwest::Method::DELETE,
             _ => bail!("method が正しくありません"),

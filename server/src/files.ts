@@ -38,6 +38,10 @@ export interface FileStore {
   /** あるか（大きさを返す）。 */
   head(key: string): Promise<number | null>;
   deletePrefix(prefix: string): Promise<number>;
+  /** 1 つ消す（なければ何もしない） */
+  delete(key: string): Promise<void>;
+  /** prefix で始まるファイルと大きさ（録画を Drive に移すときに使う） */
+  list(prefix: string): Promise<{ key: string; size: number }[]>;
 }
 
 /** 音声 1 ファイルの上限（3 時間の m4a でも収まる大きさ）。 */

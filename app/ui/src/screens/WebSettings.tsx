@@ -1,4 +1,5 @@
 import { VocabularySection } from "../components/VocabularySection";
+import { StorageSection } from "../components/StorageSection";
 import { useEffect, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import type { AccountUser, InputDevice, ServerConfig, Settings, SyncStatus, Usage } from "../types";
@@ -111,6 +112,8 @@ export function WebSettings({ onLogout }: { onLogout: () => void }) {
       <ThemeSection id="w-theme" />
 
       <McpSection />
+
+      {me !== null && <StorageSection id="w-storage" />}
 
       <section aria-labelledby="w-sync" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <h2 id="w-sync" className="h2">

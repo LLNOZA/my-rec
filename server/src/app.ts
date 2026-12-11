@@ -11,7 +11,7 @@ import type { Config } from "./config.ts";
 import { findTokenId, issueToken, openDb } from "./db.ts";
 import type { FileStore } from "./files.ts";
 import { FsFileStore } from "./files-node.ts";
-import { bearer as webBearer, route, wsToken, type RouterDeps } from "./router.ts";
+import { bearer as webBearer, driveMoveStep, route, wsToken, type RouterDeps } from "./router.ts";
 import { SyncStore } from "./sync.ts";
 import { userOfToken } from "./users.ts";
 import { attachRecallConfig } from "./recallhost.ts";
@@ -27,6 +27,8 @@ export interface App {
   sync: SyncStore;
   db: DatabaseSync;
   adapter: RecallAdapter;
+  /** 17.70 録画を Drive に移す作業を 1 つ進める（試験用。ふだんは定期処理が呼ぶ） */
+  moveStep(): Promise<boolean>;
   listen(port?: number): Promise<number>;
   close(): Promise<void>;
 }
@@ -190,9 +192,26 @@ export function createApp(opts: AppOptions): App {
 
   const sweepTimer = opts.sweep === false ? null
     : setInterval(() => { service.sweep().catch((e) => console.error("sweep", e)); }, config.sweepIntervalMs);
+  // 17.70 録画を Google ドライブに移す作業（1 つずつ、続きがある間は続けて）
+  let moving = false;
+  const moveTimer = opts.sweep === false ? null
+    : setInterval(() => {
+        if (moving) return;
+        moving = true;
+        void (async () => {
+          try {
+            while (await driveMoveStep(deps));
+          } catch (e) {
+            console.error("drive move", e);
+          } finally {
+            moving = false;
+          }
+        })();
+      }, 3000);
 
   return {
     server, service, sync, db, adapter,
+    moveStep: () => driveMoveStep(deps),
     listen(port = config.port) {
       return new Promise((resolve) => {
         server.listen(port, () => {
@@ -204,6 +223,7 @@ export function createApp(opts: AppOptions): App {
     async close() {
       clearInterval(ping);
       if (sweepTimer) clearInterval(sweepTimer);
+      if (moveTimer) clearInterval(moveTimer);
       service.close();
       adapter.close?.();
       for (const set of clients.values()) for (const ws of set) ws.terminate();

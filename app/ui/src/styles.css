@@ -1607,3 +1607,16 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
   .dir-row-log > .dir-date { display: block; }
   .dir-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 17.70 録画の保存先：Google ドライブのフォルダを選ぶ */
+.storage { display: flex; flex-direction: column; gap: 12px; }
+.drive-picker { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-lg); }
+.drive-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 13px; }
+.drive-trail .link-btn { background: none; border: 0; padding: 2px 4px; color: var(--mint-ink); cursor: pointer; font: inherit; border-radius: var(--r-sm); }
+.drive-trail .link-btn:hover { background: var(--surface-sunken); }
+.drive-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-md); }
+.drive-list li { border-bottom: 1px solid var(--line); }
+.drive-list li:last-child { border-bottom: 0; }
+.drive-list li.muted { padding: 10px 12px; }
+.drive-list button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 12px; font: inherit; color: inherit; cursor: pointer; }
+.drive-list button:hover, .drive-list button:focus-visible { background: var(--surface-sunken); }

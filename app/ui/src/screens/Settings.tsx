@@ -10,6 +10,7 @@ import { ThemeSection } from "../components/ThemeSection";
 import { VocabularySection } from "../components/VocabularySection";
 import { UpdateSection } from "../components/UpdateSection";
 import { DetectSection } from "../components/DetectSection";
+import { StorageSection } from "../components/StorageSection";
 
 const RETENTION: { value: string; label: string }[] = [
   { value: "0", label: "会議が終わったら削除する" },
@@ -505,6 +506,8 @@ export function SettingsScreen() {
         </label>
       </section>
 
+      {s.serverTokenSet && <StorageSection />}
+
       <section aria-labelledby="sync-h">
         <h2 id="sync-h" className="h2">
           クラウド同期
@@ -520,7 +523,7 @@ export function SettingsScreen() {
           <input type="checkbox" checked={s.cloudSyncAudio} disabled={!s.cloudSync} onChange={(e) => set("cloudSyncAudio", e.target.checked)} />
           <span>
             音声ファイルもクラウドに置く
-            <span className="hint" style={{ display: "block" }}>ほかの Mac では、会議を開いたときに音声を取ってきます。サーバーに音声の置き場（R2）が必要です。</span>
+            <span className="hint" style={{ display: "block" }}>ほかの Mac では、会議を開いたときに音声を取ってきます。置き場は「録画の保存先」で選べます（Cloudflare か Google ドライブ）。</span>
           </span>
         </label>
         {s.cloudSync && !(s.serverUrl.trim() && (s.serverTokenSet || token.trim())) && (

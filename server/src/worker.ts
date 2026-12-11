@@ -10,7 +10,8 @@ import { DurableObject } from "cloudflare:workers";
 import type { ByteRange, FileStore, StoredFile } from "./files.ts";
 import { MockRecallAdapter } from "./mock.ts";
 import { attachRecallConfig } from "./recallhost.ts";
-import { bearer, json, route, wsToken, type RouterDeps } from "./router.ts";
+import { bearer, driveMovePending, driveMoveStep, json, route, wsToken, type RouterDeps } from "./router.ts";
+import { DRIVE_SCHEMA } from "./drive.ts";
 import { BotService } from "./service.ts";
 import { DoSqlDb, type DoSqlStorage } from "./sql.ts";
 import { SCHEMA, findTokenId, issueToken, migrateStore } from "./store.ts";
@@ -30,7 +31,7 @@ interface R2Bucket {
   put(key: string, value: ReadableStream | ArrayBuffer | Uint8Array, opts?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
   get(key: string, opts?: { range?: { offset: number; length: number } }): Promise<R2Object | null>;
   head(key: string): Promise<{ size: number } | null>;
-  list(opts: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
+  list(opts: { prefix: string; cursor?: string }): Promise<{ objects: { key: string; size: number }[]; truncated: boolean; cursor?: string }>;
   delete(keys: string | string[]): Promise<void>;
 }
 interface DurableObjectStub { fetch(req: Request): Promise<Response> }
@@ -101,6 +102,19 @@ class R2FileStore implements FileStore {
     } while (cursor);
     return n;
   }
+  async delete(key: string) {
+    await this.b.delete(key);
+  }
+  async list(prefix: string) {
+    const out: { key: string; size: number }[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = await this.b.list({ prefix, cursor });
+      for (const o of r.objects) out.push({ key: o.key, size: o.size });
+      cursor = r.truncated ? r.cursor : undefined;
+    } while (cursor);
+    return out;
+  }
 }
 
 const num = (v: string | undefined, def: number | null) => (v === undefined || v === "" ? def : Number(v));
@@ -124,6 +138,7 @@ export class Hub extends DurableObject<Env> {
     this.db.exec(MCP_WRITE_SCHEMA);
     this.db.exec(DIRECTORY_SCHEMA);
     this.db.exec(PREFS_SCHEMA);
+    this.db.exec(DRIVE_SCHEMA);
     migrateStore(this.db);
     const mode = (env.RECALL_MODE ?? "live").toLowerCase();
     const adapter: RecallAdapter =
@@ -148,6 +163,11 @@ export class Hub extends DurableObject<Env> {
         }
       },
       db: this.db, service: this.service, sync: new SyncStore(this.db), files: env.FILES ? new R2FileStore(env.FILES) : null,
+      fixedLength: (s, size) => {
+        const { readable, writable } = new FixedLengthStream(size);
+        void s.pipeTo(writable).catch(() => {});
+        return readable;
+      },
       webhookSecret: env.RECALL_WEBHOOK_SECRET ?? null,
       adminSecret: env.ADMIN_SECRET ?? null,
       loginPassword: env.LOGIN_PASSWORD || null,
@@ -189,7 +209,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   private async ensureAlarm() {
-    if (this.liveBots() === 0) return;
+    if (this.liveBots() === 0 && !driveMovePending(this.db)) return;
     const cur = await this.state.storage.getAlarm();
     if (cur === null) await this.state.storage.setAlarm(Date.now() + ALARM_MS);
   }
@@ -199,7 +219,15 @@ export class Hub extends DurableObject<Env> {
     // 取り込み中で音声の URL がまだのボットを取り直す（Durable Object が眠るとタイマーは消えるため）
     const rows = this.db.prepare("SELECT id FROM bots WHERE status = 'ingesting' AND recall_done_at IS NOT NULL").all() as { id: string }[];
     for (const r of rows) await this.service.resolveAudio(r.id, Infinity);
-    if (this.liveBots() > 0) await this.state.storage.setAlarm(Date.now() + ALARM_MS);
+    // 17.70 録画を Drive に移す作業を 1 つ進める。続きがあれば、すぐまた起こす
+    let more = false;
+    try {
+      more = await driveMoveStep(this.deps);
+    } catch (e) {
+      console.error("drive move", e);
+    }
+    if (more) await this.state.storage.setAlarm(Date.now() + 1000);
+    else if (this.liveBots() > 0) await this.state.storage.setAlarm(Date.now() + ALARM_MS);
   }
 
   async fetch(req: Request): Promise<Response> {

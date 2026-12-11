@@ -1,5 +1,5 @@
 // 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
-import type { AskAllAnswer, BookingLink, BookingSettings, DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
+import type { AskAllAnswer, StorageStatus, BookingLink, BookingSettings, DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
   BotSession,
   CalendarItem,
   MediaRef,
@@ -223,6 +223,19 @@ export const api = {
   getShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "get" }),
   createShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "create" }),
   revokeShareLink: (meetingId: string) => call<string | null>("share_link", { meetingId, op: "revoke" }),
+  /** 17.70：録画の保存先（Google ドライブのフォルダ）。サーバーにある。ログインが要る */
+  storage: {
+    status: () => dirCall<StorageStatus>("GET", "/v1/storage"),
+    connect: (loginHint?: string) => dirCall<{ url: string }>("POST", "/v1/storage/connect", { loginHint: loginHint ?? null }),
+    folders: (account: string, parent?: string) =>
+      dirCall<{ parent: { id: string; name: string } | null; folders: { id: string; name: string; kind: "root" | "shared" | "folder" }[] }>(
+        "GET",
+        `/v1/storage/folders?account=${encodeURIComponent(account)}${parent ? `&parent=${encodeURIComponent(parent)}` : ""}`,
+      ),
+    setFolder: (accountId: string, folder: string) => dirCall<StorageStatus>("PUT", "/v1/storage/drive", { accountId, folder }),
+    clear: () => dirCall<StorageStatus>("DELETE", "/v1/storage/drive"),
+    move: (on: boolean) => dirCall<StorageStatus>("POST", "/v1/storage/move", { on }),
+  },
   /** 17.69：会社・人のマスタと、会議とのひもづけ（サーバーにある。ログインが要る） */
   dir: {
     overview: () => dirCall<DirOverview>("GET", "/v1/dir/overview"),

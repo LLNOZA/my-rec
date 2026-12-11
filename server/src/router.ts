@@ -19,6 +19,7 @@ import { handleMcp, mcpPreflight } from "./mcp.ts";
 import { listWrites, type WriteCtx } from "./mcpwrite.ts";
 import { askAllWithClaude, loadDetails, loadIndex, parseAskAllInput, type AskAllFn } from "./askall.ts";
 import { callbackPage, confirmPage, Google, type Fetch } from "./google.ts";
+import { Drive, RoutedFileStore } from "./drive.ts";
 import { aboutPage, privacyPage } from "./legal.ts";
 import { addPrepFile, attachmentBlocks, findPrep, putPrepText, removePrepFile, setPrepFileAi, validPrepKey, PREP_MAX_FILE_BYTES } from "./prep.ts";
 import { parseTermFixInput, termFixWithClaude, termWord, type TermFixFn } from "./termfix.ts";
@@ -105,6 +106,8 @@ export interface RouterDeps {
   askAll?: AskAllFn;
   /** 17.17 Google への通信（試験で差し替える） */
   googleFetch?: Fetch;
+  /** 17.70 長さの決まった流れにする（Cloudflare では FixedLengthStream。Google ドライブへ送るときに使う） */
+  fixedLength?: (s: ReadableStream<Uint8Array>, size: number) => ReadableStream<Uint8Array>;
   /** 17.14 字幕の聞き間違いを単語登録の言葉に直す */
   termFix?: TermFixFn;
   suggestVocabulary?: typeof suggestVocabularyWithClaude;
@@ -254,7 +257,37 @@ export function wsToken(req: Request): string | null {
   return p[0] === "myrec" && p[1] ? p[1] : null;
 }
 
-export async function route(req: Request, d: RouterDeps): Promise<Response> {
+/** 17.70 置き場を「Drive を選んだ人は Drive、ほかは元の置き場」に振り分ける。deps ごとに 1 つ */
+const routed = new WeakMap<RouterDeps, RouterDeps>();
+export function withDrive(d: RouterDeps): RouterDeps {
+  if (!d.files || d.files instanceof RoutedFileStore) return d;
+  let r = routed.get(d);
+  if (!r) {
+    const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
+    const drive = new Drive(d.db, g, () => d.service.now(), d.googleFetch ?? fetch, d.fixedLength);
+    r = { ...d, files: new RoutedFileStore(d.files, drive, d.db) };
+    routed.set(d, r);
+  }
+  return r;
+}
+
+/** 17.70 録画を Drive に移す作業を 1 つ進める。続きがあれば true（host が alarm・定期処理から呼ぶ） */
+export async function driveMoveStep(d: RouterDeps): Promise<boolean> {
+  const files = withDrive(d).files;
+  return files instanceof RoutedFileStore ? files.moveStep() : false;
+}
+
+/** 17.70 移す作業が残っているか（Cloudflare の alarm を起こすか決める） */
+export function driveMovePending(db: SqlDb): boolean {
+  try {
+    return !!db.prepare("SELECT 1 FROM drive_storage WHERE moving = 1 LIMIT 1").get();
+  } catch {
+    return false;
+  }
+}
+
+export async function route(req: Request, d0: RouterDeps): Promise<Response> {
+  const d = withDrive(d0);
   try {
     return await handle(req, d);
   } catch (e) {
@@ -543,12 +576,15 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
   if (path.startsWith("/v1/google/")) {
     const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
     if (path === "/v1/google/connect" && method === "POST") {
-      const body = (await readJson(req)) as { loginHint?: unknown };
-      return json(200, { url: g.connectUrl(uid, `${url.origin}/v1/google/callback`, typeof body.loginHint === "string" ? body.loginHint.slice(0, 200) : undefined) });
+      const body = (await readJson(req)) as { loginHint?: unknown; purpose?: unknown };
+      return json(200, { url: g.connectUrl(uid, `${url.origin}/v1/google/callback`, typeof body.loginHint === "string" ? body.loginHint.slice(0, 200) : undefined, body.purpose === "drive" ? "drive" : undefined) });
     }
     if (path === "/v1/google/accounts" && method === "GET") return json(200, { accounts: g.accounts(uid), configured: !!getGoogleCreds(d.db) });
     const ga = /^\/v1\/google\/accounts\/([A-Za-z0-9_-]{1,40})$/.exec(path);
     if (ga && method === "DELETE") {
+      if (d.files instanceof RoutedFileStore && d.files.drive.usesAccount(uid, ga[1])) {
+        throw new HttpError(409, "drive_in_use", "このアカウントの Google ドライブに録画を保存しています。外す前に、設定の「録画の保存先」で保存先を替えてください");
+      }
       await g.disconnect(uid, ga[1]);
       return json(200, { ok: true });
     }
@@ -867,6 +903,8 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       }
     }
     if (d.files) for (const id of deletedIds) await d.files.deletePrefix(meetingPrefix(id));
+    // 17.70 文書より先に届いて元の置き場に入った録音を、ときどき Drive に移す
+    if (d.files instanceof RoutedFileStore && d.files.drive.nudge(uid)) d.afterChange?.();
     return json(200, { results });
   }
 
@@ -906,6 +944,43 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       return json(200, setPrepFileAi(d.db, uid, keys[0], fm[1], b.ai !== false, nowIso));
     }
     if (fm && method === "DELETE") return json(200, await removePrepFile(d.db, d.files, uid, keys[0], fm[1], nowIso));
+    throw new HttpError(404, "not_found", "見つかりません");
+  }
+
+  // ---- 17.70 録画の保存先（Google ドライブのフォルダ） ----
+  if (path === "/v1/storage" || path.startsWith("/v1/storage/")) {
+    if (!(d.files instanceof RoutedFileStore)) throw new HttpError(503, "files_not_configured", "サーバーにファイルの保存先が設定されていません");
+    const files = d.files;
+    const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
+    if (path === "/v1/storage" && method === "GET") {
+      return json(200, { ...(await files.status(uid)), accounts: getGoogleCreds(d.db) ? g.driveAccounts(uid) : [], googleConfigured: !!getGoogleCreds(d.db) });
+    }
+    if (path === "/v1/storage/connect" && method === "POST") {
+      const body = (await readJson(req)) as { loginHint?: unknown };
+      return json(200, { url: g.connectUrl(uid, `${url.origin}/v1/google/callback`, typeof body.loginHint === "string" ? body.loginHint.slice(0, 200) : undefined, "drive") });
+    }
+    if (path === "/v1/storage/folders" && method === "GET") {
+      const acc = url.searchParams.get("account") ?? "";
+      return json(200, await files.drive.folders(uid, acc, url.searchParams.get("parent") || undefined));
+    }
+    if (path === "/v1/storage/drive" && method === "PUT") {
+      const body = (await readJson(req)) as { accountId?: unknown; folder?: unknown };
+      if (typeof body.accountId !== "string" || typeof body.folder !== "string") throw new HttpError(400, "bad_request", "accountId と folder が必要です");
+      await files.drive.setFolder(uid, body.accountId, body.folder);
+      d.afterChange?.();
+      return json(200, await files.status(uid));
+    }
+    if (path === "/v1/storage/drive" && method === "DELETE") {
+      files.drive.clear(uid);
+      return json(200, await files.status(uid));
+    }
+    if (path === "/v1/storage/move" && method === "POST") {
+      const body = (await readJson(req)) as { on?: unknown };
+      if (!files.drive.config(uid)) throw new HttpError(400, "no_drive", "先に保存先の Google ドライブのフォルダを選んでください");
+      files.drive.setMoving(uid, body.on !== false);
+      d.afterChange?.();
+      return json(200, await files.status(uid));
+    }
     throw new HttpError(404, "not_found", "見つかりません");
   }
 
