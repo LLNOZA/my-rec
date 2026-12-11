@@ -993,6 +993,7 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 ## 17.42 公開前のセキュリティ点検（0.1.47）
 
 - **サーバーの URL はリポジトリに書かない**。リポジトリ直下の `.env.local`（`.gitignore` 済み）の `MYREC_SERVER_URL` を、ビルド時に Mac（`core/build.rs`）・画面（`vite.config.ts`）・iPhone（`project.yml` のビルド後スクリプト）・`publish-update.sh` が読む。自動更新の確かめ先は `<URL>/updates/latest.json` をアプリが組む（`tauri.conf.json` の endpoints は空）。
+- **配るのは署名した側が最後まで**：`release-devid.sh` で署名・公証したあと、同じアカウントで `release-publish.sh <版> <コミット>` を実行する。そのコミットの作業コピーからブラウザ版を作り、`publish-update.sh --deploy`（自動更新・サーバー）と GitHub のリリース（dmg・pkg）まで出す。何度実行してもよい（済んだ手順は飛ばす）。
 - **ログインの失敗は、IP ごと（5 回）とアカウントごと（10 回。メール、パスワードだけなら `#admin`）に 15 分数える**。全体の上限は 1000 回（大量の IP からの総当たりの歯止め）。以前は全体で 30 回だったので、誰かがわざと失敗を重ねると全員が入れなくなった。`login_failures` に `account` 列を足した。
 - **予定の URL は http(s) だけをリンクにする**（`format.ts` の `safeHref`、`joinUrl`）。予定は招待した外の人が書けるため、`javascript:` などを開かない。
 - 試験：server `auth.test.ts`（ほかの人の失敗で別のアカウントは締め出されない）。
