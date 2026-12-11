@@ -163,11 +163,6 @@ export class Hub extends DurableObject<Env> {
         }
       },
       db: this.db, service: this.service, sync: new SyncStore(this.db), files: env.FILES ? new R2FileStore(env.FILES) : null,
-      fixedLength: (s, size) => {
-        const { readable, writable } = new FixedLengthStream(size);
-        void s.pipeTo(writable).catch(() => {});
-        return readable;
-      },
       webhookSecret: env.RECALL_WEBHOOK_SECRET ?? null,
       adminSecret: env.ADMIN_SECRET ?? null,
       loginPassword: env.LOGIN_PASSWORD || null,

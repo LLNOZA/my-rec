@@ -49,6 +49,40 @@ export const DRIVE_SCHEMA = `
 
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
+/** ドライブへ 1 回で送る大きさ（Google の決まりで 256 KiB の倍数） */
+export const UPLOAD_CHUNK = 16 * 1024 * 1024;
+
+/** 流れ（またはバイト列）を size バイトずつに区切る。最後だけ短い */
+export async function* chunksOf(body: ReadableStream<Uint8Array> | Uint8Array, size: number): AsyncGenerator<Uint8Array> {
+  if (body instanceof Uint8Array) {
+    for (let i = 0; i < body.length; i += size) yield body.subarray(i, Math.min(i + size, body.length));
+    return;
+  }
+  const reader = body.getReader();
+  let buf = new Uint8Array(size);
+  let n = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      let off = 0;
+      while (off < value.length) {
+        const take = Math.min(size - n, value.length - off);
+        buf.set(value.subarray(off, off + take), n);
+        n += take;
+        off += take;
+        if (n === size) {
+          yield buf;
+          buf = new Uint8Array(size);
+          n = 0;
+        }
+      }
+    }
+    if (n > 0) yield buf.subarray(0, n);
+  } finally {
+    reader.releaseLock();
+  }
+}
 const FOLDER = "application/vnd.google-apps.folder";
 /** 移すのに失敗したファイルは、しばらく飛ばす（同じファイルで止まり続けないため） */
 const RETRY_AFTER_MS = 60 * 60_000;
@@ -102,15 +136,12 @@ export class Drive {
   private google: Google;
   private f: Fetch;
   private now: () => number;
-  /** 長さの決まった流れにする（Cloudflare は長さの分からない流れを送ると chunked になり、Google が受けないため） */
-  private sized: (s: ReadableStream<Uint8Array>, size: number) => ReadableStream<Uint8Array>;
 
-  constructor(db: SqlDb, google: Google, now: () => number, f: Fetch = fetch, sized?: (s: ReadableStream<Uint8Array>, size: number) => ReadableStream<Uint8Array>) {
+  constructor(db: SqlDb, google: Google, now: () => number, f: Fetch = fetch) {
     this.db = db;
     this.google = google;
     this.now = now;
     this.f = (input, init) => f(input, init);
-    this.sized = sized ?? ((s) => s);
   }
 
   config(userId: string): DriveConfig | null {
@@ -121,7 +152,7 @@ export class Drive {
     return (this.db.prepare("SELECT key, user_id, account_id, file_id, size FROM drive_files WHERE key = ?").get(key) as FileRow | undefined) ?? null;
   }
 
-  private async call<T>(userId: string, accountId: string, method: string, url: string, init: { body?: BodyInit; headers?: Record<string, string>; json?: unknown; raw?: boolean; timeoutMs?: number } = {}): Promise<T> {
+  private async call<T>(userId: string, accountId: string, method: string, url: string, init: { body?: BodyInit; headers?: Record<string, string>; json?: unknown; raw?: boolean; redirect?: RequestRedirect; timeoutMs?: number } = {}): Promise<T> {
     const tok = await this.google.driveToken(userId, accountId);
     const headers: Record<string, string> = { Authorization: `Bearer ${tok}`, ...(init.headers ?? {}) };
     let body = init.body;
@@ -129,7 +160,7 @@ export class Drive {
       headers["Content-Type"] = "application/json; charset=UTF-8";
       body = JSON.stringify(init.json);
     }
-    const req: RequestInit & { duplex?: string } = { method, headers, body, signal: init.timeoutMs === 0 ? undefined : AbortSignal.timeout(init.timeoutMs ?? 30_000) };
+    const req: RequestInit & { duplex?: string } = { method, headers, body, redirect: init.redirect, signal: init.timeoutMs === 0 ? undefined : AbortSignal.timeout(init.timeoutMs ?? 30_000) };
     if (body instanceof ReadableStream) req.duplex = "half";
     const r = await this.f(url, req);
     if (init.raw) return r as T;
@@ -254,16 +285,36 @@ export class Drive {
       const msg = ((await start.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? String(start.status);
       throw new HttpError(start.status === 403 ? 403 : 502, "drive_upload", `Google ドライブに保存できませんでした：${msg}`);
     }
-    const data = body instanceof Uint8Array ? body : this.sized(body, size);
-    const r = await this.call<{ id?: string; size?: string }>(c.user_id, c.account_id, "PUT", loc, {
-      body: data as BodyInit,
-      headers: { "Content-Type": contentType, "Content-Length": String(size) },
-      // 大きな録画は時間がかかる
-      timeoutMs: 0,
-    });
-    if (!r.id) throw new HttpError(502, "drive_upload", "Google ドライブに保存できませんでした（ファイルの ID が返りませんでした）");
-    const got = r.size === undefined ? size : Number(r.size);
-    if (got !== size) {
+    // 大きな録画を 1 回で送ると Google に 413 で断られるので、UPLOAD_CHUNK ずつ分けて送る
+    let r: { id?: string; size?: string } | null = null;
+    let sent = 0;
+    const parts = size === 0 ? [new Uint8Array(0)] : chunksOf(body, UPLOAD_CHUNK);
+    for await (const part of parts) {
+      if (r) throw new HttpError(502, "drive_upload", "Google ドライブに保存できませんでした（送り終わる前に完了と返りました）");
+      const end = sent + part.length - 1;
+      const res = await this.call<Response>(c.user_id, c.account_id, "PUT", loc, {
+        body: part as BodyInit,
+        headers: { "Content-Type": contentType, "Content-Range": size === 0 ? "bytes */0" : `bytes ${sent}-${end}/${size}` },
+        raw: true,
+        redirect: "manual",
+        timeoutMs: 300_000,
+      });
+      sent += part.length;
+      if (res.status === 308) {
+        // 続きを待っている。受け取った所までが送った所と合うかを確かめる
+        const got = /bytes=0-(\d+)/.exec(res.headers.get("range") ?? "");
+        if (!got || Number(got[1]) !== end) throw new HttpError(502, "drive_upload", `Google ドライブに保存できませんでした（${sent} バイト送ったところで受け取りが合いません）`);
+        continue;
+      }
+      if (!res.ok) {
+        const msg = ((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? String(res.status);
+        throw new HttpError(502, "drive_upload", `Google ドライブに保存できませんでした：${msg}`);
+      }
+      r = (await res.json()) as { id?: string; size?: string };
+    }
+    if (!r?.id) throw new HttpError(502, "drive_upload", "Google ドライブに保存できませんでした（ファイルの ID が返りませんでした）");
+    const got = r.size === undefined ? sent : Number(r.size);
+    if (got !== size || sent !== size) {
       await this.trashFile(c.user_id, c.account_id, r.id);
       throw new HttpError(502, "drive_upload", `Google ドライブに保存したファイルの大きさが合いません（${got} / ${size} バイト）`);
     }
