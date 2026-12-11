@@ -255,7 +255,9 @@ export const HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
   "X-Robots-Tag": "noindex, nofollow",
-  "Referrer-Policy": "no-referrer",
+  // no-referrer だと、フォームの送信に「Origin: null」が付き、同じサイトからの予約と分からなくなる。
+  // same-origin なら、ほかのサイト（Meet の URL など）へはリンクの URL を渡さない
+  "Referrer-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
