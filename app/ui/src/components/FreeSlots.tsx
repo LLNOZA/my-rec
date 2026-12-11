@@ -239,13 +239,20 @@ export function BookingSection({ calendars, primary, period, opts }: { calendars
     };
   }, []);
   useEffect(() => {
-    if (!draft.calendarId && fallback) setDraft((d) => ({ ...d, calendarId: fallback }));
-  }, [fallback, draft.calendarId]);
+    // 選んでいたカレンダーが今の一覧にない（Google をつなぎ直した等）ときも、選べるものにする（古い ID のまま保存すると断られる）
+    if (fallback && (!draft.calendarId || (targets.length && !targets.some((c) => c.id === draft.calendarId)))) setDraft((d) => ({ ...d, calendarId: fallback }));
+  }, [fallback, draft.calendarId, targets]);
   // リンクは毎日「明日から N 日」で数え直す。N は上の期間の終わりまで
   const t = new Date();
   const tomorrow = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
   const days = Math.min(60, Math.max(1, Math.round((parseDay(period.to).getTime() - tomorrow.getTime()) / 86400000) + 1));
-  const settings = (): BookingSettings => ({ ...draft, title: draft.title.trim(), days, dayStart: opts.dayStart, dayEnd: opts.dayEnd, skipWeekend: opts.skipWeekend, skipHoliday: opts.skipHoliday, tzOffsetMin: -new Date().getTimezoneOffset() });
+  // サーバーは 15 分きざみの時刻だけ受け取る（手で「09:10」と打てるので、始まりは切り下げ・終わりは切り上げ）
+  const q15 = (hm: string, up: boolean) => {
+    const m = Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
+    const r = Math.min(23 * 60 + 45, (up ? Math.ceil(m / 15) : Math.floor(m / 15)) * 15);
+    return `${String(Math.floor(r / 60)).padStart(2, "0")}:${String(r % 60).padStart(2, "0")}`;
+  };
+  const settings = (): BookingSettings => ({ ...draft, title: draft.title.trim(), days, dayStart: q15(opts.dayStart, false), dayEnd: q15(opts.dayEnd, true), skipWeekend: opts.skipWeekend, skipHoliday: opts.skipHoliday, tzOffsetMin: -new Date().getTimezoneOffset() });
   const run = async (fn: () => Promise<BookingLink | null>, done: string) => {
     setBusy(true);
     setErr(null);
@@ -287,6 +294,11 @@ export function BookingSection({ calendars, primary, period, opts }: { calendars
           <p className="muted small booking-note">
             相手はログインなしで、空いている開始時刻だけを見て予約できます（予定の中身は見えません）。空き枠は、つないだ Google のカレンダーすべてで数えます。期間は毎日「明日から {days} 日」、時間帯・土日・祝日は上の条件を使います。
           </p>
+          {link?.problem && (
+            <p className="booking-problem" role="alert">
+              {link.problem}
+            </p>
+          )}
           {link && (
             <div className="booking-url">
               <input className="input" readOnly value={link.url} aria-label="日程調整リンク" onFocus={(e) => e.currentTarget.select()} />

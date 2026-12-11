@@ -102,6 +102,9 @@ function load(db: SqlDb, token: string): Stored | null {
   }
 }
 
+/** HEAD（リンクの下見をする道具）向け：リンクがあるか。Google には問い合わせない */
+export const bookingExists = (db: SqlDb, token: string) => load(db, token) !== null;
+
 export function bookingOf(db: SqlDb, uid: string): { token: string; settings: BookingSettings } | null {
   const t = get(db, OF(uid));
   if (!t) return null;
@@ -201,28 +204,92 @@ export function bookableSlots(events: GEvent[], holidayCals: Set<string>, s: Boo
   return out;
 }
 
-const cache = new Map<string, { at: number; v: Awaited<ReturnType<typeof countSlots>> }>();
-async function slotsFor(g: Google, s: Stored, token: string, now: number, fresh = false) {
+type Counted = { slots: { day: Day; starts: number[] }[]; events: GEvent[]; hol: Set<string>; target: string };
+const cache = new Map<string, { at: number; v: Counted }>();
+async function slotsFor(db: SqlDb, g: Google, s: Stored, token: string, now: number, fresh = false): Promise<Counted | null> {
   const c = cache.get(token);
   if (!fresh && c && now - c.at < CACHE_MS && now >= c.at) return c.v;
-  const v = await countSlots(g, s, now);
+  const v = await countSlots(db, g, s, token, now).catch((e) => {
+    console.error(`booking ${token.slice(0, 6)}: 空き枠を数えられない`, e instanceof Error ? e.message : e);
+    return null;
+  });
   if (cache.size > 500) cache.clear();
   if (v) cache.set(token, { at: now, v });
   else cache.delete(token);
   return v;
 }
 
-/** リンクの持ち主の空き枠を Google から数える。読めないカレンダーがあれば数えない（二重に予約されないよう） */
-async function countSlots(g: Google, s: Stored, now: number) {
-  const days = bookingDays(now, s);
+type Cal = Awaited<ReturnType<Google["calendars"]>>["calendars"][number];
+/**
+ * 予約を入れるカレンダー。Google をつなぎ直すとアカウントの ID が変わり、リンクに入れた ID が古くなる。
+ * そのときは、同じカレンダー（Google のカレンダー ID）で自分が書けるものが 1 つだけなら、それに読み替える
+ */
+export function resolveTarget(calendars: Cal[], calendarId: string): Cal | null {
+  const exact = calendars.find((c) => c.id === calendarId && c.writable);
+  if (exact) return exact;
+  const calOf = (id: string) => {
+    try {
+      return decodeURIComponent(id.slice(2).split("|")[1] ?? "");
+    } catch {
+      return "";
+    }
+  };
+  const want = calOf(calendarId);
+  const same = calendars.filter((c) => c.writable && want !== "" && calOf(c.id) === want);
+  return same.length === 1 ? same[0] : null;
+}
+
+/**
+ * リンクの持ち主の空き枠を Google から数える。二重の予約を防ぐため、自分が書けるカレンダー（自分の予定が入るところ）が
+ * 1 つでも読めなければ数えない。読むだけのカレンダー（購読・人のカレンダー）や、つなぎ直しが要るほかのアカウントが
+ * 読めないときは、それを除いて数える（1 つの古い購読のせいで、リンクがずっと使えなくならないように）
+ */
+async function countSlots(db: SqlDb, g: Google, s: Stored, token: string, now: number): Promise<Counted | null> {
+  const tag = `booking ${token.slice(0, 6)}`;
+  // 前の日（作った人の暦）から数える：日付が変わる前に開いたページの枠を、変わったあとに送っても受け付けるため
+  const days = bookingDays(now - 86400_000, { ...s, days: s.days + 1 });
   const from = new Date(days[0].at - 86400_000).toISOString();
   const to = new Date(days[days.length - 1].at + 2 * 86400_000).toISOString();
   const { calendars, errors: ce } = await g.calendars(s.uid);
-  if (ce.length || !calendars.length) return null;
+  const target = resolveTarget(calendars, s.calendarId);
+  if (!target) {
+    console.error(`${tag}: 予約を入れるカレンダーが見つからない（つなぎ直し・権限）`, ce.map((e) => e.message).join(" / "));
+    return null;
+  }
+  if (target.id !== s.calendarId) {
+    put(db, KEY(token), JSON.stringify({ ...s, calendarId: target.id } satisfies Stored), new Date(now).toISOString());
+    s.calendarId = target.id;
+    console.error(`${tag}: カレンダーの ID を読み替えた（Google のつなぎ直し）`);
+  }
+  if (ce.length) {
+    // 読めないアカウント：つなぎ直しが要ると分かっているもの以外は、数えない（その人の予定が見えないので）
+    const broken = new Set(g.accounts(s.uid).filter((a) => a.broken).map((a) => a.email));
+    const fatal = ce.filter((e) => !broken.has(e.account) || e.account === target.account);
+    console.error(`${tag}: 読めないアカウント`, ce.map((e) => `${e.account}: ${e.message}`).join(" / "));
+    if (fatal.length) return null;
+  }
+  if (!calendars.length) return null;
   const { events, errors } = await g.events(s.uid, from, to, calendars.map((c) => c.id));
-  if (errors.length) return null;
+  if (errors.length) {
+    const writable = new Set(calendars.filter((c) => c.writable).map((c) => c.id));
+    console.error(`${tag}: 読めないカレンダー`, errors.map((e) => e.message).join(" / "));
+    if (errors.some((e) => writable.has(e.calendar))) return null;
+  }
   const hol = new Set(calendars.filter((c) => isHolidayCal(c.title, c.id)).map((c) => c.id));
-  return { slots: bookableSlots(events, hol, s, now), calendars };
+  return { slots: bookableSlots(events, hol, s, now), events, hol, target: target.id };
+}
+
+/** 画面向け：リンクが今使えるか（使えなければ、その理由） */
+export async function bookingProblem(db: SqlDb, g: Google, uid: string, now: number): Promise<string | null> {
+  const b = bookingOf(db, uid);
+  if (!b) return null;
+  const s = load(db, b.token);
+  if (!s) return null;
+  const v = await slotsFor(db, g, s, b.token, now, true);
+  if (v) return null;
+  const { calendars } = await g.calendars(uid).catch(() => ({ calendars: [] as Cal[] }));
+  if (!resolveTarget(calendars, s.calendarId)) return "予約を入れるカレンダーが見つかりません。設定でカレンダーを選び直して保存してください";
+  return "Google のカレンダーを読めないため、今は相手に空き枠を出せません。設定の「アカウント」で Google をつなぎ直してください";
 }
 
 // ---- 回数の制限 ----
@@ -305,7 +372,7 @@ export async function bookingPage(db: SqlDb, g: Google, token: string, url: URL,
   if (hits(db, "view", ip, now - 10 * 60000) >= LIMITS.viewsPerIp10m || hits(db, "view-link", token, now - 10 * 60000) >= LIMITS.viewsPerLink10m) return tooMany();
   hit(db, "view", ip, now);
   hit(db, "view-link", token, now);
-  const r = await slotsFor(g, s, token, now).catch(() => null);
+  const r = await slotsFor(db, g, s, token, now);
   if (!r) return unavailable();
   const slotQ = url.searchParams.get("slot");
   if (slotQ !== null) {
@@ -350,6 +417,35 @@ function formPage(s: BookingSettings, token: string, t: number, v: { name?: stri
   );
 }
 
+/** Google の予定の ID（base32hex の小文字。a〜v・0〜9） */
+function newEventId(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  let out = "";
+  for (const x of b) out += "0123456789abcdefghijklmnopqrstuv"[x & 31] + "0123456789abcdefghijklmnopqrstuv"[x >> 3];
+  return out;
+}
+
+/**
+ * 予定を入れる。ID を先に決めておき、失敗に見えても実はできていた（通信が途中で切れた等）ならそれを使う（二重に入れない）。
+ * Meet を付けられないカレンダー（管理者が止めている等）なら、Meet なしでもう 1 度入れる
+ */
+async function insertOnce(g: Google, uid: string, ev: Partial<GEvent>, meet: boolean, token: string): Promise<GEvent | null> {
+  const tag = `booking ${token.slice(0, 6)}`;
+  for (const addMeet of meet ? [true, false] : [false]) {
+    const id = newEventId();
+    try {
+      return await g.save(uid, { ...ev, addMeet, newId: id }, "all");
+    } catch (e) {
+      console.error(`${tag}: 予定を入れられない（Meet ${addMeet ? "あり" : "なし"}）`, e instanceof Error ? e.message : e);
+      const got = await g.get(uid, `${ev.calendarId}|${encodeURIComponent(id)}`).catch(() => null);
+      if (got) return got;
+      // 権限がない・カレンダーがないときは、Meet を外しても変わらない
+      if (e instanceof HttpError && (e.status === 403 || e.status === 404)) return null;
+    }
+  }
+  return null;
+}
+
 /** 同じリンクへの予約は 1 つずつ（空きを確かめてから予定を入れるまでに、別の予約が割り込まないよう） */
 const inFlight = new Set<string>();
 
@@ -380,24 +476,28 @@ export async function bookingSubmit(db: SqlDb, g: Google, token: string, form: U
   inFlight.add(token);
   try {
     // 予約の直前は、使い回さず数え直す
-    const r = await slotsFor(g, s, token, now, true).catch(() => null);
-    if (!r) return unavailable();
-    if (!r.slots.some((d) => d.starts.includes(t))) return pickPage(s, r.slots, token, 0, "その時間はもう空いていません。別の時間を選んでください。");
-    // 予定を入れるカレンダーが、まだ自分の書けるものか
-    if (!r.calendars.some((c) => c.id === s.calendarId && c.writable)) return unavailable();
+    const r = await slotsFor(db, g, s, token, now, true);
+    if (!r) return page("予約できませんでした", `${header(s)}<p class="err">今は予約を受け付けられません。時間をおいてもう一度試すか、相手の方に直接ご連絡ください。</p>`, 503);
+    // 日付が変わる前に開いたページの枠も受け付ける（前の日から数え直した枠に入っていて、まだ先の時刻なら）
+    // （日付が変わってから 1 時間まで。それより後は今の枠だけ）
+    const todayAt = (r.slots[0]?.day.at ?? now) - 86400_000;
+    const justAfterMidnight = now - todayAt < 3600_000;
+    const wide = justAfterMidnight ? bookableSlots(r.events, r.hol, { ...s, days: s.days + 1 }, now - 86400_000) : [];
+    const free = r.slots.some((d) => d.starts.includes(t)) || (t > now && wide.some((d) => d.starts.includes(t)));
+    if (!free) return pickPage(s, r.slots, token, 0, "その時間はもう空いていません。別の時間を選んでください。");
+    const notes = `${v.note ? `ご用件：${v.note}\n\n` : ""}myrec の日程調整リンクから予約されました。`;
+    const ev = { calendarId: r.target, title: `${s.title}（${v.name}）`, start: new Date(t).toISOString(), end: new Date(t + s.durationMin * 60000).toISOString(), notes, attendees: [{ name: v.name, email: v.email }] };
+    const made = await insertOnce(g, s.uid, ev, s.meet, token);
+    if (!made) return page("予約できませんでした", `${header(s)}<p class="err">予約できませんでした。少し待ってからもう一度試してください。</p>`, 502);
+    // 予約の回数は、入ったものだけ数える（失敗したあとのやり直しで断られないように）
     hit(db, "book", ip, now);
     hit(db, "book-link", token, now);
-    const notes = `${v.note ? `ご用件：${v.note}\n\n` : ""}myrec の日程調整リンクから予約されました。`;
-    const ev = await g.save(
-      s.uid,
-      { calendarId: s.calendarId, title: `${s.title}（${v.name}）`, start: new Date(t).toISOString(), end: new Date(t + s.durationMin * 60000).toISOString(), notes, attendees: [{ name: v.name, email: v.email }], addMeet: s.meet },
-      "all",
-    );
     cache.delete(token);
     const when = `${dayLabel(t, s)} ${hm(t, s)}-${hm(t + s.durationMin * 60000, s)}`;
-    const meet = ev.meet && /^https:\/\/meet\.google\.com\/[a-z-]+$/.test(ev.meet) ? `<p>Google Meet：<a href="${esc(ev.meet)}">${esc(ev.meet)}</a></p>` : "";
+    const meet = made.meet && /^https:\/\/meet\.google\.com\/[a-z-]+$/.test(made.meet) ? `<p>Google Meet：<a href="${esc(made.meet)}">${esc(made.meet)}</a></p>` : "";
     return page("予約しました", `${header(s)}<div class="box"><strong>${esc(when)}</strong> で予約しました。</div><p>${esc(v.email)} に招待を送りました。</p>${meet}`);
-  } catch {
+  } catch (e) {
+    console.error(`booking ${token.slice(0, 6)}: 予約の途中で失敗`, e instanceof Error ? e.message : e);
     return page("予約できませんでした", `${header(s)}<p class="err">予約できませんでした。少し待ってからもう一度試してください。</p>`, 502);
   } finally {
     inFlight.delete(token);

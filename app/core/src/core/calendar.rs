@@ -232,7 +232,12 @@ impl Core {
             "revoke" => c.call_json(reqwest::Method::DELETE, "/v1/booking", None, 30).await?,
             _ => c.call_json(reqwest::Method::GET, "/v1/booking", None, 30).await?,
         };
-        Ok(v["link"].clone())
+        // 今使えないときの理由（つなぎ直しが要る等）を、リンクと一緒に画面へ
+        let mut link = v["link"].clone();
+        if let Some(o) = link.as_object_mut() {
+            o.insert("problem".into(), v["problem"].clone());
+        }
+        Ok(link)
     }
 
     /// 17.17 Google の予定の出欠（accepted・tentative・declined）

@@ -553,6 +553,8 @@ export interface BookingSettings {
 }
 export interface BookingLink extends BookingSettings {
   url: string;
+  /** 今は相手が予約できないときの理由（サーバーが確かめる）。保存したあとは null */
+  problem?: string | null;
 }
 
 export interface MacCalendar {
