@@ -1350,9 +1350,19 @@ function MediaCard({ meetingId, media, kind }: { meetingId: string; media: Media
 
 /** 概要タブ：要約（あれば）・数字・メモ・印 */
 function SummaryPane({ meetingId, extra, utts, start, onJump }: { meetingId: string; extra: MeetingExtra; utts: Utterance[]; start: Date; onJump: (ms: number) => void }) {
-  const visible = utts.filter((u) => !u.hidden);
-  const me = visible.filter((u) => u.speaker === "me").reduce((a, u) => a + (u.endMs - u.startMs), 0);
-  const them = visible.filter((u) => u.speaker === "browser").reduce((a, u) => a + (u.endMs - u.startMs), 0);
+  const { visibleCount, me, them } = useMemo(() => {
+    let visibleCount = 0;
+    let me = 0;
+    let them = 0;
+    for (const u of utts) {
+      if (u.hidden) continue;
+      visibleCount++;
+      const dur = u.endMs - u.startMs;
+      if (u.speaker === "me") me += dur;
+      else if (u.speaker === "browser") them += dur;
+    }
+    return { visibleCount, me, them };
+  }, [utts]);
   const total = me + them;
   // ---- 要約（15章）----
   const [sum, setSum] = useState<SummaryData | null>(extra.summaryData ?? null);
@@ -1374,7 +1384,7 @@ function SummaryPane({ meetingId, extra, utts, start, onJump }: { meetingId: str
       <section className="card ov-card" aria-labelledby="ov-sum">
         <div className="ov-row">
           <h2 id="ov-sum" className="ov-h">要約</h2>
-          {visible.length > 0 && (
+          {visibleCount > 0 && (
             <button type="button" className="btn btn-sm" onClick={makeSummary} disabled={making}>
               {making ? "作っています…" : sum || extra.summary ? "作り直す" : "要約を作る"}
             </button>
@@ -1431,14 +1441,14 @@ function SummaryPane({ meetingId, extra, utts, start, onJump }: { meetingId: str
           <p className="ov-summary">{extra.summary}</p>
         ) : (
           <p className="muted small" style={{ margin: 0 }}>
-            {visible.length > 0
+            {visibleCount > 0
               ? "要約はまだありません。「要約を作る」を押すと、字幕・メモ・印を Claude（Anthropic）に送って、決まったこと・課題・次にやることをまとめます。"
               : "字幕がないため、要約は作れません。"}
           </p>
         )}
         {total > 0 && (
           <div className="ov-stats" aria-label="発言の割合">
-            <span>発言 {visible.length}件</span>
+            <span>発言 {visibleCount}件</span>
             <span className="ov-bar" role="img" aria-label={`自分 ${Math.round((me / total) * 100)}%・相手 ${Math.round((them / total) * 100)}%`}>
               <i style={{ width: `${(me / total) * 100}%` }} />
             </span>
