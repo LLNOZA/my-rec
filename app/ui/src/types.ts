@@ -734,3 +734,23 @@ export interface DirLogEntry {
   undoneAt: string | null;
   canUndo: boolean;
 }
+
+/** 17.70 録画の保存先（サーバーの /v1/storage） */
+export interface StorageStatus {
+  drive: {
+    accountId: string;
+    folderId: string;
+    folderName: string;
+    url: string;
+    moving: boolean;
+    movedFiles: number;
+    movedBytes: number;
+    lastError: string | null;
+  } | null;
+  /** 元の置き場（Cloudflare の R2）に残っている、この人の会議のファイル */
+  left: { files: number; bytes: number };
+  inDrive: { files: number; bytes: number };
+  failed: { key: string; message: string }[];
+  accounts: { id: string; email: string; broken: string | null }[];
+  googleConfigured: boolean;
+}

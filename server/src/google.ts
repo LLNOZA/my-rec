@@ -30,6 +30,18 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const API = "https://www.googleapis.com/calendar/v3";
 export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar"];
+/** 録画の保存先に Google ドライブのフォルダを使うとき（設定でフォルダを選ぶときだけ求める）。共有ドライブ・好きなフォルダを使えるよう、ドライブ全体 */
+export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+
+/** 後から足した列（許可された範囲・手続きの目的）。DB ごとに 1 回だけ確かめる */
+const migrated = new WeakSet<object>();
+function migrateGoogle(db: SqlDb) {
+  if (migrated.has(db)) return;
+  migrated.add(db);
+  const has = (t: string, c: string) => (db.prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('${t}') WHERE name = ?`).get(c) as { n: number }).n > 0;
+  if (!has("google_accounts", "scopes")) db.exec("ALTER TABLE google_accounts ADD COLUMN scopes TEXT");
+  if (!has("google_oauth_states", "purpose")) db.exec("ALTER TABLE google_oauth_states ADD COLUMN purpose TEXT");
+}
 const STATE_TTL_MS = 15 * 60 * 1000;
 const MAX_ACCOUNTS = 20;
 
@@ -110,6 +122,7 @@ export class Google {
     this.now = now;
     // Cloudflare の Worker では、fetch をオブジェクトのメソッドとして呼ぶと「Illegal invocation」になる。ふつうの関数として呼ぶ
     this.f = (input, init) => f(input, init);
+    migrateGoogle(db);
   }
 
   private need(): GoogleCreds {
@@ -119,18 +132,18 @@ export class Google {
   }
 
   /** つなぐための Google のページの URL。state は 15 分だけ有効 */
-  connectUrl(userId: string, redirectUri: string, loginHint?: string): string {
+  connectUrl(userId: string, redirectUri: string, loginHint?: string, purpose?: "drive"): string {
     const c = this.need();
     const n = Number((this.db.prepare("SELECT COUNT(*) AS n FROM google_accounts WHERE user_id = ?").get(userId) as { n: number }).n);
     if (n >= MAX_ACCOUNTS) throw new HttpError(400, "too_many", `つなげる Google アカウントは ${MAX_ACCOUNTS} 個までです`);
     const state = randomBytes(24).toString("base64url");
     this.db.prepare("DELETE FROM google_oauth_states WHERE created_at < ?").run(this.now() - STATE_TTL_MS);
-    this.db.prepare("INSERT INTO google_oauth_states (state, user_id, created_at) VALUES (?, ?, ?)").run(state, userId, this.now());
+    this.db.prepare("INSERT INTO google_oauth_states (state, user_id, created_at, purpose) VALUES (?, ?, ?, ?)").run(state, userId, this.now(), purpose ?? null);
     const q = new URLSearchParams({
       client_id: c.clientId,
       redirect_uri: redirectUri,
       response_type: "code",
-      scope: GOOGLE_SCOPES.join(" "),
+      scope: [...GOOGLE_SCOPES, ...(purpose === "drive" ? [DRIVE_SCOPE] : [])].join(" "),
       access_type: "offline",
       // 毎回同意の画面を出す（refresh_token を必ず受け取る）。アカウントも毎回選ばせる
       prompt: "consent select_account",
@@ -156,7 +169,7 @@ export class Google {
   /** Google から戻ってきたとき：コードをトークンに替え、アカウントを保存する。戻り値はメールアドレス */
   async callback(code: string, state: string, redirectUri: string): Promise<string> {
     const c = this.need();
-    const row = this.db.prepare("SELECT user_id, created_at FROM google_oauth_states WHERE state = ?").get(state) as { user_id: string; created_at: number } | undefined;
+    const row = this.db.prepare("SELECT user_id, created_at, purpose FROM google_oauth_states WHERE state = ?").get(state) as { user_id: string; created_at: number; purpose: string | null } | undefined;
     this.db.prepare("DELETE FROM google_oauth_states WHERE state = ?").run(state);
     if (!row || row.created_at < this.now() - STATE_TTL_MS) throw new HttpError(400, "bad_state", "つなぐ手続きの期限が切れました。myrec からもう一度「Google とつなぐ」を押してください");
     const r = await this.f(TOKEN_URL, {
@@ -166,7 +179,10 @@ export class Google {
     });
     const t = (await r.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; id_token?: string; scope?: string; error?: string };
     if (!r.ok || !t.access_token) throw new HttpError(502, "google_token", `Google からトークンを受け取れませんでした（${t.error ?? r.status}）`);
-    if (!t.scope?.includes("https://www.googleapis.com/auth/calendar")) throw new HttpError(400, "google_scope", "カレンダーへのアクセスが許可されませんでした。もう一度つなぎ、「カレンダー」にチェックを入れてください");
+    const granted = (t.scope ?? "").split(/\s+/);
+    if (row.purpose === "drive") {
+      if (!granted.includes(DRIVE_SCOPE)) throw new HttpError(400, "google_scope", "Google ドライブへのアクセスが許可されませんでした。もう一度「Google ドライブとつなぐ」を押し、「Google ドライブ」にチェックを入れてください");
+    } else if (!t.scope?.includes("https://www.googleapis.com/auth/calendar")) throw new HttpError(400, "google_scope", "カレンダーへのアクセスが許可されませんでした。もう一度つなぎ、「カレンダー」にチェックを入れてください");
     const email = emailOfIdToken(t.id_token);
     if (!email) throw new HttpError(502, "google_email", "Google アカウントのメールアドレスを読めませんでした");
     const nowIso = new Date(this.now()).toISOString();
@@ -175,11 +191,11 @@ export class Google {
     const refresh = t.refresh_token ?? cur?.refresh_token;
     if (!refresh) throw new HttpError(502, "google_refresh", "Google から長く使える許可を受け取れませんでした。Google のアカウント設定で myrec を外してから、もう一度つないでください");
     if (cur) {
-      this.db.prepare("UPDATE google_accounts SET refresh_token = ?, access_token = ?, access_exp = ?, broken = NULL, updated_at = ? WHERE id = ?").run(refresh, t.access_token, exp, nowIso, cur.id);
+      this.db.prepare("UPDATE google_accounts SET refresh_token = ?, access_token = ?, access_exp = ?, broken = NULL, scopes = ?, updated_at = ? WHERE id = ?").run(refresh, t.access_token, exp, t.scope ?? null, nowIso, cur.id);
     } else {
       this.db
-        .prepare("INSERT INTO google_accounts (id, user_id, email, refresh_token, access_token, access_exp, broken, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)")
-        .run(randomBytes(9).toString("base64url"), row.user_id, email, refresh, t.access_token, exp, nowIso, nowIso);
+        .prepare("INSERT INTO google_accounts (id, user_id, email, refresh_token, access_token, access_exp, broken, scopes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)")
+        .run(randomBytes(9).toString("base64url"), row.user_id, email, refresh, t.access_token, exp, t.scope ?? null, nowIso, nowIso);
     }
     mapOf(calCache, this.db).delete(row.user_id);
     return email;
@@ -187,6 +203,19 @@ export class Google {
 
   accounts(userId: string): { id: string; email: string; broken: string | null }[] {
     return this.db.prepare("SELECT id, email, broken FROM google_accounts WHERE user_id = ? ORDER BY created_at").all(userId) as { id: string; email: string; broken: string | null }[];
+  }
+
+  /** 録画の保存先に使える（ドライブを許可された）アカウント */
+  driveAccounts(userId: string): { id: string; email: string; broken: string | null }[] {
+    const rows = this.db.prepare("SELECT id, email, broken, scopes FROM google_accounts WHERE user_id = ? ORDER BY created_at").all(userId) as { id: string; email: string; broken: string | null; scopes: string | null }[];
+    return rows.filter((r) => (r.scopes ?? "").split(/\s+/).includes(DRIVE_SCOPE)).map(({ id, email, broken }) => ({ id, email, broken }));
+  }
+
+  /** ドライブを読み書きするためのアクセストークン。ドライブを許可されていなければ断る */
+  async driveToken(userId: string, accountId: string): Promise<string> {
+    const a = this.account(userId, accountId) as AccountRow & { scopes?: string | null };
+    if (!(a.scopes ?? "").split(/\s+/).includes(DRIVE_SCOPE)) throw new HttpError(403, "drive_scope", `${a.email} には Google ドライブの許可がありません。設定の「録画の保存先」で、もう一度 Google ドライブとつないでください`);
+    return this.token(a);
   }
 
   async disconnect(userId: string, id: string): Promise<void> {

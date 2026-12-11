@@ -1,6 +1,6 @@
 // Node で動かすとき：音声ファイルをフォルダに置く。
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -48,6 +48,27 @@ export class FsFileStore implements FileStore {
     }
     await rm(dir, { recursive: true, force: true });
     return 1;
+  }
+  async delete(key: string) {
+    await rm(this.path(key), { force: true });
+  }
+  async list(prefix: string) {
+    const out: { key: string; size: number }[] = [];
+    const walk = async (rel: string) => {
+      let ents;
+      try {
+        ents = await readdir(join(this.root, ...rel.split("/").filter(Boolean)), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of ents) {
+        const k = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(k);
+        else if (!e.name.endsWith(".part") && k.startsWith(prefix)) out.push({ key: k, size: (await stat(this.path(k))).size });
+      }
+    };
+    await walk(prefix.split("/").slice(0, -1).join("/"));
+    return out.sort((a, b) => a.key.localeCompare(b.key));
   }
 }
 

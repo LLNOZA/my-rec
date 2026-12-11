@@ -9,6 +9,7 @@ import { BOOKING_SCHEMA } from "./booking.ts";
 import { MCP_WRITE_SCHEMA } from "./mcpwrite.ts";
 import { DIRECTORY_SCHEMA } from "./directory.ts";
 import { PREFS_SCHEMA } from "./prefs.ts";
+import { DRIVE_SCHEMA } from "./drive.ts";
 export { SCHEMA, hashToken, issueToken, findTokenId, migrateStore, type BotRow } from "./store.ts";
 
 export function openDb(path: string): DatabaseSync {
@@ -22,6 +23,7 @@ export function openDb(path: string): DatabaseSync {
   db.exec(MCP_WRITE_SCHEMA);
   db.exec(DIRECTORY_SCHEMA);
   db.exec(PREFS_SCHEMA);
+  db.exec(DRIVE_SCHEMA);
   migrateStore(db);
   return db;
 }
