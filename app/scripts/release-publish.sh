@@ -16,7 +16,7 @@ SHA="${2:?コミットを指定してください}"
 ROOT="${MYREC_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 DIST="$ROOT/app/dist-mac"
 TAR="$DIST/myrec-$VER.app.tar.gz"; DMG="$DIST/myrec-$VER.dmg"; PKG="$DIST/myrec-$VER.pkg"
-for f in "$TAR" "$DMG" "$PKG"; do [ -f "$f" ] || { echo "ありません: $f（先に release-devid.sh）"; exit 1; }; done
+for f in "$TAR" "$DMG" "$PKG"; do [ -f "$f" ] || { echo "ありません: ${f}（先に release-devid.sh）"; exit 1; }; done
 
 KEY="${MYREC_UPDATER_KEY:-}"
 for k in "$HOME/.myrec/updater.key" "/Users/Shared/myrec-secrets/updater.key"; do
@@ -35,7 +35,9 @@ g merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA は origin/main �
 
 # 1) そのコミットの作業コピー（依存と配る物の置き場は手元のものにつなぐ）
 WT=$(mktemp -d)/myrec
-trap 'g worktree remove --force "$WT" >/dev/null 2>&1 || true' EXIT
+# 片付けの trap は終了コードを 0 に変えてしまうことがある（set -u の失敗など）。最後まで来たときだけ 0 で終える
+DONE=0
+trap 'g worktree remove --force "$WT" >/dev/null 2>&1 || true; [ "$DONE" = 1 ] || exit 1' EXIT
 g worktree add -q --detach "$WT" "$SHA"
 ln -s "$ROOT/.env.local" "$WT/.env.local"
 ln -s "$ROOT/app/node_modules" "$WT/app/node_modules"
@@ -64,5 +66,6 @@ else
   gh release create "v$VER" -R "$REPO" --target "$SHA" --title "myrec $VER" --notes "${MYREC_GH_NOTES:-myrec $VER}" "$DMG" "$PKG"
 fi
 
-echo "公開しました: $VER（自動更新・サーバー・ブラウザ版・GitHub）"
+echo "公開しました: ${VER}（自動更新・サーバー・ブラウザ版・GitHub）"
 shasum -a 256 "$PKG" "$DMG"
+DONE=1
