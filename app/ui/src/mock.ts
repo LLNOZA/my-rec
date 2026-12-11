@@ -832,7 +832,11 @@ export function createMockBackend(): Backend {
   let mockCapTarget: CaptureTarget | null = null;
   let mockMuted = false;
   const mockShares: Record<string, string> = {};
-  let mockBooking: Record<string, unknown> | null = null;
+  // ?booking=broken：Google をつなぎ直して、リンクのカレンダーの ID が古くなった（画面の確認用）
+  let mockBooking: Record<string, unknown> | null =
+    params.get("booking") === "broken"
+      ? { url: "https://myrec.example/b/mockBookingToken000000", title: "打ち合わせ", durationMin: 30, bufferMin: 0, meet: true, calendarId: "g:oldAccount|me%40example.com", days: 14, dayStart: "10:00", dayEnd: "18:00", skipWeekend: true, skipHoliday: true, tzOffsetMin: 540, problem: "予約を入れるカレンダーが見つかりません。設定でカレンダーを選び直して保存してください" }
+      : null;
   // 画面確認用の「スライド」の画像（SVG）
   const MOCK_CAPTURE_IMG = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#f3f5f4"/><rect x="80" y="80" width="1440" height="740" rx="24" fill="#fff" stroke="#dfe3e1"/><text x="140" y="220" font-size="72" font-family="sans-serif" font-weight="700" fill="#0b0c0c">展示会の運営体制</text><text x="140" y="340" font-size="44" font-family="sans-serif" fill="#3c4441">・設営 4名（前日17時〜）</text><text x="140" y="420" font-size="44" font-family="sans-serif" fill="#3c4441">・宿泊は先方手配</text><text x="140" y="500" font-size="44" font-family="sans-serif" fill="#3c4441">・延長料金 → なし</text></svg>');
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
@@ -947,7 +951,7 @@ export function createMockBackend(): Backend {
     },
     booking_link: async ({ op, settings }) => {
       await sleep(300);
-      if (op === "save") mockBooking = { url: mockBooking?.url ?? "https://myrec.example/b/mockBookingToken000000", ...(settings as object) };
+      if (op === "save") mockBooking = { url: mockBooking?.url ?? "https://myrec.example/b/mockBookingToken000000", ...(settings as object), problem: null };
       if (op === "revoke") mockBooking = null;
       return mockBooking;
     },

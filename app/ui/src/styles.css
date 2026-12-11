@@ -1333,6 +1333,7 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 .booking .free-field { grid-template-columns: 120px 1fr; }
 .booking .free-field .input:not(select) { width: 100%; box-sizing: border-box; }
 .booking .free-checks { padding-left: 128px; }
+.booking-problem { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); font-size: 13px; line-height: 20px; }
 .booking-url { display: flex; gap: 8px; margin-bottom: 12px; }
 .booking-url .input { flex: 1; min-width: 0; font-size: 13px; }
 .booking-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; }

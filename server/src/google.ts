@@ -330,7 +330,8 @@ export class Google {
   }
 
   /** 予定を作る・直す。sendUpdates：all（全員に知らせる）・externalOnly（社外の人だけ）・none（送らない） */
-  async save(userId: string, ev: Partial<GEvent> & { addMeet?: boolean }, sendUpdates: string, scope: string = "this"): Promise<GEvent> {
+  /** newId：新しく作るときの予定の ID（a〜v・0〜9。決めておくと、失敗したように見えたときに、できたかを確かめられる） */
+  async save(userId: string, ev: Partial<GEvent> & { addMeet?: boolean; newId?: string }, sendUpdates: string, scope: string = "this"): Promise<GEvent> {
     if (!["all", "externalOnly", "none"].includes(sendUpdates)) throw new HttpError(400, "bad_send", "sendUpdates が正しくありません");
     if (!["this", "following", "all"].includes(scope)) throw new HttpError(400, "bad_scope", "scope が正しくありません");
     // 17.25 同じ Google アカウントの別のカレンダーへ移す（Google の move。繰り返しの予定はシリーズごと）
@@ -373,6 +374,10 @@ export class Google {
         .filter((x) => x.email && /^[^@\s]+@[^@\s]+$/.test(x.email))
         .slice(0, 200)
         .map((x) => ({ email: x.email, ...(x.name && x.name !== x.email ? { displayName: x.name } : {}), ...(x.response ? { responseStatus: x.response } : {}) }));
+    }
+    if (isNew && ev.newId) {
+      if (!/^[a-v0-9]{5,1024}$/.test(ev.newId)) throw new HttpError(400, "bad_id", "予定の ID が正しくありません");
+      body.id = ev.newId;
     }
     const q: Record<string, string> = { sendUpdates };
     if (ev.addMeet) {

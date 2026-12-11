@@ -5,7 +5,7 @@ import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
-import { bookingOf, bookingPage, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
+import { HEADERS as BOOKING_HEADERS, bookingExists, bookingOf, bookingPage, bookingProblem, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
 import { MAX_FILE_BYTES, contentTypeOf, meetingPrefix, parseRange, validFileKey } from "./files.ts";
 import type { SqlDb } from "./sql.ts";
 import { BotService, HttpError } from "./service.ts";
@@ -394,6 +394,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
 
   // 17.65 日程調整リンク：ログインなしで空き枠を見て、予約する
   const bp = /^\/b\/([A-Za-z0-9_-]{1,80})$/.exec(path);
+  if (bp && method === "HEAD") return new Response(null, { status: bookingExists(d.db, bp[1]) ? 200 : 404, headers: BOOKING_HEADERS });
   if (bp && (method === "GET" || method === "POST")) {
     const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
     const ip = ipKey(req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "local");
@@ -621,7 +622,13 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       const b = bookingOf(d.db, uid);
       return json(200, { link: b ? { url: `${url.origin}/b/${b.token}`, ...b.settings } : null });
     };
-    if (method === "GET") return view();
+    if (method === "GET") {
+      // リンクが今使えないなら、その理由（画面に出す）
+      const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
+      const problem = bookingOf(d.db, uid) ? await bookingProblem(d.db, g, uid, d.service.now()).catch(() => null) : null;
+      const r = view();
+      return json(200, { ...(await r.json()), problem });
+    }
     if (method === "POST") {
       const s = parseSettings(await readJson(req));
       const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);

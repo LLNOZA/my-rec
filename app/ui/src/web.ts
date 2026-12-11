@@ -1402,8 +1402,8 @@ export function createWebBackend(): Backend {
     // 17.69 会社・人のマスタ
     directory: ({ method, path, body }) => http(String(method), String(path), body ?? undefined),
     booking_link: async ({ op, settings }) => {
-      const r = await http<{ link: unknown }>(op === "save" ? "POST" : op === "revoke" ? "DELETE" : "GET", "/v1/booking", op === "save" ? settings ?? {} : undefined);
-      return r.link;
+      const r = await http<{ link: Record<string, unknown> | null; problem?: string | null }>(op === "save" ? "POST" : op === "revoke" ? "DELETE" : "GET", "/v1/booking", op === "save" ? settings ?? {} : undefined);
+      return r.link ? { ...r.link, problem: r.problem ?? null } : null;
     },
     set_mic_muted: ({ meetingId, on }) => {
       if (!live || live.meetingId !== String(meetingId)) throw new Error("この会議は文字起こし中ではありません");
