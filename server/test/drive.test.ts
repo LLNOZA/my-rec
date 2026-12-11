@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { folderIdOf } from "../src/drive.ts";
+import { chunksOf, folderIdOf, UPLOAD_CHUNK } from "../src/drive.ts";
 import { setup } from "./helpers.ts";
 
 const idToken = (email: string) => `x.${Buffer.from(JSON.stringify({ email, email_verified: true })).toString("base64url")}.y`;
@@ -17,7 +17,8 @@ function fakeDrive() {
   const files = new Map<string, { id: string; name: string; mimeType: string; parents: string[]; trashed: boolean; bytes?: Uint8Array; appProperties?: Record<string, string> }>();
   files.set(F1, { id: F1, name: "録画", mimeType: "application/vnd.google-apps.folder", parents: ["root"], trashed: false });
   files.set("ro-folder-aaaaaaaa", { id: "ro-folder-aaaaaaaa", name: "見るだけ", mimeType: "application/vnd.google-apps.folder", parents: ["root"], trashed: false });
-  const sessions = new Map<string, { name: string; parents: string[]; appProperties?: Record<string, string> }>();
+  const sessions = new Map<string, { name: string; parents: string[]; appProperties?: Record<string, string>; got?: Uint8Array }>();
+  const parts: number[] = [];
   let n = 0;
   let failName: string | null = null;
   const calls: string[] = [];
@@ -52,8 +53,20 @@ function fakeDrive() {
     }
     if (p === "/upload/drive/v3/files" && method === "PUT") {
       const s = sessions.get(url.searchParams.get("upload_id")!)!;
-      const bytes = new Uint8Array(await new Response(init!.body as BodyInit).arrayBuffer());
+      const part = new Uint8Array(await new Response(init!.body as BodyInit).arrayBuffer());
       if (s.name === failName) return j({ error: { message: "backend error" } }, 500);
+      // 本物と同じく、大きすぎる 1 回分は断る。Content-Range で分けて受け、途中は 308 を返す
+      if (part.length > UPLOAD_CHUNK) return new Response("Request Entity Too Large", { status: 413 });
+      const cr = /^bytes (?:(\d+)-(\d+)|\*)\/(\d+)$/.exec(new Headers(init?.headers).get("content-range") ?? "")!;
+      const total = Number(cr[3]);
+      const have = s.got ?? new Uint8Array(0);
+      if (cr[1] !== undefined && Number(cr[1]) !== have.length) return j({ error: { message: "bad offset" } }, 400);
+      const bytes = new Uint8Array(have.length + part.length);
+      bytes.set(have);
+      bytes.set(part, have.length);
+      s.got = bytes;
+      parts.push(part.length);
+      if (bytes.length < total) return new Response("", { status: 308, headers: { Range: `bytes=0-${bytes.length - 1}` } });
       const id = `file${++n}xxxxxxxxxx`;
       files.set(id, { id, name: s.name, mimeType: "x", parents: s.parents, trashed: false, bytes, appProperties: s.appProperties });
       return j({ id, size: String(bytes.length) });
@@ -78,7 +91,7 @@ function fakeDrive() {
     }
     return j({ error: { message: "unknown " + p } }, 404);
   };
-  return { f, files, calls, failOn: (name: string | null) => (failName = name) };
+  return { f, files, calls, parts, failOn: (name: string | null) => (failName = name) };
 }
 
 async function connectDrive(c: Awaited<ReturnType<typeof setup>>, code = "d1") {
@@ -208,6 +221,41 @@ test("17.70 録画の保存先を Drive のフォルダにする：選ぶ・過�
     assert.deepEqual(st.json.left, { files: 1, bytes: 77 });
     assert.deepEqual((await get(c, "meetings/m1/rec-a.m4a")).bytes, a);
     assert.deepEqual((await get(c, "meetings/m1/rec-c.m4a")).bytes, nc);
+  } finally {
+    await c.close();
+  }
+});
+
+test("17.70 流れを決まった大きさに区切る", async () => {
+  const stream = (sizes: number[]) => new ReadableStream<Uint8Array>({ start(ctl) { let k = 0; for (const n of sizes) ctl.enqueue(bytes(n, ++k)); ctl.close(); } });
+  const lens = async (it: AsyncGenerator<Uint8Array>) => { const out: number[] = []; for await (const p of it) out.push(p.length); return out; };
+  assert.deepEqual(await lens(chunksOf(stream([3, 5, 1, 7]), 4)), [4, 4, 4, 4]);
+  assert.deepEqual(await lens(chunksOf(stream([10]), 4)), [4, 4, 2]);
+  assert.deepEqual(await lens(chunksOf(bytes(9), 4)), [4, 4, 1]);
+  // 中身が崩れない
+  const all: number[] = [];
+  for await (const p of chunksOf(stream([3, 5, 1]), 4)) all.push(...p);
+  assert.deepEqual(all, [...bytes(3, 1), ...bytes(5, 2), ...bytes(1, 3)]);
+});
+
+test("17.70 大きな録画は分けて Drive に送る（1 回で送ると 413 で断られる）", async () => {
+  const g = fakeDrive();
+  const c = await setup({ env: { RECALL_MODE: "mock" }, googleFetch: g.f });
+  try {
+    await c.req("PUT", "/v1/config", { googleClientId: "123-abc.apps.googleusercontent.com", googleClientSecret: "GOCSPX-abcdefghijklmnop" });
+    await c.req("POST", "/v1/sync/push", { docs: [doc("m1", "長い会議", "2026-12-01T01:00:00Z")] });
+    const big = bytes(UPLOAD_CHUNK * 2 + 12345, 13);
+    assert.equal((await put(c, "meetings/m1/bot-big.mp4", big)).status, 200);
+    await connectDrive(c);
+    const acc = (await c.req("GET", "/v1/storage")).json.accounts[0].id;
+    await c.req("PUT", "/v1/storage/drive", { accountId: acc, folder: F1 });
+    while (await c.app.moveStep());
+    const st = await c.req("GET", "/v1/storage");
+    assert.deepEqual(st.json.failed, []);
+    assert.deepEqual(st.json.left, { files: 0, bytes: 0 });
+    assert.deepEqual(st.json.inDrive, { files: 1, bytes: big.length });
+    assert.deepEqual(g.parts, [UPLOAD_CHUNK, UPLOAD_CHUNK, 12345]);
+    assert.deepEqual((await get(c, "meetings/m1/bot-big.mp4")).bytes, big);
   } finally {
     await c.close();
   }

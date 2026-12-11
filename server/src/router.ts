@@ -106,8 +106,6 @@ export interface RouterDeps {
   askAll?: AskAllFn;
   /** 17.17 Google への通信（試験で差し替える） */
   googleFetch?: Fetch;
-  /** 17.70 長さの決まった流れにする（Cloudflare では FixedLengthStream。Google ドライブへ送るときに使う） */
-  fixedLength?: (s: ReadableStream<Uint8Array>, size: number) => ReadableStream<Uint8Array>;
   /** 17.14 字幕の聞き間違いを単語登録の言葉に直す */
   termFix?: TermFixFn;
   suggestVocabulary?: typeof suggestVocabularyWithClaude;
@@ -264,7 +262,7 @@ export function withDrive(d: RouterDeps): RouterDeps {
   let r = routed.get(d);
   if (!r) {
     const g = new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch);
-    const drive = new Drive(d.db, g, () => d.service.now(), d.googleFetch ?? fetch, d.fixedLength);
+    const drive = new Drive(d.db, g, () => d.service.now(), d.googleFetch ?? fetch);
     r = { ...d, files: new RoutedFileStore(d.files, drive, d.db) };
     routed.set(d, r);
   }
