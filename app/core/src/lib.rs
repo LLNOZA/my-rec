@@ -17,6 +17,7 @@ pub mod model;
 pub mod notices;
 pub mod queue;
 pub mod rt;
+pub mod search;
 pub mod secrets;
 pub mod session;
 pub mod silence;

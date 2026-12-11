@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { hasAny, matchRanges, norm, terms } from "../searchText";
 import { api, errorMessage, isWeb, on } from "../api";
 import { canShareTab } from "../capture/capture";
 import { getRecMode, setRecMode, type RecMode } from "../recmode";
@@ -91,20 +92,20 @@ const KINDS: [Kind, string][] = [
   ["summary", "要約"],
 ];
 
-const hasText = (s: string, q: string) => !!q && s.toLowerCase().includes(q.toLowerCase());
+const hasText = (s: string, q: string) => !!q && hasAny(s, q);
 
 /** 一致した部分を強調する */
 function Hl({ text, q }: { text: string; q: string }) {
-  if (!q) return <>{text}</>;
-  const i = text.toLowerCase().indexOf(q.toLowerCase());
-  if (i < 0) return <>{text}</>;
-  return (
-    <>
-      {text.slice(0, i)}
-      <mark className="hl">{text.slice(i, i + q.length)}</mark>
-      {text.slice(i + q.length)}
-    </>
-  );
+  const rs = q ? matchRanges(text, q) : [];
+  if (!rs.length) return <>{text}</>;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  rs.forEach(([s, e], k) => {
+    parts.push(text.slice(at, s), <mark key={k} className="hl">{text.slice(s, e)}</mark>);
+    at = e;
+  });
+  parts.push(text.slice(at));
+  return <>{parts}</>;
 }
 
 /** 探している人・絞り込んだ人を先頭に */
@@ -457,8 +458,8 @@ export function Home({ focusUrl = null, onFocused }: Props) {
           <input
             className="input"
             type="search"
-            aria-label="会議名・参加者・メール・発言で検索"
-            placeholder="会議名・参加者・メール・発言で検索"
+            aria-label="会議名・参加者・発言・要約で検索"
+            placeholder="会議名・参加者・発言・要約で検索"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -514,7 +515,9 @@ export function Home({ focusUrl = null, onFocused }: Props) {
                 const q = query.trim();
                 const names = (m.people ?? "").split("、").filter(Boolean);
                 const emailHit = q && !names.some((n) => hasText(n, q)) ? (m.emails ?? "").split("、").find((e) => hasText(e, q)) : undefined;
-                const textHit = q && !hasText(m.title, q) && !names.some((n) => hasText(n, q)) && !emailHit;
+                // 見えている所（会議名・参加者・メール・要約の抜粋）にない言葉があれば、発言・メモ・要約で一致した
+                const seen = norm([m.title, ...names, m.emails ?? "", show("summary") ? (m.summaryText ?? "") : ""].join("\n"));
+                const textHit = !!q && terms(q).some((t) => !seen.includes(t));
                 return (
                   <Fragment key={m.id}>
                     {showHead && (
@@ -552,7 +555,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
                                   <Hl text={emailHit} q={q} />
                                 </span>
                               )}
-                              {textHit && <span className="history-hit">発言・メモに一致</span>}
+                              {textHit && <span className="history-hit">発言・メモ・要約に一致</span>}
                             </span>
                           )}
                           {show("summary") && m.summaryText && (

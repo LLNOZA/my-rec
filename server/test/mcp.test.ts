@@ -70,6 +70,11 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     // 検索
     const s = await call("search_transcripts", { query: "締め切り" });
     assert.deepEqual(s.structuredContent.hits.map((h: any) => h.meetingId), ["m1"]);
+    // 言葉を並べると「どれも含む」。全角・半角とカタカナ・ひらがなをそろえる
+    assert.deepEqual((await call("search_transcripts", { query: "締め切り　金曜" })).structuredContent.hits.map((h: any) => h.meetingId), ["m1"]);
+    assert.equal((await call("search_transcripts", { query: "締め切り 三百万" })).structuredContent.hits.length, 0);
+    assert.equal((await call("list_meetings", { query: "見積もり 佐藤" })).structuredContent.meetings[0].id, "m1");
+    assert.equal((await call("list_meetings", { query: "見積もり 存在しない" })).structuredContent.meetings.length, 0);
     // ほかの人の会議は id を知っていても読めない
     assert.equal((await call("get_meeting", { id: "x1" })).isError, true);
 
