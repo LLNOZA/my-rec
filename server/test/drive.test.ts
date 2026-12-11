@@ -260,3 +260,18 @@ test("17.70 大きな録画は分けて Drive に送る（1 回で送ると 413 
     await c.close();
   }
 });
+
+test("17.70 前の作りで 413 になったファイルは、起動したらすぐ移し直す", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { DRIVE_SCHEMA } = await import("../src/drive.ts");
+  const db = new DatabaseSync(":memory:");
+  db.exec(DRIVE_SCHEMA);
+  db.prepare("INSERT INTO drive_storage (user_id, account_id, folder_id, folder_name, moving, last_error, created_at, updated_at) VALUES ('u1', 'a', 'f', '録画', 0, 'Google ドライブにつながりませんでした：413', 'x', 'x'), ('u2', 'a', 'f', '録画', 0, 'x', 'x', 'x')").run();
+  db.prepare("INSERT INTO drive_move_errors (key, user_id, message, at) VALUES ('meetings/m1/a.mp4', 'u1', 'Google ドライブにつながりませんでした：413', 1), ('meetings/m2/b.mp4', 'u2', 'Google ドライブに保存できませんでした：backend error', 1)").run();
+  db.exec(DRIVE_SCHEMA);
+  assert.deepEqual(db.prepare("SELECT user_id, moving, last_error FROM drive_storage ORDER BY user_id").all().map((r) => ({ ...r })), [
+    { user_id: "u1", moving: 1, last_error: null },
+    { user_id: "u2", moving: 0, last_error: "x" },
+  ]);
+  assert.deepEqual(db.prepare("SELECT key FROM drive_move_errors").all().map((r) => r.key), ["meetings/m2/b.mp4"]);
+});
