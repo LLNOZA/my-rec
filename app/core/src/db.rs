@@ -145,7 +145,87 @@ fn migrate(conn: &Connection) -> Result<()> {
         t += &dirty_trigger(&format!("{table}_del"), table, "DELETE", expr_old);
     }
     conn.execute_batch(&t)?;
+    // 1：全文検索の索引を、正規化した文字（全角・半角、カタカナ・ひらがな、大文字・小文字をそろえた形）で持つ
+    let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if ver < 1 {
+        conn.execute_batch("BEGIN; DELETE FROM utterances_fts;")?;
+        let rows: Vec<(String, String, String)> = {
+            let mut st = conn.prepare("SELECT id, meeting_id, text FROM utterances")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        };
+        {
+            let mut ins = conn.prepare("INSERT INTO utterances_fts(id, meeting_id, text) VALUES(?,?,?)")?;
+            for (id, mid, text) in &rows {
+                ins.execute(params![id, mid, crate::search::norm(text)])?;
+            }
+        }
+        conn.execute_batch("PRAGMA user_version = 1; COMMIT;")?;
+    }
     Ok(())
+}
+
+/// 発言 1 行の全文検索の索引を、今の文字で入れ直す（正規化した形で持つ）
+pub(crate) fn fts_put(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM utterances_fts WHERE id=?", [id])?;
+    let row: Option<(String, String)> = c.query_row("SELECT meeting_id, text FROM utterances WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if let Some((mid, text)) = row {
+        c.execute("INSERT INTO utterances_fts(id, meeting_id, text) VALUES(?,?,?)", params![id, mid, crate::search::norm(&text)])?;
+    }
+    Ok(())
+}
+
+/// どの言葉も含む会議の ID。言葉ごとに、会議名・参加者・主催者・メモ・要約・話者名・発言のどこかにあればよい
+/// （「A社 見積」なら、参加者に A社、発言に 見積 があれば出す）。文字は search::norm でそろえて比べる
+fn search_ids(c: &Connection, terms: &[String]) -> rusqlite::Result<std::collections::HashSet<String>> {
+    use std::collections::{HashMap, HashSet};
+    // 項目名（"name" など）では一致させないため、JSON は文字の値だけを集める
+    fn leaves(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| leaves(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| leaves(x, out)),
+            _ => {}
+        }
+    }
+    let mut st = c.prepare(
+        "SELECT m.id, m.title, m.extra,
+           (SELECT group_concat(DISTINCT json_extract(u.extra, '$.speakerName')) FROM utterances u WHERE u.meeting_id=m.id AND u.extra IS NOT NULL)
+         FROM meetings m",
+    )?;
+    let hay: Vec<(String, String)> = st
+        .query_map([], |r| {
+            let mut parts: Vec<String> = vec![r.get(1)?];
+            if let Some(extra) = r.get::<_, Option<String>>(2)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+                for k in ["participants", "organizer", "notes", "summary", "summaryData", "minutes"] {
+                    if let Some(v) = extra.get(k) {
+                        leaves(v, &mut parts);
+                    }
+                }
+            }
+            parts.push(r.get::<_, Option<String>>(3)?.unwrap_or_default());
+            Ok((r.get(0)?, crate::search::norm(&parts.join("\n"))))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // 発言は索引で探す（索引は正規化した文字で持っている）。3 文字以上は trigram、それ未満は 1 行ずつ
+    let mut said: HashMap<&str, HashSet<String>> = HashMap::new();
+    for t in terms {
+        let ids = if t.chars().count() >= 3 {
+            let mut st = c.prepare("SELECT DISTINCT meeting_id FROM utterances_fts WHERE utterances_fts MATCH ?")?;
+            let v = st.query_map([format!("\"{}\"", t.replace('"', "\"\""))], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+            v
+        } else {
+            let mut st = c.prepare("SELECT DISTINCT meeting_id FROM utterances_fts WHERE instr(text, ?) > 0")?;
+            let v = st.query_map([t], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+            v
+        };
+        said.insert(t.as_str(), ids);
+    }
+    Ok(hay
+        .into_iter()
+        .filter(|(id, h)| terms.iter().all(|t| h.contains(t.as_str()) || said.get(t.as_str()).is_some_and(|s| s.contains(id))))
+        .map(|(id, _)| id)
+        .collect())
 }
 
 fn meeting_from(r: &rusqlite::Row) -> rusqlite::Result<MeetingRow> {
@@ -395,21 +475,15 @@ impl Db {
                 st.query_map([], map)?.collect::<rusqlite::Result<Vec<_>>>()?
             }
             Some(q) => {
-                let like = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-                // 会議名・参加者（名前とメール）・メモ・要約・話者名・発言で探す。発言は3文字以上なら全文検索（trigram）、それ未満は LIKE
-                let who = "m.title LIKE ?1 ESCAPE '\\'
-                    OR json_extract(m.extra, '$.participants') LIKE ?1 ESCAPE '\\'
-                    OR json_extract(m.extra, '$.organizer') LIKE ?1 ESCAPE '\\'
-                    OR json_extract(m.extra, '$.notes') LIKE ?1 ESCAPE '\\'
-                    OR m.id IN (SELECT meeting_id FROM utterances WHERE json_extract(extra, '$.speakerName') LIKE ?1 ESCAPE '\\')";
-                let sql = if q.chars().count() >= 3 {
-                    format!("{base} WHERE {who} OR m.id IN (SELECT meeting_id FROM utterances_fts WHERE utterances_fts MATCH ?2) ORDER BY m.t0_utc DESC")
+                let terms = crate::search::terms(q);
+                let mut st = c.prepare(&format!("{base} ORDER BY m.t0_utc DESC"))?;
+                let all = st.query_map([], map)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                if terms.is_empty() {
+                    all
                 } else {
-                    format!("{base} WHERE {who} OR m.id IN (SELECT meeting_id FROM utterances WHERE text LIKE ?1 ESCAPE '\\' AND ?2 IS NOT NULL) ORDER BY m.t0_utc DESC")
-                };
-                let fts = format!("\"{}\"", q.replace('"', "\"\""));
-                let mut st = c.prepare(&sql)?;
-                st.query_map(params![like, fts], map)?.collect::<rusqlite::Result<Vec<_>>>()?
+                    let hit = search_ids(&c, &terms)?;
+                    all.into_iter().filter(|m| hit.contains(&m.id)).collect()
+                }
             }
         };
         Ok(rows)
@@ -647,11 +721,7 @@ impl Db {
              WHERE utterances.revision=0",
             params![u.id, u.meeting_id, u.speaker.as_str(), u.start_ms, u.end_ms, u.text, u.engine, u.finalized_at, u.revision, hidden_reason],
         )?;
-        c.execute("DELETE FROM utterances_fts WHERE id=?", [&u.id])?;
-        c.execute(
-            "INSERT INTO utterances_fts(id, meeting_id, text) SELECT id, meeting_id, text FROM utterances WHERE id=?",
-            [&u.id],
-        )?;
+        fts_put(&c, &u.id)?;
         Ok(c.query_row(&format!("SELECT {UTT_COLS} FROM utterances WHERE id=?"), [&u.id], utterance_from)?)
     }
 
@@ -669,8 +739,7 @@ impl Db {
             params![id, rev, old, now_utc],
         )?;
         tx.execute("UPDATE utterances SET text=?, revision=revision+1 WHERE id=?", params![text, id])?;
-        tx.execute("DELETE FROM utterances_fts WHERE id=?", [id])?;
-        tx.execute("INSERT INTO utterances_fts(id, meeting_id, text) SELECT id, meeting_id, text FROM utterances WHERE id=?", [id])?;
+        fts_put(&tx, id)?;
         let u = tx.query_row(&format!("SELECT {UTT_COLS} FROM utterances WHERE id=?"), [id], utterance_from)?;
         tx.commit()?;
         Ok(u)

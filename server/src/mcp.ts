@@ -6,6 +6,7 @@ import { docMeta, type DocMeta } from "./sync.ts";
 import type { Google } from "./google.ts";
 import { WRITE_TOOLS, WRITE_CAL_TOOLS, callWriteTool, callWriteCalTool, logWrite, type WriteCtx } from "./mcpwrite.ts";
 import { DIR_READ_TOOLS, DIR_WRITE_TOOLS, callDirTool, type Directory } from "./directory.ts";
+import { norm, terms } from "./searchText.ts";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "myrec", title: "myrec（会議の文字起こし）", version: "0.1.0" };
@@ -212,7 +213,7 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
   };
   switch (name) {
     case "list_meetings": {
-      const q = str("query").trim().toLowerCase();
+      const ts = terms(str("query"));
       const from = str("from") ? Date.parse(str("from")) : -Infinity;
       const to = str("to") ? Date.parse(str("to")) : Infinity;
       if (Number.isNaN(from) || Number.isNaN(to)) return toolError("from / to は ISO 8601 の日時で指定してください（例 2026-11-01）");
@@ -225,7 +226,9 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
         if (!(t >= from && t < to)) return false;
         if (cid && !index[m.id]?.companies.some((c) => c.id === cid)) return false;
         if (pid && !index[m.id]?.people.includes(pid)) return false;
-        return !q || m.find.includes(q);
+        if (!ts.length) return true;
+        const f = norm(m.find);
+        return ts.every((t) => f.includes(t));
       });
       const meetings = hits.slice(0, limit).map((m) => ({
         companies: (index[m.id]?.companies ?? []).map((c) => c.name),
@@ -286,22 +289,19 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
       return text(utts.length ? `${head}\n${lines.join("\n")}${tail}` : "この会議には字幕がありません。", { total: utts.length, offset, next_offset: next });
     }
     case "search_transcripts": {
-      const q = str("query").trim().toLowerCase();
-      if (!q) return toolError("query を入れてください");
+      const ts = terms(str("query"));
+      if (!ts.length) return toolError("query を入れてください");
       const limit = Math.max(1, int("limit", 50, 200));
       const hits: { meetingId: string; title: string; startedAt: string; at: string; speaker: string; text: string }[] = [];
-      // 文字を含む会議だけを SQL で選び（文書を JS に読み込まない）、1 件ずつ読む
-      // SQLite の lower は英字だけ。全角の英字など、大文字・小文字のある英字以外を含むときは絞らず全部を 1 件ずつ見る
-      const orig = str("query").trim();
-      const all = /[^\x00-\x7f]/.test(orig) && orig !== q ? 1 : 0;
-      const raw = JSON.stringify(q).slice(1, -1);
-      const ids = db.prepare("SELECT id FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL AND (? = 1 OR instr(lower(data), ?) > 0) ORDER BY started_at DESC")
-        .all(userId, all, raw) as { id: string }[];
+      // 全角・半角やカタカナ・ひらがなをそろえて比べるので、SQL では絞らず 1 件ずつ読む。1 行にどの言葉も含む発言を返す
+      const ids = db.prepare("SELECT id FROM sync_docs WHERE user_id = ? AND deleted = 0 AND data IS NOT NULL ORDER BY started_at DESC")
+        .all(userId) as { id: string }[];
       for (const { id } of ids) {
         const d = loadDoc(db, userId, id);
         if (!d) continue;
         for (const u of visible(d)) {
-          if (u.text.toLowerCase().includes(q)) {
+          const line = norm(u.text);
+          if (ts.every((t) => line.includes(t))) {
             hits.push({ meetingId: d.meeting.id, title: d.meeting.title, startedAt: d.meeting.startedAt, at: clock(u.startMs), speaker: speaker(u), text: u.text.trim() });
             if (hits.length >= limit) break;
           }
@@ -347,9 +347,13 @@ async function calendarTool(g: Google, userId: string, name: string, args: Json)
       if (cur) cur.calendars.push(label);
       else seen.set(k, { ...e, calendars: [label] });
     }
-    const q = str("query").toLowerCase();
+    const ts = terms(str("query"));
     const limit = Math.max(1, Math.min(500, Number(args.limit) || 200));
-    const all = [...seen.values()].filter((e) => !q || [e.title, e.location, e.notes, ...e.attendees.map((a) => `${a.name} ${a.email ?? ""}`)].join("\n").toLowerCase().includes(q));
+    const all = [...seen.values()].filter((e) => {
+      if (!ts.length) return true;
+      const hay = norm([e.title, e.location, e.notes, ...e.attendees.map((a) => `${a.name} ${a.email ?? ""}`)].join("\n"));
+      return ts.every((t) => hay.includes(t));
+    });
     const list = all.slice(0, limit);
     const fmt = (e: (typeof list)[number]) => {
       const when = e.allDay ? `${e.start.slice(0, 10)}（終日）` : `${new Date(e.start).toISOString()} 〜 ${new Date(e.end).toISOString()}`;

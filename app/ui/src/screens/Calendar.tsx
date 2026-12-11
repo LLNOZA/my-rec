@@ -3,6 +3,7 @@
 // - 週：時間の目盛りに予定を置く。今の時刻に線を引く。
 // - 月：月の表。日を選ぶと、その日の一覧。
 // 中身は myrec の会議（と、CRM につないだときは CRM の予定）。開くと会議の詳細へ。
+import { matchesAll, terms } from "../searchText";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, MacEvent } from "../types";
@@ -223,11 +224,11 @@ export function CalendarScreen({ day }: { day?: string }) {
   }, [view === "list", range.fetchFrom.getTime(), range.fetchTo.getTime(), tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const ts = terms(query);
     const mine = mac.colors.myrec;
     const meetings = (meetingsOn || !mac.calendars?.length ? (items ?? []) : []).map((m) => (mine && !m.color ? { ...m, color: mine } : m));
     const merged = mergeMac(meetings, mac.events.filter((e) => !mac.hidden.has(e.calendarId)), mac.calendars ?? [], mac.primary);
-    return merged.filter((i) => !q || i.title.toLowerCase().includes(q) || (i.people ?? "").toLowerCase().includes(q));
+    return merged.filter((i) => matchesAll(`${i.title}\n${i.people ?? ""}`, ts));
   }, [items, query, mac.events, mac.hidden, mac.calendars, mac.colors, mac.primary, meetingsOn, calEnabled]);
 
   // 開いている予定の記録との紐付けを、読み直した表に合わせる（繰り返しの前・次の回へ移ったとき）
@@ -492,8 +493,8 @@ function ListMode({ query, tick, open }: { query: string; tick: number; open: (i
   }); // 毎回つなぎ直す（loadMore が新しい from を使うように）
 
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (items ?? []).filter((i) => !q || i.title.toLowerCase().includes(q) || (i.people ?? "").toLowerCase().includes(q));
+    const ts = terms(query);
+    return (items ?? []).filter((i) => matchesAll(`${i.title}\n${i.people ?? ""}`, ts));
   }, [items, query]);
 
   if (items === null) return error ? <p className="error-text">予定を読めませんでした：{error}</p> : <p className="empty">読み込んでいます…</p>;

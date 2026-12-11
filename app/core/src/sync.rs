@@ -342,8 +342,7 @@ pub fn apply_doc(tx: &Connection, d: &MeetingDoc, prefer_local: bool) -> Result<
                start_ms=excluded.start_ms, end_ms=excluded.end_ms, engine=excluded.engine, finalized_at=excluded.finalized_at, extra=excluded.extra",
             params![u.id, m.id, u.speaker, u.start_ms, u.end_ms, u.text, u.engine, u.finalized_at, u.revision, u.hidden_reason, extra_json(&u.extra)],
         )?;
-        tx.execute("DELETE FROM utterances_fts WHERE id=?", [&u.id])?;
-        tx.execute("INSERT INTO utterances_fts(id, meeting_id, text) VALUES(?,?,?)", params![u.id, m.id, u.text])?;
+        crate::db::fts_put(&tx, &u.id)?;
     }
     for v in &d.revisions {
         tx.execute(

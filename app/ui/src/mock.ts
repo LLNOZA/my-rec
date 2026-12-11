@@ -23,6 +23,7 @@ import type {
   Usage,
   Utterance, MeetingExtra, SummaryData, UpdateState, QaItem, IssuesState, MinutesData, MinutesDoc, CaptureItem, CaptureTarget, AssistMode, AssistDoc, AssistComment } from "./types";
 import { clock, hm, speakerLabel, srtTime, vttTime, fmtDateTime, summarySnippet } from "./format";
+import { norm, terms } from "./searchText";
 
 type Handler = (p: unknown) => void;
 
@@ -841,13 +842,14 @@ export function createMockBackend(): Backend {
   const MOCK_CAPTURE_IMG = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#f3f5f4"/><rect x="80" y="80" width="1440" height="740" rx="24" fill="#fff" stroke="#dfe3e1"/><text x="140" y="220" font-size="72" font-family="sans-serif" font-weight="700" fill="#0b0c0c">展示会の運営体制</text><text x="140" y="340" font-size="44" font-family="sans-serif" fill="#3c4441">・設営 4名（前日17時〜）</text><text x="140" y="420" font-size="44" font-family="sans-serif" fill="#3c4441">・宿泊は先方手配</text><text x="140" y="500" font-size="44" font-family="sans-serif" fill="#3c4441">・延長料金 → なし</text></svg>');
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     list_meetings: ({ query }) => {
-      const q = String(query ?? "").trim().toLowerCase();
+      const ts = terms(String(query ?? ""));
       return [...recs.values()]
         .filter((r) => {
-          if (!q) return true;
-          const x = mockExtra[r.meeting.id] ?? {};
-          const who = [...(x.participants ?? []).flatMap((p) => [p.name, p.email ?? ""]), x.notes ?? "", ...r.utterances.map((u) => mockNames[u.id] ?? "")].join("\n").toLowerCase();
-          return r.meeting.title.toLowerCase().includes(q) || who.includes(q) || r.utterances.some((u) => u.text.toLowerCase().includes(q));
+          if (!ts.length) return true;
+          const x = (mockExtra[r.meeting.id] ?? {}) as Record<string, unknown> & { participants?: { name: string; email?: string | null }[]; notes?: string };
+          const summary = JSON.stringify([x.summary ?? "", x.summaryData ?? "", x.minutes ?? ""]);
+          const hay = norm([r.meeting.title, ...(x.participants ?? []).flatMap((p) => [p.name, p.email ?? ""]), x.notes ?? "", summary, ...r.utterances.map((u) => mockNames[u.id] ?? ""), ...r.utterances.map((u) => u.text)].join("\n"));
+          return ts.every((t) => hay.includes(t));
         })
         .sort((a, b) => (a.meeting.startedAt < b.meeting.startedAt ? 1 : -1))
         .map(summary);

@@ -27,6 +27,7 @@ import type {
   Utterance, SummaryData, QaItem, IssuesState, MinutesDoc, CaptureItem, AssistComment, AssistDoc, AssistMode } from "./types";
 import { clock, fmtDateTime, speakerLabel, srtTime, summarySnippet, vttTime } from "./format";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
+import { norm, terms } from "./searchText";
 
 /** 17.17 ブラウザ版で隠したカレンダー（この端末だけ） */
 function webHiddenCalendars(): string[] {
@@ -1277,15 +1278,24 @@ export function createWebBackend(): Backend {
         window.setTimeout(() => void nameUnnamed(), 3000);
         window.setTimeout(() => void seedVocabulary(), 6000);
       }
-      const q = String(query ?? "").trim().toLowerCase();
+      const ts = terms(String(query ?? ""));
+      // JSON は文字の値だけを集める（項目名では一致させない）
+      const leaves = (v: unknown, out: string[]) => {
+        if (typeof v === "string") out.push(v);
+        else if (Array.isArray(v)) v.forEach((x) => leaves(x, out));
+        else if (v && typeof v === "object") Object.values(v).forEach((x) => leaves(x, out));
+      };
       return [...docs.values()]
         .filter((c) => {
-          if (!q) return true;
-          // 会議名・参加者（名前とメール）・メモ・話者名・発言で探す
-          const d = c.doc;
-          const people = [...((d.participants as { name?: string; email?: string | null }[] | undefined) ?? []), ...(d.organizer ? [d.organizer as { name?: string; email?: string | null }] : [])];
-          const who = [...people.flatMap((p) => [p.name ?? "", p.email ?? ""]), typeof d.notes === "string" ? d.notes : "", ...d.utterances.map((u) => u.speakerName ?? "")].join("\n").toLowerCase();
-          return d.meeting.title.toLowerCase().includes(q) || who.includes(q) || d.utterances.some((u) => !u.hiddenReason && u.text.toLowerCase().includes(q));
+          if (!ts.length) return true;
+          // 言葉ごとに、会議名・参加者（名前とメール）・主催者・メモ・要約・話者名・発言のどこかにあればよい。どの言葉も含む会議だけ
+          const d = c.doc as typeof c.doc & Record<string, unknown>;
+          const parts: string[] = [d.meeting.title];
+          for (const k of ["participants", "organizer", "notes", "summary", "summaryData", "minutes"]) leaves(d[k], parts);
+          parts.push(...d.utterances.map((u) => u.speakerName ?? ""));
+          const hay = norm(parts.join("\n"));
+          const said = norm(d.utterances.filter((u) => !u.hiddenReason).map((u) => u.text).join("\n"));
+          return ts.every((t) => hay.includes(t) || said.includes(t));
         })
         .map(summary)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt));

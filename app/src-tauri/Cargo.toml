@@ -1,6 +1,6 @@
 [package]
 name = "myrec"
-version = "0.1.61"
+version = "0.1.62"
 license = "AGPL-3.0-only"
 edition = "2024"
 description = "myrec デスクトップアプリ"
