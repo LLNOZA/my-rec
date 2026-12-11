@@ -31,7 +31,7 @@ APP="$WORK/myrec.app"
 [ -d "$APP" ] || { echo "中に myrec.app がありません"; exit 1; }
 VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
 ARCHS=$(lipo -archs "$APP/Contents/MacOS/myrec")
-echo "版: $VER（$ARCHS）"
+echo "版: ${VER}（${ARCHS}）"
 
 # 1) 配ってよいアプリか（Developer ID で署名され、公証されている）
 if [ "${MYREC_ALLOW_UNSIGNED:-0}" = "1" ]; then

@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="${MYREC_APP:-target/release/bundle/macos/myrec.app}"
 PROFILE="${MYREC_NOTARY_PROFILE:-myrec-notary}"
-[ -d "$SRC" ] || { echo "アプリがありません: $SRC（先に ビルド用アカウント 側で npx tauri build）"; exit 1; }
+[ -d "$SRC" ] || { echo "アプリがありません: ${SRC}（先に ビルド用アカウント 側で npx tauri build）"; exit 1; }
 APPID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 INSTID=$(security find-identity -v -p basic | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)
 [ -n "$APPID" ] || { echo "Developer ID Application の証明書が見つかりません"; exit 1; }
