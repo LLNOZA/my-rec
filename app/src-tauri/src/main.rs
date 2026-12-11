@@ -402,14 +402,28 @@ async fn do_check_update(app: &AppHandle, quiet: bool) -> Value {
         let saved = app.try_state::<Arc<Core>>().map(|c| c.get_settings().server_url).unwrap_or_default();
         update_base(myrec_core::core::DEFAULT_SERVER_URL, &saved).map(|base| format!("{base}/updates/latest.json"))
     });
-    let updater = match endpoint.and_then(|u| u.parse().ok()) {
-        Some(url) => app.updater_builder().endpoints(vec![url]).and_then(|b| b.build()),
-        None => app.updater(),
-    };
-    let found = match updater {
-        Ok(u) => u.check().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let url: Option<tauri::Url> = endpoint.and_then(|u| u.parse().ok());
+    // 一度つながらなかっただけでは失敗にしない（スリープ明けや Wi-Fi の切り替え直後など）。
+    // 1 回 15 秒まで、間を空けて 3 回まで試す
+    let mut found: Result<Option<tauri_plugin_updater::Update>, String> = Err(String::new());
+    for (i, wait) in [0u64, 2, 5].into_iter().enumerate() {
+        if wait > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        }
+        let updater = app.updater_builder().timeout(std::time::Duration::from_secs(15));
+        let updater = match &url {
+            Some(u) => updater.endpoints(vec![u.clone()]).and_then(|b| b.build()),
+            None => updater.build(),
+        };
+        found = match updater {
+            Ok(u) => u.check().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match &found {
+            Err(err) => myrec_core::alog!("update check (try {}): {err}", i + 1),
+            Ok(_) => break,
+        }
+    }
     match found {
         Ok(Some(u)) => {
             let (version, notes) = (u.version.clone(), u.body.clone());
@@ -431,7 +445,7 @@ async fn do_check_update(app: &AppHandle, quiet: bool) -> Value {
             if quiet {
                 set_update_state(app, serde_json::json!({"state": "idle"}))
             } else {
-                set_update_state(app, serde_json::json!({"state": "error", "message": "新しい版を確かめられませんでした。ネットワークを確かめて、もう一度試してください。"}))
+                set_update_state(app, serde_json::json!({"state": "error", "message": update_error_message(&err)}))
             }
         }
     }
@@ -444,6 +458,22 @@ fn update_base(default: &str, saved: &str) -> Option<String> {
         .map(|u| u.trim().trim_end_matches('/'))
         .find(|u| u.starts_with("https://"))
         .map(str::to_string)
+}
+
+/// 確認に失敗した理由を、利用者に分かる言葉にする（元の理由も末尾に付けて、問い合わせで追えるようにする）
+fn update_error_message(err: &str) -> String {
+    let e = err.to_lowercase();
+    let why = if e.contains("dns") || e.contains("resolve") || e.contains("unreachable") || e.contains("offline") || e.contains("connect") {
+        "サーバーにつながりませんでした。インターネットにつながっているか確かめて、もう一度試してください。"
+    } else if e.contains("timed out") || e.contains("timeout") {
+        "サーバーからの返事が遅すぎました。少し待って、もう一度試してください。"
+    } else if e.contains("status code") || e.contains("deserialize") || e.contains("json") || e.contains("release") {
+        "更新の案内を読めませんでした。少し待って、もう一度試してください。続くときは知らせてください。"
+    } else {
+        "新しい版を確かめられませんでした。もう一度試してください。続くときは知らせてください。"
+    };
+    let detail: String = err.chars().take(160).collect();
+    format!("{why}（{detail}）")
 }
 
 fn chrono_now() -> String {
@@ -1176,6 +1206,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_error_message_explains_and_keeps_detail() {
+        let m = super::update_error_message("error sending request: dns error: failed to lookup address");
+        assert!(m.starts_with("サーバーにつながりませんでした"), "{m}");
+        assert!(m.contains("dns error"), "{m}");
+        let m = super::update_error_message("operation timed out");
+        assert!(m.starts_with("サーバーからの返事が遅すぎました"), "{m}");
+        let m = super::update_error_message("update endpoint did not respond with a successful status code");
+        assert!(m.starts_with("更新の案内を読めませんでした"), "{m}");
+        assert!(super::update_error_message(&"x".repeat(500)).chars().count() < 260);
+    }
+
     #[test]
     fn update_base_falls_back_to_logged_in_server() {
         use super::update_base;
