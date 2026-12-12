@@ -45,6 +45,9 @@ export const DRIVE_SCHEMA = `
       message TEXT NOT NULL,
       at INTEGER NOT NULL
     );
+    -- 0.1.63 は大きな録画を 1 回で送り、Google に 413 で断られていた。分けて送るようになったので、起動したらすぐ移し直す
+    UPDATE drive_storage SET moving = 1, last_error = NULL WHERE user_id IN (SELECT user_id FROM drive_move_errors WHERE message LIKE '%につながりませんでした：413');
+    DELETE FROM drive_move_errors WHERE message LIKE '%につながりませんでした：413';
 `;
 
 const API = "https://www.googleapis.com/drive/v3";

@@ -196,6 +196,8 @@ export class Hub extends DurableObject<Env> {
       deps: this.deps,
       now: Date.now,
     });
+    // 起動したときに移す作業が残っていれば、続ける
+    void this.ensureAlarm();
   }
 
   private liveBots(): number {
