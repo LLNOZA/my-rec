@@ -21,7 +21,7 @@ impl CaptureSelection {
     pub fn reconcile(&mut self, list: &[Value]) {
         if let Some(t) = self.target.as_ref() {
             if !list.iter().any(|w| same_window(t, w) && w["onScreen"] == true) {
-                self.needs_pick = t["auto"] != true;
+                self.needs_pick = true;
                 self.target = None;
             }
         }
@@ -93,6 +93,19 @@ mod tests {
         s.reconcile(&[win(2,"us.zoom.xos","Zoom Meeting",true)]);
         assert!(s.target.is_none()); assert!(s.needs_pick);
         s.reconcile(&[win(1,"us.zoom.xos","Zoom Meeting",true)]);
+        assert!(s.needs_pick);
+    }
+    #[test]
+    fn missing_auto_window_also_requires_pick() {
+        let mut s = CaptureSelection::default();
+        s.scope("one");
+        let mut target = win(1, "us.zoom.xos", "Zoom Meeting", true);
+        target["auto"] = json!(true);
+        s.target = Some(target);
+        s.reconcile(&[win(2, "us.zoom.xos", "Zoom Meeting", true)]);
+        assert!(s.target.is_none());
+        assert!(s.needs_pick);
+        s.reconcile(&[win(1, "us.zoom.xos", "Zoom Meeting", true)]);
         assert!(s.needs_pick);
     }
     #[test]

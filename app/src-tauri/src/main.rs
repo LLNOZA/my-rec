@@ -215,8 +215,8 @@ async fn find_meeting_url(core: State<'_, Arc<Core>>) -> R<Value> {
     Ok(core.find_meeting_url().await)
 }
 #[tauri::command]
-async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>) -> R<Meeting> {
-    core.inner().clone().start_from_event_with(&event_id, transcribe, bot, event).await.map_err(e)
+async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>, opened_url: Option<bool>) -> R<Meeting> {
+    core.inner().clone().start_from_event_with_url(&event_id, transcribe, bot, event, opened_url.unwrap_or(false)).await.map_err(e)
 }
 
 #[tauri::command]
@@ -850,15 +850,16 @@ async fn call_prompt_action(app: AppHandle, core: State<'_, Arc<Core>>, id: Stri
         return core.inner().clone().call_prompt_action(&id, "dismiss").await.map_err(e);
     }
     // 17.21 参加：会議の URL をふだんのブラウザ（または Zoom・Teams のアプリ）で開く
+    let mut opened_url = false;
     if action == "join" || action == "join_record" || action == "join_bot" {
         let st = core.call_prompt_state();
         if st["id"] == id.as_str() {
             if let Some(u) = st["url"].as_str().filter(|u| u.starts_with("https://")) {
-                let _ = std::process::Command::new("open").arg(u).spawn();
+                opened_url = std::process::Command::new("open").arg(u).spawn().is_ok();
             }
         }
     }
-    core.inner().clone().call_prompt_action(&id, &action).await.map_err(e)
+    core.inner().clone().call_prompt_action_with_url(&id, &action, opened_url).await.map_err(e)
 }
 #[tauri::command]
 fn list_notices(core: State<'_, Arc<Core>>) -> Vec<Notice> {

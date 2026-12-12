@@ -132,9 +132,10 @@ export const api = {
   listUpcomingEvents: () => call<CalendarEvent[]>("list_upcoming_events"),
   findMeetingUrl: () => call<FoundUrl>("find_meeting_url"),
   /** event：画面が持っている予定（カレンダーの画面から。これから 12 時間の予定の控えになくても始められる） */
-  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean, event?: MacEvent) =>
+  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean, event?: MacEvent, openedUrl = false) =>
     call<Meeting>("start_from_event", {
       eventId,
+      openedUrl,
       transcribe,
       bot,
       event: event

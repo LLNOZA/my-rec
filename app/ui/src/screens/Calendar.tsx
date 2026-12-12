@@ -387,9 +387,9 @@ export function CalendarScreen({ day }: { day?: string }) {
                 setSelected({ event: ev, meetingId: null, anchor: null });
               }}
               onOpenMeeting={(id) => openMeeting(id, [id])}
-              onStart={(e, bot) => {
+              onStart={(e, bot, openedUrl) => {
                 // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-                meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e)).then(
+                meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e, openedUrl)).then(
                   () => {},
                   (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
                 );

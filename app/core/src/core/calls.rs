@@ -186,6 +186,10 @@ impl Core {
 
     /// 右上の知らせのボタン。id が今の知らせと違えば（もう下げた）何もしない
     pub async fn call_prompt_action(self: &Arc<Self>, id: &str, action: &str) -> Result<()> {
+        self.call_prompt_action_with_url(id, action, false).await
+    }
+
+    pub async fn call_prompt_action_with_url(self: &Arc<Self>, id: &str, action: &str, opened_url: bool) -> Result<()> {
         let cur = self.call_prompt.lock().unwrap().clone();
         let Some(cur) = cur.filter(|c| c.id == id) else { return Ok(()) };
         let bundle = cur.payload["bundle"].as_str().unwrap_or("").to_string();
@@ -230,7 +234,7 @@ impl Core {
                 self.set_call_prompt(None);
                 let Some(ev) = cur.event.clone() else { return Ok(()) };
                 self.cache_event(ev.clone());
-                self.start_from_event(&ev.id, action == "join_record", action == "join_bot").await?;
+                self.start_from_event_with_url(&ev.id, action == "join_record", action == "join_bot", None, opened_url).await?;
             }
             _ => bail!("unknown action: {action}"),
         }

@@ -72,13 +72,13 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
     );
   }
 
-  const start = async (e: CalendarEvent, bot: boolean) => {
+  const start = async (e: CalendarEvent, bot: boolean, openedUrl = false) => {
     if (linked[e.id]) { openMeeting(linked[e.id]); return; }
     setBusy(`${e.id}:${bot ? "bot" : "tr"}`);
     setError(null);
     try {
       // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-      await meetingStart.run(() => api.startFromEvent(e.id, !bot, bot));
+      await meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, undefined, openedUrl));
     } catch (err) {
       setError(`${bot ? "録音ボットを呼べませんでした" : "文字起こしを開始できませんでした"}：${errorMessage(err)}`);
     } finally {
@@ -117,7 +117,7 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                   </span>
                   <span className="event-actions">
                     {e.url && (
-                      <JoinChooser className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} title={joinAs ? `${joinAs} で入る` : e.url} onRecord={isWeb || linked[e.id] ? undefined : (bot) => void start(e, bot)}>
+                      <JoinChooser className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} title={joinAs ? `${joinAs} で入る` : e.url} onRecord={isWeb || linked[e.id] ? undefined : (bot) => void start(e, bot, true)}>
                         参加する
                       </JoinChooser>
                     )}

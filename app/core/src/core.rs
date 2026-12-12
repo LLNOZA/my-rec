@@ -977,11 +977,17 @@ impl Core {
             .and_then(|a| a["audio_target"].as_str().map(str::to_string))
     }
 
-    async fn initial_audio_target(&self, meeting_id: &str, fallback: &str) -> (String, Vec<String>) {
-        let url = self.db.meeting(meeting_id).ok().flatten().and_then(|m| m.meeting.meeting_url);
+    async fn initial_audio_target(&self, meeting_id: &str, fallback: &str, opened_url: bool) -> (String, Vec<String>) {
+        let url = if opened_url { self.db.meeting(meeting_id).ok().flatten().and_then(|m| m.meeting.meeting_url) } else { None };
         if let Some(h) = self.helper() {
             if let Ok(v) = h.call("list_browsers", json!({"url": url}), Duration::from_secs(5)).await {
-                let name = v["name"].as_str().unwrap_or(fallback);
+                let apps = self.call_apps.lock().unwrap();
+                let mut live: Vec<_> = apps.iter().filter(|a| a.input && a.output)
+                    .filter_map(|a| crate::detect::classify(&a.bundle, &a.name).browser).collect();
+                live.sort_unstable(); live.dedup();
+                let name = if live.len() == 1 { live[0] } else if live.is_empty() && opened_url {
+                    v["name"].as_str().unwrap_or(fallback)
+                } else { fallback };
                 let prefixes = v["browsers"].as_array()
                     .and_then(|bs| bs.iter().find(|b| b["name"] == name))
                     .and_then(|b| b["bundle_prefixes"].as_array())
@@ -1051,6 +1057,10 @@ impl Core {
     }
 
     async fn start_transcription_locked(self: &Arc<Self>, meeting_id: &str, engine: Option<EngineId>) -> Result<TranscriptionRun> {
+        self.start_transcription_with_url_locked(meeting_id, engine, false).await
+    }
+
+    async fn start_transcription_with_url_locked(self: &Arc<Self>, meeting_id: &str, engine: Option<EngineId>, opened_url: bool) -> Result<TranscriptionRun> {
         if let Some(a) = self.active.lock().unwrap().as_ref() {
             if a.meeting_id == meeting_id {
                 return self.db.runs(meeting_id)?.into_iter().find(|r| r.id == a.run_id).context("run");
@@ -1074,7 +1084,7 @@ impl Core {
                 Some((name, prefixes, _)) => (name, prefixes, false),
                 None => (String::new(), vec![], true),
             };
-            let (target, prefixes) = if target.is_empty() { self.initial_audio_target(meeting_id, &st.browser).await } else {
+            let (target, prefixes) = if target.is_empty() { self.initial_audio_target(meeting_id, &st.browser, opened_url).await } else {
                 let prefixes = if prefixes.is_empty() { self.browser_prefixes_for(&target).await } else { prefixes };
                 (target, prefixes)
             };
@@ -1845,7 +1855,7 @@ impl Core {
             (s.target.clone(), s.needs_pick, s.generation)
         };
         if needs_pick { bail!("no_target: 指定した窓が見つかりません。対象を選び直してください"); }
-        let mut target = match cur {
+        let mut target = match cur.clone() {
             Some(t) if t["auto"] != true => list.iter().find(|w| still_capture::same_window(&t, w)).cloned()
                 .context("no_target: 対象を選び直してください")?,
             _ => {
@@ -1853,6 +1863,11 @@ impl Core {
                 let attached = self.call_detect.lock().unwrap().attached().map(str::to_owned);
                 let mut t = still_capture::select(list, audio.as_deref(), attached.as_deref(), m.meeting.meeting_url.as_deref())
                     .context("no_target: 今回の会議のウィンドウを選んでください")?;
+                if cur.as_ref().is_some_and(|old| !still_capture::same_window(old, &t)) {
+                    let mut s = self.capture_target.lock().unwrap();
+                    if s.generation == generation { s.target = None; s.needs_pick = true; }
+                    bail!("no_target: 撮影候補が変わりました。対象を選び直してください");
+                }
                 t["auto"] = json!(true);
                 t
             }
@@ -2797,14 +2812,19 @@ impl Core {
     /// 画面が持っている予定（given）からも始められる。カレンダーの画面の予定は、これから 12 時間の予定の控えにないことがある
     /// （明日以降の予定・設定の「カレンダー」がオフで Google と直接つないでいるとき）
     pub async fn start_from_event_with(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>) -> Result<Meeting> {
+        self.start_from_event_with_url(event_id, transcribe, bot, given, false).await
+    }
+
+    /// opened_url は参加操作で URL を開いた場合だけ指定する。既存 API は設定を尊重する。
+    pub async fn start_from_event_with_url(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>, opened_url: bool) -> Result<Meeting> {
         let me = self.clone();
         let event_id = event_id.to_string();
         crate::rt::spawn(async move {
-            me.start_from_event_inner(&event_id, transcribe, bot, given).await
+            me.start_from_event_inner(&event_id, transcribe, bot, given, opened_url).await
         }).await?
     }
 
-    async fn start_from_event_inner(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>) -> Result<Meeting> {
+    async fn start_from_event_inner(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>, opened_url: bool) -> Result<Meeting> {
         let mut ev = given.filter(|g| g.id == event_id && !g.id.is_empty())
             .or_else(|| self.events_cache.lock().unwrap().get(event_id).cloned());
         if ev.is_none() {
@@ -2831,7 +2851,7 @@ impl Core {
         }
         let mut errs: Vec<String> = vec![];
         if transcribe {
-            if let Err(e) = self.start_transcription_locked(&m.id, None).await {
+            if let Err(e) = self.start_transcription_with_url_locked(&m.id, None, opened_url).await {
                 if self.db.runs(&m.id)?.is_empty() {
                     self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id), "fromStart": true}));
                 }
@@ -3491,9 +3511,13 @@ for line in sys.stdin:
     with (root / 'commands').open('a') as log:
         log.write(cmd + '\n')
     if cmd == 'list_browsers':
+        with (root / 'browser_args').open('a') as log:
+            log.write(json.dumps(req) + '\n')
         while not (root / 'release').exists():
             time.sleep(0.01)
     resp = {'t': 'ack', 'id': req['id']}
+    if cmd == 'list_browsers':
+        resp['name'] = 'Google Chrome'
     if cmd == 'start_capture' and (root / 'fail').exists():
         resp.update(t='error', kind='test', message='synthetic failure')
     if cmd == 'start_capture' and (root / 'block_start').exists():
@@ -3516,6 +3540,32 @@ for line in sys.stdin:
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn url_presence_does_not_override_setting_but_join_and_live_browser_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let m = core.create_meeting(Some("synthetic"), Some("https://meet.google.com/abc-defg-hij")).unwrap();
+        assert_eq!(core.initial_audio_target(&m.id, "Microsoft Edge", false).await.0, "Microsoft Edge");
+        assert_eq!(core.initial_audio_target(&m.id, "Microsoft Edge", true).await.0, "Google Chrome");
+        *core.call_apps.lock().unwrap() = vec![crate::detect::Seen {
+            bundle: "com.microsoft.edgemac".into(), name: "Microsoft Edge".into(),
+            input: true, output: true, procs: vec![],
+        }];
+        assert_eq!(core.initial_audio_target(&m.id, "Google Chrome", true).await.0, "Microsoft Edge");
+        assert_eq!(core.initial_audio_target(&m.id, "Google Chrome", false).await.0, "Microsoft Edge");
+        core.call_apps.lock().unwrap().push(crate::detect::Seen {
+            bundle: "com.google.Chrome".into(), name: "Google Chrome".into(),
+            input: true, output: true, procs: vec![],
+        });
+        assert_eq!(core.initial_audio_target(&m.id, "Microsoft Edge", true).await.0, "Microsoft Edge");
+        assert_eq!(core.get_settings().browser, "Google Chrome");
+        let args = std::fs::read_to_string(dir.path().join("browser_args")).unwrap();
+        let first: Value = serde_json::from_str(args.lines().next().unwrap()).unwrap();
+        assert!(!first.to_string().contains("meet.google.com"));
     }
 
     #[tokio::test]
