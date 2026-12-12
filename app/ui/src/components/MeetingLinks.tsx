@@ -3,16 +3,15 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import { href } from "../router";
-import type { DirEventLinks, DirMeetingLinks, DirOverview } from "../types";
+import type { DirEventLinks, DirMeetingLinks } from "../types";
 import { DirectoryProfile } from "./DirectoryProfile";
 import { toast } from "./Toast";
+import { DirPicker, companyItem, personItem, type PickItem } from "./DirPicker";
 
 export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; refreshKey: string }) {
   const [links, setLinks] = useState<DirMeetingLinks | null>(null);
   const [tick, setTick] = useState(0);
   const [adding, setAdding] = useState(false);
-  const [ov, setOv] = useState<DirOverview | null>(null);
-  const [pick, setPick] = useState("");
   useEffect(() => {
     let alive = true;
     api.dir.meeting(meetingId).then(
@@ -25,9 +24,6 @@ export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; ref
   }, [meetingId, refreshKey, tick]);
   // 同期が終わると、参加者が人につながる
   useEffect(() => on("meeting_changed", (e) => e.meetingId === meetingId && setTick((t) => t + 1)), [meetingId]);
-  useEffect(() => {
-    if (adding && !ov) api.dir.overview().then(setOv, () => {});
-  }, [adding, ov]);
   if (!links) return null;
   if (!adding && links.companies.length === 0 && links.people.length === 0 && links.unresolved.length === 0) {
     return (
@@ -45,14 +41,21 @@ export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; ref
       toast(errorMessage(e));
     }
   };
-  const add = async () => {
-    const [kind, id] = pick.split(":");
-    if (!id) return;
-    await act(api.dir.link(meetingId, kind === "c" ? { companyIds: [id] } : { personIds: [id] }));
-    setPick("");
-    setAdding(false);
+  const add = (kind: "company" | "person", id: string) => act(api.dir.link(meetingId, kind === "company" ? { companyIds: [id] } : { personIds: [id] }));
+  // おすすめ：人は「未整理」の名前と同じ名前の人、会社は付いている人のメールのドメインに合う会社（全件は読まない）
+  const suggestPeople = async (): Promise<PickItem[]> => {
+    const out: PickItem[] = [];
+    for (const u of links.unresolved.slice(0, 5)) {
+      const r = await api.dir.searchPeople(u.name, 3).catch(() => ({ people: [] }));
+      for (const p of r.people) if (!out.some((x) => x.id === p.id)) out.push(personItem(p, `未整理の「${u.name}」`));
+    }
+    return out.slice(0, 5);
   };
-  const has = new Set([...links.companies.map((c) => `c:${c.id}`), ...links.people.map((p) => `p:${p.id}`)]);
+  const suggestCompanies = async (): Promise<PickItem[]> => {
+    const emails = [...new Set(links.people.flatMap((p) => p.emails))].slice(0, 20);
+    if (!emails.length) return [];
+    return (await api.dir.suggestCompanies({ emails })).suggestions.map((x) => companyItem(x.company, x.reason));
+  };
   return (
     <section className="card people-card" aria-label="会社・人">
       <div className="people-line">
@@ -104,33 +107,16 @@ export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; ref
       )}
       {adding && (
         <div className="people-edit-actions">
-          <select className="select" value={pick} onChange={(e) => setPick(e.target.value)} aria-label="付ける会社・人" autoFocus>
-            <option value="">{ov ? "会社か人を選ぶ…" : "読み込んでいます…"}</option>
-            <optgroup label="会社">
-              {(ov?.companies ?? []).filter((c) => !has.has(`c:${c.id}`)).map((c) => (
-                <option key={c.id} value={`c:${c.id}`}>
-                  {c.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="人">
-              {(ov?.people ?? []).filter((p) => !has.has(`p:${p.id}`)).map((p) => (
-                <option key={p.id} value={`p:${p.id}`}>
-                  {p.name}
-                  {p.companyName ? `（${p.companyName}）` : ""}
-                </option>
-              ))}
-            </optgroup>
-          </select>
+          <div className="people-pick">
+            <DirPicker kind="company" label="付ける会社" placeholder="会社を探して付ける…" value={null} exclude={links.companies.map((c) => c.id)} suggest={suggestCompanies} onChange={(x) => x && void add("company", x.id)} />
+            <DirPicker kind="person" label="付ける人" placeholder="人を探して付ける…" value={null} exclude={links.people.map((p) => p.id)} suggest={suggestPeople} onChange={(x) => x && void add("person", x.id)} />
+          </div>
           <span style={{ flex: 1 }} />
           <a className="small" href={href({ name: "directory" })}>
             新しく作る
           </a>
           <button type="button" className="btn btn-sm" onClick={() => setAdding(false)}>
-            やめる
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={!pick} onClick={() => void add()}>
-            付ける
+            閉じる
           </button>
         </div>
       )}

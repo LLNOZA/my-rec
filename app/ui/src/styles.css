@@ -1750,3 +1750,6 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .dir-list.dir-member-add { overflow: visible; }
 .dir-more-row { display: flex; justify-content: center; padding: 12px 0; }
 .guest-input { position: relative; }
+.person-suggest { position: relative; flex: 1; min-width: 0; }
+.people-pick { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; }
+.people-pick .picker { flex: 1 1 220px; }
