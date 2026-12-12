@@ -536,6 +536,44 @@ export class Directory {
     all.sort((a, b) => (b.lastMeetingAt ?? "").localeCompare(a.lastMeetingAt ?? "") || a.name.localeCompare(b.name, "ja"));
     return { total: all.length, people: all.slice(o.offset, o.offset + o.limit) };
   }
+  /** 人の会社を選ぶときのおすすめ。メールのドメインが合う会社、その人が出た会議の相手の会社、一緒に出た人の会社の順に、理由を付けて返す */
+  suggestCompanies(v: unknown) {
+    const x = (v ?? {}) as Record<string, unknown>;
+    const s = this.load();
+    const personId = typeof x.personId === "string" && x.personId ? x.personId : null;
+    const p = personId ? this.person(personId) : null;
+    const emails = new Set<string>(cleanEmails(x.emails));
+    if (p) for (const e of this.db.prepare("SELECT email FROM dir_person_emails WHERE user_id = ? AND person_id = ?").all(this.userId, p.id) as { email: string }[]) emails.add(e.email);
+    const score = new Map<string, { score: number; reasons: string[] }>();
+    const add = (cid: string | null, n: number, reason: string) => {
+      if (!cid || !s.cById.has(cid) || cid === p?.company_id) return;
+      const cur = score.get(cid) ?? { score: 0, reasons: [] };
+      cur.score += n;
+      if (!cur.reasons.includes(reason)) cur.reasons.push(reason);
+      score.set(cid, cur);
+    };
+    for (const e of emails) {
+      const d = domainOf(e);
+      if (FREE_MAIL.has(d)) continue;
+      const r = this.db.prepare("SELECT company_id FROM dir_company_domains WHERE user_id = ? AND domain = ?").get(this.userId, d) as { company_id: string } | undefined;
+      add(r?.company_id ?? null, 1000, `メールのドメイン（${d}）`);
+    }
+    if (p) {
+      const inMeeting = new Map<string, number>(), withPeople = new Map<string, number>();
+      for (const mid of s.meetingsOfPerson.get(p.id) ?? []) {
+        for (const cid of s.companiesOfMeeting.get(mid)?.keys() ?? []) inMeeting.set(cid, (inMeeting.get(cid) ?? 0) + 1);
+        for (const { person } of s.peopleOfMeeting.get(mid) ?? []) if (person.id !== p.id && person.company_id) withPeople.set(person.company_id, (withPeople.get(person.company_id) ?? 0) + 1);
+      }
+      for (const [cid, n] of inMeeting) add(cid, 10 * n, `この人の会議の相手（${n} 回）`);
+      for (const [cid, n] of withPeople) if (!inMeeting.has(cid)) add(cid, n, `一緒に出た人の会社（${n} 回）`);
+    }
+    const out = [...score.entries()]
+      .filter(([cid]) => s.cById.get(cid)?.kind !== "internal" || score.get(cid)!.score >= 1000)
+      .sort((a, b) => b[1].score - a[1].score || s.cById.get(a[0])!.name.localeCompare(s.cById.get(b[0])!.name, "ja"))
+      .slice(0, 5)
+      .map(([cid, r]) => ({ company: s.companyOut(s.cById.get(cid)!), reason: r.reasons.join("・") }));
+    return { suggestions: out };
+  }
   getCompany(id: string) {
     const s = this.load();
     const c = this.company(id);
@@ -1219,6 +1257,8 @@ export async function handleDirHttp(dir: Directory, method: string, path: string
     }
   }
   if (a === "overview" && method === "GET") return dir.overview();
+  // メールアドレスを URL に入れないため POST
+  if (a === "company-suggestions" && !id && method === "POST") return dir.suggestCompanies(await body());
   if (a === "meeting-index" && method === "GET") return { meetings: dir.meetingIndex() };
   if (a === "unlinked" && method === "GET") return dir.unlinked({ limit: num("limit", 50, 200), offset: num("offset", 0, 100000) });
   if (a === "companies") {

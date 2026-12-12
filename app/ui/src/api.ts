@@ -243,6 +243,9 @@ export const api = {
     changeEvent: (event: DirEventRef, target: { personIds?: string[]; companyIds?: string[] }, remove: boolean) =>
       dirCall<DirEventLinks>(remove ? "DELETE" : "POST", "/v1/dir/events/links", { event, ...target }),
     overview: () => dirCall<DirOverview>("GET", "/v1/dir/overview"),
+    searchCompanies: (q: string, limit = 20) => dirCall<{ total: number; companies: DirCompany[] }>("GET", `/v1/dir/companies?q=${encodeURIComponent(q)}&limit=${limit}`),
+    searchPeople: (q: string, limit = 20) => dirCall<{ total: number; people: DirPerson[] }>("GET", `/v1/dir/people?q=${encodeURIComponent(q)}&limit=${limit}`),
+    suggestCompanies: (body: { personId?: string; emails?: string[] }) => dirCall<{ suggestions: { company: DirCompany; reason: string }[] }>("POST", "/v1/dir/company-suggestions", body),
     company: (id: string) => dirCall<{ company: DirCompany; people: DirPerson[]; meetings: DirMeetingHead[] }>("GET", `/v1/dir/companies/${encodeURIComponent(id)}`),
     createCompany: (body: { name: string; domains?: string[]; kind?: string; note?: string; profile?: Record<string, string> }) => dirCall<{ company: DirCompany }>("POST", "/v1/dir/companies", body),
     updateCompany: (id: string, body: Record<string, unknown>) => dirCall<{ company: DirCompany }>("PATCH", `/v1/dir/companies/${encodeURIComponent(id)}`, body),
