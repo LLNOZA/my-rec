@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import { href } from "../router";
 import type { DirMeetingLinks, DirOverview } from "../types";
+import { DirectoryProfile } from "./DirectoryProfile";
 import { toast } from "./Toast";
 
 export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; refreshKey: string }) {
@@ -92,6 +93,15 @@ export function MeetingLinks({ meetingId, refreshKey }: { meetingId: string; ref
           ))}
         </span>
       </div>
+      {(links.people.length > 0 || links.companies.length > 0) && <details className="dir-linked-profiles">
+        <summary>相手のプロフィール・メモを見る</summary>
+        {([...links.companies.map((data) => ({ kind: "company" as const, data })), ...links.people.map((data) => ({ kind: "person" as const, data }))]).map(({ kind, data }) => <section key={`${kind}:${data.id}`}>
+          <h3><a href={href({ name: "directory", kind, id: data.id })}>{data.name} の詳細・編集</a></h3>
+          <DirectoryProfile kind={kind} data={data} />
+          {data.note && <p className="dir-profile-value">メモ：{data.note}</p>}
+          {!Object.keys(data.profile ?? {}).length && !data.note && <p className="muted small">プロフィールはまだありません。</p>}
+        </section>)}
+      </details>}
       {links.unresolved.length > 0 && (
         <div className="people-line">
           <span className="people-label">未整理</span>

@@ -670,7 +670,11 @@ export interface UpdateState {
 }
 
 // ---- 17.69 会社・人のマスタと、会議とのひもづけ ----
-export interface DirCompany {
+export interface DirProfileData {
+  profile?: Record<string, string>;
+  profileMeta?: Record<string, { source: "user" | "ai"; meetingId: string | null; updatedAt: string; locked: boolean }>;
+}
+export interface DirCompany extends DirProfileData {
   id: string;
   name: string;
   kind: "external" | "internal";
@@ -684,7 +688,7 @@ export interface DirCompany {
   lastMeetingAt: string | null;
   updatedAt: string;
 }
-export interface DirPerson {
+export interface DirPerson extends DirProfileData {
   id: string;
   name: string;
   emails: string[];

@@ -954,11 +954,12 @@ export function createMockBackend(): Backend {
       // 17.70 録画の保存先（?storage=drive で、Drive を選んで移している途中から）
       if (p.startsWith("/v1/storage")) return mockStorageCall(String(method), String(path), body as Record<string, unknown> | undefined);
       if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
-      const company = { id: "c_1", name: "株式会社ABC商事", kind: "external", domains: ["abc.example"], note: "", nameLocked: false, createdBy: "ai", people: 1, meetings: 1, lastMeetingAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-      const person = { id: "p_1", name: "山田 太郎", emails: ["yamada@abc.example"], companyId: "c_1", companyName: company.name, title: "部長", note: "", nameLocked: false, companyLocked: false, createdBy: "auto", self: false, meetings: 1, lastMeetingAt: company.lastMeetingAt, updatedAt: company.updatedAt };
+      const company = { id: "c_1", name: "株式会社ABC商事", kind: "external", domains: ["abc.example"], note: "商談の補足メモ", profile: { industry: "卸売", business: "法人向け商材の販売" }, profileMeta: { industry: { source: "ai", meetingId: "m-1", updatedAt: new Date().toISOString(), locked: false } }, nameLocked: false, createdBy: "ai", people: 1, meetings: 1, lastMeetingAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      const person = { id: "p_1", name: "山田 太郎", emails: ["yamada@abc.example"], companyId: "c_1", companyName: company.name, title: "部長", note: "連絡はメールで", profile: { department: "営業部", hobbies: "散歩" }, profileMeta: { hobbies: { source: "user", meetingId: null, updatedAt: company.updatedAt, locked: true } }, nameLocked: false, companyLocked: false, createdBy: "auto", self: false, meetings: 1, lastMeetingAt: company.lastMeetingAt, updatedAt: company.updatedAt };
       if (p === "/v1/dir/overview") return { companies: [company], people: [person], unlinked: 0, meetings: 1 };
       if (p.startsWith("/v1/dir/companies/")) return { company, people: [person], meetings: [] };
       if (p.startsWith("/v1/dir/people/")) return { person, meetings: [] };
+      if (p.startsWith("/v1/dir/meetings/")) return { id: p.split("/").pop(), title: "商談", startedAt: company.updatedAt, people: [{ ...person, label: "", source: "auto" }], companies: [{ ...company, source: "derived" }], unresolved: [], noCompany: [], reviewed: true, needs: false };
       if (p === "/v1/dir/unlinked") return { total: 0, meetings: [] };
       if (p === "/v1/dir/log") return { log: [] };
       throw new Error("見つかりません");

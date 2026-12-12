@@ -47,6 +47,11 @@ export const DIRECTORY_SCHEMA = `
     user_id TEXT NOT NULL, meeting_id TEXT NOT NULL, names TEXT NOT NULL, sig TEXT NOT NULL,
     reviewed_sig TEXT, reviewed_at TEXT, PRIMARY KEY (user_id, meeting_id)
   );
+  CREATE TABLE IF NOT EXISTS dir_profiles (
+    user_id TEXT NOT NULL, kind TEXT NOT NULL, ref_id TEXT NOT NULL, field TEXT NOT NULL,
+    value TEXT NOT NULL, source TEXT NOT NULL, meeting_id TEXT, updated_at TEXT NOT NULL, locked INTEGER NOT NULL,
+    PRIMARY KEY (user_id, kind, ref_id, field)
+  );
   CREATE TABLE IF NOT EXISTS dir_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at TEXT NOT NULL, actor TEXT NOT NULL, token_id TEXT,
     op TEXT NOT NULL, summary TEXT NOT NULL, keys TEXT NOT NULL, undo TEXT, undone_at TEXT
@@ -56,6 +61,7 @@ export const DIRECTORY_SCHEMA = `
 
 /** 行ごとに「変える前」を控える表と、その主キー */
 const KEYS = {
+  dir_profiles: ["user_id", "kind", "ref_id", "field"],
   dir_companies: ["id"],
   dir_company_domains: ["user_id", "domain"],
   dir_people: ["id"],
@@ -201,8 +207,14 @@ interface CompanyRow { id: string; user_id: string; name: string; name_key: stri
 interface PersonRow { id: string; user_id: string; name: string; name_key: string; company_id: string | null; title: string; note: string; name_locked: number; company_locked: number; created_by: string; created_at: string; updated_at: string }
 interface MeetingHead { id: string; title: string; startedAt: string }
 
-export type CompanyOut = { id: string; name: string; kind: "external" | "internal"; domains: string[]; note: string; nameLocked: boolean; createdBy: string; people: number; meetings: number; lastMeetingAt: string | null; updatedAt: string };
-export type PersonOut = { id: string; name: string; emails: string[]; companyId: string | null; companyName: string | null; title: string; note: string; nameLocked: boolean; companyLocked: boolean; createdBy: string; self: boolean; meetings: number; lastMeetingAt: string | null; updatedAt: string };
+const PERSON_PROFILE_FIELDS = ["hobbies", "interests", "personality", "communicationStyle", "preferences", "department", "phone", "mobile", "facebook", "line", "linkedin", "x", "website", "otherContacts"];
+const COMPANY_PROFILE_FIELDS = ["legalName", "industry", "business", "website", "postalCode", "address", "phone", "representative", "founded", "employees", "capital", "corporateNumber", "fiscalYearEnd", "facebook", "linkedin"];
+const PROFILE_MAX = 2000;
+type ProfileOut = { profile?: Record<string, string>; profileMeta?: Record<string, { source: "user" | "ai"; meetingId: string | null; updatedAt: string; locked: boolean }> };
+type ProfileInput = { profile?: unknown; profile_before?: unknown; source_meeting_id?: unknown };
+
+export type CompanyOut = ProfileOut & { id: string; name: string; kind: "external" | "internal"; domains: string[]; note: string; nameLocked: boolean; createdBy: string; people: number; meetings: number; lastMeetingAt: string | null; updatedAt: string };
+export type PersonOut = ProfileOut & { id: string; name: string; emails: string[]; companyId: string | null; companyName: string | null; title: string; note: string; nameLocked: boolean; companyLocked: boolean; createdBy: string; self: boolean; meetings: number; lastMeetingAt: string | null; updatedAt: string };
 
 const bad = (msg: string) => new HttpError(400, "bad_request", msg);
 const notFound = (what: string) => new HttpError(404, "not_found", `${what}が見つかりません（まとめた・消したあとの id かもしれません。探し直してください）`);
@@ -288,6 +300,67 @@ export class Directory {
     if (!r) throw new HttpError(404, "not_found", "会議が見つかりません。list_meetings で id を確かめてください");
     return { id: r.id, title: r.title ?? "", startedAt: r.started_at ?? "" };
   }
+  private profileRows(kind: "person" | "company", id: string): Row[] {
+    return this.db.prepare("SELECT * FROM dir_profiles WHERE user_id = ? AND kind = ? AND ref_id = ?").all(this.userId, kind, id) as Row[];
+  }
+  private profileOut(rows: Row[]): ProfileOut {
+    if (!rows.length) return {};
+    const profile: Record<string, string> = {};
+    const profileMeta: NonNullable<ProfileOut["profileMeta"]> = {};
+    for (const r of rows) {
+      profile[String(r.field)] = String(r.value);
+      profileMeta[String(r.field)] = { source: r.source === "user" ? "user" : "ai", meetingId: r.meeting_id == null ? null : String(r.meeting_id), updatedAt: String(r.updated_at), locked: r.locked === 1 };
+    }
+    return { profile, profileMeta };
+  }
+  private setProfile(tx: Tx, kind: "person" | "company", id: string, input: ProfileInput): boolean {
+    let meetingId: string | null = null;
+    if (input.source_meeting_id !== undefined) {
+      if (typeof input.source_meeting_id !== "string" || !input.source_meeting_id.trim()) throw bad("source_meeting_id は会議 id の文字列で指定してください");
+      meetingId = this.meetingHead(input.source_meeting_id).id;
+    }
+    const fields = kind === "person" ? PERSON_PROFILE_FIELDS : COMPANY_PROFILE_FIELDS;
+    let before: Record<string, string> = {};
+    if (input.profile_before !== undefined) {
+      if (!input.profile_before || typeof input.profile_before !== "object" || Array.isArray(input.profile_before)) throw bad("profile_before は項目名と読取時の文字列のオブジェクトで指定してください");
+      for (const [field, value] of Object.entries(input.profile_before)) {
+        if (!fields.includes(field) || typeof value !== "string" || value.length > PROFILE_MAX) throw bad(`profile_before.${field} は有効な項目の ${PROFILE_MAX} 字以内の文字列で指定してください`);
+        if (!input.profile || !Object.hasOwn(input.profile, field)) throw bad(`profile_before.${field} は更新する profile の項目だけ指定してください`);
+      }
+      before = input.profile_before as Record<string, string>;
+    }
+    if (input.profile === undefined) return false;
+    if (!input.profile || typeof input.profile !== "object" || Array.isArray(input.profile)) throw bad("profile は項目名と文字列のオブジェクトで指定してください");
+    let changed = false;
+    for (const [field, value] of Object.entries(input.profile)) {
+      if (!fields.includes(field)) throw bad(`profile の項目が正しくありません：${field}`);
+      if (typeof value !== "string" || value.length > PROFILE_MAX) throw bad(`profile.${field} は ${PROFILE_MAX} 字以内の文字列で指定してください`);
+      const key = [this.userId, kind, id, field];
+      const prior = tx.read("dir_profiles", key);
+      const current = prior ? String(prior.value) : "";
+      if (current !== value) {
+        if (Object.hasOwn(before, field) && before[field] !== current) throw new HttpError(409, "profile_conflict", `profile.${field} は読取後に変わりました。再読込・再確認してから再試行してください`);
+        if (this.isAi && prior?.locked !== 1 && current !== "" && !value.startsWith(current) && !Object.hasOwn(before, field)) throw new HttpError(409, "profile_conflict", `profile.${field} の既存値を変更するには profile_before に読取時の文字列が必要です。再読込・再確認してから再試行してください`);
+      }
+      if (this.isAi && prior?.locked === 1) {
+        if (prior.value !== value) throw locked(`profile.${field} は利用者が決めたものなので、変えられません`);
+        continue;
+      }
+      if (prior?.value === value && (this.isAi || prior.locked === 1)) continue;
+      tx.put("dir_profiles", { user_id: this.userId, kind, ref_id: id, field, value, source: this.actor.kind, meeting_id: meetingId, updated_at: this.nowIso, locked: this.isAi ? 0 : 1 });
+      changed = true;
+    }
+    return changed;
+  }
+  private removeProfiles(tx: Tx, kind: "person" | "company", id: string, intoId?: string) {
+    for (const r of this.profileRows(kind, id)) {
+      const target = intoId ? tx.read("dir_profiles", [this.userId, kind, intoId, r.field]) : null;
+      if (target && target.value !== r.value) throw new HttpError(409, "profile_conflict", `プロフィールの ${r.field} が異なります（手動クリアも含む）。両方を保持しました。再読込・再確認し、同じ内容に揃えてから再試行してください`);
+      if (this.isAi && r.locked === 1 && !target) throw locked("利用者が決めたプロフィールは、まとめて消す・削除することはできません。残す側にしてください");
+      if (intoId && (!target || (r.locked === 1 && target.locked !== 1))) tx.put("dir_profiles", { ...r, ref_id: intoId });
+      tx.del("dir_profiles", [this.userId, kind, id, r.field]);
+    }
+  }
   private selfEmail(): string {
     const r = this.db.prepare("SELECT email FROM users WHERE id = ?").get(this.userId) as { email: string } | undefined;
     return normEmail(r?.email);
@@ -351,12 +424,26 @@ export class Directory {
     const self = this.selfEmail();
     const peopleCount = new Map<string, number>();
     for (const p of people) if (p.company_id) peopleCount.set(p.company_id, (peopleCount.get(p.company_id) ?? 0) + 1);
+    // load ごとに必要になったときだけ一括取得する。書き込み後の次の load では取り直す。
+    let profiles: Map<string, Row[]> | undefined;
+    const profileOut = (kind: "person" | "company", id: string): ProfileOut => {
+      if (!profiles) {
+        profiles = new Map();
+        for (const row of this.db.prepare("SELECT * FROM dir_profiles WHERE user_id = ?").all(u) as Row[]) {
+          const key = `${row.kind}|${row.ref_id}`;
+          const rows = profiles.get(key) ?? [];
+          rows.push(row);
+          profiles.set(key, rows);
+        }
+      }
+      return this.profileOut(profiles.get(`${kind}|${id}`) ?? []);
+    };
     const companyOut = (c: CompanyRow): CompanyOut => ({
-      id: c.id, name: c.name, kind: c.kind === "internal" ? "internal" : "external", domains: domainsOf.get(c.id) ?? [], note: c.note, nameLocked: c.name_locked === 1, createdBy: c.created_by,
+      ...profileOut("company", c.id), id: c.id, name: c.name, kind: c.kind === "internal" ? "internal" : "external", domains: domainsOf.get(c.id) ?? [], note: c.note, nameLocked: c.name_locked === 1, createdBy: c.created_by,
       people: peopleCount.get(c.id) ?? 0, meetings: meetingsOfCompany.get(c.id)?.size ?? 0, lastMeetingAt: last(meetingsOfCompany.get(c.id)), updatedAt: c.updated_at,
     });
     const personOut = (p: PersonRow): PersonOut => ({
-      id: p.id, name: p.name, emails: emailsOf.get(p.id) ?? [], companyId: p.company_id && cById.has(p.company_id) ? p.company_id : null, companyName: (p.company_id && cById.get(p.company_id)?.name) || null,
+      ...profileOut("person", p.id), id: p.id, name: p.name, emails: emailsOf.get(p.id) ?? [], companyId: p.company_id && cById.has(p.company_id) ? p.company_id : null, companyName: (p.company_id && cById.get(p.company_id)?.name) || null,
       title: p.title, note: p.note, nameLocked: p.name_locked === 1, companyLocked: p.company_locked === 1, createdBy: p.created_by, self: !!self && (emailsOf.get(p.id) ?? []).includes(self),
       meetings: meetingsOfPerson.get(p.id)?.size ?? 0, lastMeetingAt: last(meetingsOfPerson.get(p.id)), updatedAt: p.updated_at,
     });
@@ -584,7 +671,7 @@ export class Directory {
     }
   }
 
-  createCompany(input: { name?: unknown; domains?: unknown; kind?: unknown; note?: unknown; allowDuplicate?: unknown }) {
+  createCompany(input: { name?: unknown; domains?: unknown; kind?: unknown; note?: unknown; allowDuplicate?: unknown } & ProfileInput) {
     const name = cleanName(input.name, "会社");
     const domains = cleanDomains(input.domains);
     const dup = this.sameCompany(name);
@@ -592,12 +679,13 @@ export class Directory {
     const id = newId("c");
     const tx = this.tx();
     tx.put("dir_companies", { id, user_id: this.userId, name, name_key: companyKey(name), kind: input.kind === "internal" ? "internal" : "external", note: cleanNote(input.note), name_locked: this.isAi ? 0 : 1, created_by: this.actor.kind, created_at: this.nowIso, updated_at: this.nowIso });
+    this.setProfile(tx, "company", id, input);
     this.setDomains(tx, id, domains, []);
     const logId = this.done(tx, "create_company", `会社「${name}」を作った${domains.length ? `（${domains.join("、")}）` : ""}`);
     return { ...this.getCompany(id), logId };
   }
 
-  updateCompany(id: string, input: { name?: unknown; kind?: unknown; note?: unknown; domains?: unknown; addDomains?: unknown; removeDomains?: unknown; nameLocked?: unknown }) {
+  updateCompany(id: string, input: { name?: unknown; kind?: unknown; note?: unknown; domains?: unknown; addDomains?: unknown; removeDomains?: unknown; nameLocked?: unknown } & ProfileInput) {
     const c = this.company(id);
     const next = { ...c };
     const changes: string[] = [];
@@ -640,8 +728,9 @@ export class Directory {
     }
     if (add.length) changes.push(`ドメイン ${add.join("、")} を足した`);
     if (remove.length) changes.push(`ドメイン ${remove.join("、")} を外した`);
-    if (!changes.length) return { ...this.getCompany(id), logId: null };
     const tx = this.tx();
+    if (this.setProfile(tx, "company", id, input)) changes.push("プロフィール");
+    if (!changes.length) return { ...this.getCompany(id), logId: null };
     tx.put("dir_companies", { ...next, updated_at: this.nowIso } as unknown as Row);
     this.setDomains(tx, id, add, remove);
     const logId = this.done(tx, "update_company", `会社「${next.name}」：${changes.join("・")}`);
@@ -665,6 +754,7 @@ export class Directory {
         if (!tx.read("dir_meeting_companies", [u, l.meeting_id, intoId])) tx.put("dir_meeting_companies", { ...l, company_id: intoId });
       }
       this.moveHidden(tx, "company", f.id, intoId);
+      this.removeProfiles(tx, "company", f.id, intoId);
       tx.del("dir_companies", [f.id]);
     }
     // まとめた先にメモがなければ、まとめられた側のメモを残す
@@ -684,6 +774,7 @@ export class Directory {
     for (const d of this.db.prepare("SELECT domain FROM dir_company_domains WHERE user_id = ? AND company_id = ?").all(u, id) as { domain: string }[]) tx.del("dir_company_domains", [u, d.domain]);
     for (const l of this.db.prepare("SELECT meeting_id FROM dir_meeting_companies WHERE user_id = ? AND company_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_companies", [u, l.meeting_id, id]);
     for (const h of this.db.prepare("SELECT meeting_id FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'company' AND ref_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "company", id]);
+    this.removeProfiles(tx, "company", id);
     tx.del("dir_companies", [id]);
     return { ok: true, logId: this.done(tx, "delete_company", `会社「${c.name}」を消した（所属していた人は、会社なしになる）`) };
   }
@@ -704,7 +795,7 @@ export class Directory {
     }
   }
 
-  createPerson(input: { name?: unknown; emails?: unknown; companyId?: unknown; title?: unknown; note?: unknown }) {
+  createPerson(input: { name?: unknown; emails?: unknown; companyId?: unknown; title?: unknown; note?: unknown } & ProfileInput) {
     const emails = cleanEmails(input.emails);
     const name = cleanName(input.name ?? emails[0], "人");
     let companyId = typeof input.companyId === "string" && input.companyId ? this.company(input.companyId).id : null;
@@ -712,13 +803,14 @@ export class Directory {
     const id = newId("p");
     const tx = this.tx();
     tx.put("dir_people", { id, user_id: this.userId, name, name_key: personKey(name), company_id: companyId, title: cleanNote(input.title).slice(0, NAME_MAX), note: cleanNote(input.note), name_locked: this.isAi ? 0 : 1, company_locked: !this.isAi && typeof input.companyId === "string" && input.companyId ? 1 : 0, created_by: this.actor.kind, created_at: this.nowIso, updated_at: this.nowIso });
+    this.setProfile(tx, "person", id, input);
     this.setEmails(tx, id, emails, []);
     const logId = this.done(tx, "create_person", `人「${name}」を作った${emails.length ? `（${emails.join("、")}）` : ""}`);
     this.relinkEmails(emails);
     return { ...this.getPerson(id), logId };
   }
 
-  updatePerson(id: string, input: { name?: unknown; companyId?: unknown; title?: unknown; note?: unknown; emails?: unknown; addEmails?: unknown; removeEmails?: unknown; nameLocked?: unknown; companyLocked?: unknown }) {
+  updatePerson(id: string, input: { name?: unknown; companyId?: unknown; title?: unknown; note?: unknown; emails?: unknown; addEmails?: unknown; removeEmails?: unknown; nameLocked?: unknown; companyLocked?: unknown } & ProfileInput) {
     const p = this.person(id);
     const next = { ...p };
     const changes: string[] = [];
@@ -771,10 +863,11 @@ export class Directory {
     }
     if (add.length) changes.push(`${add.join("、")} を足した`);
     if (remove.length) changes.push(`${remove.join("、")} を外した`);
+    const tx = this.tx();
+    if (this.setProfile(tx, "person", id, input)) changes.push("プロフィール");
     if (!changes.length) return { ...this.getPerson(id), logId: null };
     // メールアドレスを足して会社のドメインに当たれば、会社なしの人はその会社に入れる
     if (!next.company_id && next.company_locked !== 1 && input.companyId === undefined) for (const e of add) next.company_id = next.company_id ?? this.companyOfDomain(e);
-    const tx = this.tx();
     tx.put("dir_people", { ...next, updated_at: this.nowIso } as unknown as Row);
     this.setEmails(tx, id, add, remove);
     const logId = this.done(tx, "update_person", `人「${next.name}」：${changes.join("・")}`);
@@ -828,6 +921,7 @@ export class Directory {
         next.name = f.name;
         next.name_key = f.name_key;
       }
+      this.removeProfiles(tx, "person", f.id, intoId);
       tx.del("dir_people", [f.id]);
     }
     tx.put("dir_people", { ...next, updated_at: this.nowIso } as unknown as Row);
@@ -845,6 +939,7 @@ export class Directory {
     for (const e of emails) tx.del("dir_person_emails", [u, e]);
     for (const l of this.db.prepare("SELECT meeting_id FROM dir_meeting_people WHERE user_id = ? AND person_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_people", [u, l.meeting_id, id]);
     for (const h of this.db.prepare("SELECT meeting_id FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'person' AND ref_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "person", id]);
+    this.removeProfiles(tx, "person", id);
     tx.del("dir_people", [id]);
     return { ok: true, logId: this.done(tx, "delete_person", `人「${p.name}」を消した${emails.length ? "（メールアドレスがまた会議に出てくれば、新しく作られる）" : ""}`) };
   }
@@ -957,12 +1052,16 @@ export class Directory {
     for (const p of priors) {
       const id = String(p.key[0]);
       if (p.table === "dir_companies") {
-        if (!p.row && (one("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_company_domains WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_companies WHERE user_id = ? AND company_id = ? LIMIT 1", id))) throw blocked("このあとの変更が、この会社を使っている");
+        if (!p.row && (one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'company' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_company_domains WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_companies WHERE user_id = ? AND company_id = ? LIMIT 1", id))) throw blocked("このあとの変更が、この会社を使っている");
         if (p.row && this.sameCompany(String(p.row.name), id)) throw blocked(`同じ名前の会社「${String(p.row.name)}」がもうある`);
       }
       if (p.table === "dir_people") {
-        if (!p.row && (one("SELECT 1 FROM dir_person_emails WHERE user_id = ? AND person_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_people WHERE user_id = ? AND person_id = ? LIMIT 1", id))) throw blocked("このあとの変更や同期が、この人を使っている");
+        if (!p.row && (one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'person' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_person_emails WHERE user_id = ? AND person_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_people WHERE user_id = ? AND person_id = ? LIMIT 1", id))) throw blocked("このあとの変更や同期が、この人を使っている");
         if (p.row && p.row.company_id && !one("SELECT 1 FROM dir_companies WHERE user_id = ? AND id = ?", String(p.row.company_id))) throw blocked("この人の会社が、もうない");
+      }
+      if (p.table === "dir_profiles" && p.row) {
+        const table = p.row.kind === "person" ? "dir_people" : "dir_companies";
+        if (!one(`SELECT 1 FROM ${table} WHERE user_id = ? AND id = ?`, String(p.row.ref_id))) throw blocked("このプロフィールの人・会社が、もうない");
       }
       if (p.table === "dir_person_emails" && p.row && !one("SELECT 1 FROM dir_people WHERE user_id = ? AND id = ?", String(p.row.person_id))) throw blocked("このメールアドレスの人が、もういない");
       if (p.table === "dir_company_domains" && p.row && !one("SELECT 1 FROM dir_companies WHERE user_id = ? AND id = ?", String(p.row.company_id))) throw blocked("このドメインの会社が、もうない");
@@ -1085,7 +1184,11 @@ export const DIR_READ_TOOLS = [
   },
 ];
 
+const profileSchema = (fields: string[]) => ({ type: "object", additionalProperties: false, properties: Object.fromEntries(fields.map((field) => [field, { type: "string", maxLength: PROFILE_MAX }])) });
+const sourceMeetingSchema = { type: "string", description: "情報の根拠が会議なら、その自分の会議 id（任意）" };
+
 const CLEAN_RULES =
+  "プロフィールは get_person/get_company で既存値を読み、情報を保持して追記する。推測で追加しない。profile は入れ子の差分で、省略項目は保持。空文字はクリア。profileMeta.locked の項目は変更不可。根拠が会議なら source_meeting_id を指定し、link_meeting で会議に人・会社を付ける。" +
   "名前のそろえ方：会社は正式な名前（例「株式会社ABC商事」。分からなければ通称のまま。推測で法人の種類を足さない）。人は「姓 名」（分かる範囲で。敬称は付けない）。" +
   "利用者が自分で決めた名前・会社（nameLocked・companyLocked が true）は変えられない。確信のないまとめ・付け替えはしないで、利用者に確かめる。";
 export const DIR_WRITE_TOOLS = [
@@ -1095,7 +1198,7 @@ export const DIR_WRITE_TOOLS = [
     description: `会社マスタに会社を足す。先に list_companies で、同じ会社がないか探すこと（同じと思われる会社があれば断られ、その id が返る）。domains にその会社のメールのドメイン（例 abc.co.jp）を入れると、そのドメインのメールアドレスの人は、今いる人もこれから出てくる人も自動でこの会社に入る（gmail.com などだれでも使えるドメインは入れられない）。kind: internal は利用者自身の会社（会議の「相手の会社」には数えない）。${CLEAN_RULES}`,
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string" }, domains: { type: "array", items: { type: "string" }, description: "メールのドメイン（任意）" }, kind: { type: "string", enum: ["external", "internal"], description: "既定 external" }, note: { type: "string", description: "メモ（任意）" } },
+      properties: { profile: profileSchema(COMPANY_PROFILE_FIELDS), source_meeting_id: sourceMeetingSchema, name: { type: "string" }, domains: { type: "array", items: { type: "string" }, description: "メールのドメイン（任意）" }, kind: { type: "string", enum: ["external", "internal"], description: "既定 external" }, note: { type: "string", description: "メモ（任意）" } },
       required: ["name"],
     },
     annotations: RW,
@@ -1106,7 +1209,7 @@ export const DIR_WRITE_TOOLS = [
     description: `会社の名前・ドメイン・社内か社外か・メモを直す（渡した項目だけ）。${CLEAN_RULES}`,
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" }, name: { type: "string" }, add_domains: { type: "array", items: { type: "string" } }, remove_domains: { type: "array", items: { type: "string" } }, kind: { type: "string", enum: ["external", "internal"] }, note: { type: "string" } },
+      properties: { profile: profileSchema(COMPANY_PROFILE_FIELDS), profile_before: { ...profileSchema(COMPANY_PROFILE_FIELDS), description: "変更項目だけ読取時の値を指定（未登録は空文字）。AIの非空値の置換に必須。同値・既存値を先頭に完全に残す追記・空欄への入力は省略可。不一致なら再読込・再確認" }, source_meeting_id: sourceMeetingSchema, id: { type: "string" }, name: { type: "string" }, add_domains: { type: "array", items: { type: "string" } }, remove_domains: { type: "array", items: { type: "string" } }, kind: { type: "string", enum: ["external", "internal"] }, note: { type: "string" } },
       required: ["id"],
     },
     annotations: { ...RW, idempotentHint: true },
@@ -1131,7 +1234,7 @@ export const DIR_WRITE_TOOLS = [
     description: `人マスタに人を足す（メールアドレスのない参加者・話者を、会議につなぐ前に作る）。メールアドレスのある参加者は myrec が自動で作るので、作らなくてよい。先に list_people で同じ人がいないか探すこと。${CLEAN_RULES}`,
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string" }, emails: { type: "array", items: { type: "string" } }, company_id: { type: "string" }, title: { type: "string", description: "肩書き・部署（任意）" }, note: { type: "string" } },
+      properties: { profile: profileSchema(PERSON_PROFILE_FIELDS), source_meeting_id: sourceMeetingSchema, name: { type: "string" }, emails: { type: "array", items: { type: "string" } }, company_id: { type: "string" }, title: { type: "string", description: "肩書き・部署（任意）" }, note: { type: "string" } },
       required: ["name"],
     },
     annotations: RW,
@@ -1142,7 +1245,7 @@ export const DIR_WRITE_TOOLS = [
     description: `人の名前・会社・肩書き・メモ・メールアドレスを直す（渡した項目だけ）。会社を外すには company_id に空文字を渡す。${CLEAN_RULES}`,
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" }, name: { type: "string" }, company_id: { type: "string", description: "会社の id（空文字で外す）" }, title: { type: "string" }, note: { type: "string" }, add_emails: { type: "array", items: { type: "string" } }, remove_emails: { type: "array", items: { type: "string" } } },
+      properties: { profile: profileSchema(PERSON_PROFILE_FIELDS), profile_before: { ...profileSchema(PERSON_PROFILE_FIELDS), description: "変更項目だけ読取時の値を指定（未登録は空文字）。AIの非空値の置換に必須。同値・既存値を先頭に完全に残す追記・空欄への入力は省略可。不一致なら再読込・再確認" }, source_meeting_id: sourceMeetingSchema, id: { type: "string" }, name: { type: "string" }, company_id: { type: "string", description: "会社の id（空文字で外す）" }, title: { type: "string" }, note: { type: "string" }, add_emails: { type: "array", items: { type: "string" } }, remove_emails: { type: "array", items: { type: "string" } } },
       required: ["id"],
     },
     annotations: { ...RW, idempotentHint: true },
@@ -1208,11 +1311,17 @@ export const DIR_WRITE_TOOLS = [
   },
 ];
 
+function fmtProfile(p: ProfileOut): string {
+  return Object.entries(p.profile ?? {}).map(([field, value]) => {
+    const m = p.profileMeta?.[field];
+    return `\n  ${field}: ${value || "（空欄）"}${m ? `（${m.source}・根拠会議: ${m.meetingId ?? "なし"}・${m.updatedAt}${m.locked ? "・手動保護" : ""}）` : ""}`;
+  }).join("");
+}
 function fmtCompany(c: CompanyOut): string {
-  return `- ${c.name}（id: ${c.id}）${c.kind === "internal" ? "・社内" : ""}${c.domains.length ? `・${c.domains.join(" ")}` : ""}・人 ${c.people}・会議 ${c.meetings}${c.lastMeetingAt ? `・最後 ${c.lastMeetingAt.slice(0, 10)}` : ""}${c.nameLocked ? "・名前は利用者が決めた" : ""}`;
+  return `- ${c.name}（id: ${c.id}）${c.kind === "internal" ? "・社内" : ""}${c.domains.length ? `・${c.domains.join(" ")}` : ""}・人 ${c.people}・会議 ${c.meetings}${c.lastMeetingAt ? `・最後 ${c.lastMeetingAt.slice(0, 10)}` : ""}${c.nameLocked ? "・名前は利用者が決めた" : ""}${fmtProfile(c)}`;
 }
 function fmtPerson(p: PersonOut): string {
-  return `- ${p.name}（id: ${p.id}）${p.self ? "・利用者本人" : ""}${p.emails.length ? `・${p.emails.join(" ")}` : ""}・${p.companyName ? `${p.companyName}（${p.companyId}）` : "会社なし"}${p.title ? `・${p.title}` : ""}・会議 ${p.meetings}${p.nameLocked ? "・名前は利用者が決めた" : ""}${p.companyLocked ? "・会社は利用者が決めた" : ""}`;
+  return `- ${p.name}（id: ${p.id}）${p.self ? "・利用者本人" : ""}${p.emails.length ? `・${p.emails.join(" ")}` : ""}・${p.companyName ? `${p.companyName}（${p.companyId}）` : "会社なし"}${p.title ? `・${p.title}` : ""}・会議 ${p.meetings}${p.nameLocked ? "・名前は利用者が決めた" : ""}${p.companyLocked ? "・会社は利用者が決めた" : ""}${fmtProfile(p)}`;
 }
 const fmtMeetings = (ms: MeetingHead[], max = 30) => ms.slice(0, max).map((m) => `- ${m.startedAt.slice(0, 10)} ${m.title}（id: ${m.id}）`).join("\n") + (ms.length > max ? `\n（ほか ${ms.length - max} 件）` : "");
 function fmtMeetingView(v: ReturnType<Directory["getMeeting"]>): string {
@@ -1221,6 +1330,8 @@ function fmtMeetingView(v: ReturnType<Directory["getMeeting"]>): string {
     v.companies.length ? `相手の会社：${v.companies.map((c) => `${c.name}（${c.id}）`).join("、")}` : "相手の会社：なし",
     v.people.length ? `人：${v.people.map((p) => `${p.name}（${p.id}${p.companyName ? `・${p.companyName}` : "・会社なし"}${p.self ? "・本人" : ""}${p.emails[0] ? `・${p.emails[0]}` : ""}）`).join("、")}` : "人：なし",
     v.unresolved.length ? `まだつないでいない名前：${v.unresolved.map((u) => `${u.name}（${u.kind === "speaker" ? "話者" : u.kind === "organizer" ? "主催者" : "参加者"}）`).join("、")}` : "",
+    ...v.companies.filter((c) => c.profile).map((c) => `${c.name}${fmtProfile(c)}`),
+    ...v.people.filter((p) => p.profile).map((p) => `${p.name}${fmtProfile(p)}`),
     v.reviewed ? "（整理済み）" : "",
   ].filter(Boolean).join("\n");
 }
@@ -1279,11 +1390,11 @@ export function callDirTool(dir: Directory, name: string, args: Record<string, u
         return ok(log.length ? log.map((l) => `- id: ${l.id}・${l.at.slice(0, 16).replace("T", " ")} UTC・${l.by}：${l.summary}${l.undoneAt ? "（元に戻した）" : ""}`).join("\n") : "記録はありません。", { log });
       }
       case "create_company": {
-        const r = wrote(dir.createCompany({ name: args.name, domains: args.domains, kind: args.kind, note: args.note }), str("name"), "会社を作った");
+        const r = wrote(dir.createCompany({ profile: args.profile, source_meeting_id: args.source_meeting_id, name: args.name, domains: args.domains, kind: args.kind, note: args.note }), str("name"), "会社を作った");
         return ok(`会社「${r.company.name}」を作りました（id: ${r.company.id}）。${r.people.length ? `ドメインから ${r.people.length} 人が入りました。` : ""}${undoNote(r.logId)}`, r);
       }
       case "update_company": {
-        const r = wrote(dir.updateCompany(str("id"), { name: args.name, kind: args.kind, note: args.note, addDomains: args.add_domains, removeDomains: args.remove_domains }), str("id"), "会社を直した");
+        const r = wrote(dir.updateCompany(str("id"), { profile_before: args.profile_before, profile: args.profile, source_meeting_id: args.source_meeting_id, name: args.name, kind: args.kind, note: args.note, addDomains: args.add_domains, removeDomains: args.remove_domains }), str("id"), "会社を直した");
         return ok(`会社「${r.company.name}」を直しました。${undoNote(r.logId)}`, r);
       }
       case "merge_companies": {
@@ -1295,11 +1406,11 @@ export function callDirTool(dir: Directory, name: string, args: Record<string, u
         return ok(`会社を消しました。${undoNote(r.logId)}`, r);
       }
       case "create_person": {
-        const r = wrote(dir.createPerson({ name: args.name, emails: args.emails, companyId: args.company_id, title: args.title, note: args.note }), str("name"), "人を作った");
+        const r = wrote(dir.createPerson({ profile: args.profile, source_meeting_id: args.source_meeting_id, name: args.name, emails: args.emails, companyId: args.company_id, title: args.title, note: args.note }), str("name"), "人を作った");
         return ok(`人「${r.person.name}」を作りました（id: ${r.person.id}）。${undoNote(r.logId)}`, r);
       }
       case "update_person": {
-        const r = wrote(dir.updatePerson(str("id"), { name: args.name, companyId: args.company_id, title: args.title, note: args.note, addEmails: args.add_emails, removeEmails: args.remove_emails }), str("id"), "人を直した");
+        const r = wrote(dir.updatePerson(str("id"), { profile_before: args.profile_before, profile: args.profile, source_meeting_id: args.source_meeting_id, name: args.name, companyId: args.company_id, title: args.title, note: args.note, addEmails: args.add_emails, removeEmails: args.remove_emails }), str("id"), "人を直した");
         return ok(`人「${r.person.name}」を直しました。${undoNote(r.logId)}`, r);
       }
       case "set_people_company": {
