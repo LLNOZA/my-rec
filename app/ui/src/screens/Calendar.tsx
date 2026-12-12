@@ -1,3 +1,5 @@
+import { meetingStart } from "../meetingStart";
+import { matchEventMeetings } from "../eventMeetingMatch";
 // カレンダー（CONTRACTS.md 9章）。リスト・週・月の3つの見方を持つ。
 // - リスト：日ごとにまとめた表（時間・件名・相手・記録・参加）。新しい日が上。下へ進むと、さらに前の会議を読み足す。
 // - 週：時間の目盛りに予定を置く。今の時刻に線を引く。
@@ -387,7 +389,7 @@ export function CalendarScreen({ day }: { day?: string }) {
               onOpenMeeting={(id) => openMeeting(id, [id])}
               onStart={(e, bot) => {
                 // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-                api.startFromEvent(e.id, !bot, bot, e).then(
+                meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e)).then(
                   () => {},
                   (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
                 );
@@ -579,15 +581,15 @@ function ListView({ items, open }: { items: CalendarItem[]; open: (it: CalendarI
   );
 }
 
-/** Mac の予定を表の項目にし、記録した会議と重ねる。予定の時間の中で始めた会議は、その予定の記録として 1 つにまとめる */
+/** Mac の予定を表の項目にし、記録した会議と重ねる。開催回と明示リンクを優先し、曖昧な候補はまとめない */
 function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: string; color: string; title: string; account: string; writable: boolean }[], primary: string | null = null): CalendarItem[] {
   const color = new Map(calendars.map((c) => [c.id, c.color]));
   const calOf = new Map(calendars.map((c) => [c.id, c]));
-  // 同じ予定（参加者それぞれのカレンダーに入る会議など）は 1 つにまとめる。Google・Mac の共通の ID、なければ題名と時刻で見分ける。
+  // 同じ予定（参加者それぞれのカレンダーに入る会議など）は 1 つにまとめる。Google・Mac の共通の UID と開催日時で見分ける。
   // 残すのは、自分が主催・書き込めるカレンダーのもの
   const byKey = new Map<string, MacEvent[]>();
   for (const e of all) {
-    const k = `${e.uid || e.title}\u0000${e.start}\u0000${e.end}`;
+    const k = `${e.uid || `${e.calendarId}:${e.id}`}\u0000${e.start}\u0000${e.end}`;
     const g = byKey.get(k);
     if (g) g.push(e);
     else byKey.set(k, [e]);
@@ -604,23 +606,11 @@ function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: st
   });
   const used = new Set<string>();
   const out: CalendarItem[] = [];
-  // 17.18 結び付け：まず記録に書いた予定（予定から始めた・あとから紐付けた）。それがない記録だけ、予定の時間の中で始めたものを結び付ける
-  // 同じ uid の予定の id（予定ごとに全件を探していたので、先にまとめておく）
-  const idsByUid = new Map<string, Set<string>>();
-  for (const x of all) {
-    if (!x.uid) continue;
-    const set = idsByUid.get(x.uid);
-    if (set) set.add(x.id);
-    else idsByUid.set(x.uid, new Set([x.id]));
-  }
-  const hasId = (e: MacEvent, id: string) => id === e.id || (!!e.uid && !!idsByUid.get(e.uid)?.has(id));
-  const linkedTo = (m: CalendarItem, e: MacEvent) => !!m.link && !m.link.detached && ((!!m.link.uid && m.link.uid === e.uid) || (!!m.link.id && hasId(e, m.link.id)));
+  const matches = matchEventMeetings(meetings, events, all);
   for (const e of events) {
     const s = new Date(e.start).getTime();
     const en = new Date(e.end).getTime();
-    const m =
-      meetings.find((x) => !used.has(x.id) && x.meetingId && linkedTo(x, e)) ??
-      (e.allDay ? undefined : meetings.find((x) => !used.has(x.id) && x.meetingId && !x.link && new Date(x.start).getTime() >= s - 10 * 60000 && new Date(x.start).getTime() < en));
+    const m = matches.get(e);
     if (m) used.add(m.id);
     out.push({
       id: `mac:${e.id}:${e.start}`,

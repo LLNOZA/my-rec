@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage } from "../api";
-import type { MeetingDetail } from "../types";
+import { api, errorMessage, on } from "../api";
+import type { MeetingDetail, TranscriptionRun } from "../types";
 import { href } from "../router";
 import { Live } from "./Live";
 import { Detail } from "./Detail";
@@ -12,18 +12,68 @@ export function MeetingScreen({ id }: { id: string }) {
   // ブラウザ版：このタブで文字起こし中の会議
   const [liveHere, setLiveHere] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    api.webLiveMeeting().then(setLiveHere, () => {});
-    api.getMeeting(id).then(
-      (d) => {
+  const [reload, setReload] = useState(0);
+  const load = useCallback(() => setReload((n) => n + 1), []);
+
+  useEffect(() => {
+    let alive = true;
+    let sequence = 0;
+    let loaded = false;
+    let timer: ReturnType<typeof setTimeout>;
+    setDetail(null);
+    setLiveHere(null);
+    setError(null);
+    let notifiedRun: TranscriptionRun | null = null;
+    let remaining = 0;
+    let deadline = 0;
+    const refresh = async () => {
+      clearTimeout(timer);
+      const request = ++sequence;
+      try {
+        const [local, d] = await Promise.all([api.webLiveMeeting(), api.getMeeting(id)]);
+        if (!alive || request !== sequence) return;
+        loaded = true;
+        setLiveHere(local);
+        const protectedRun = notifiedRun;
+        notifiedRun = null;
+        if (protectedRun && d.runs[d.runs.length - 1]?.id === protectedRun.id) {
+          d.runs = [...d.runs.slice(0, -1), protectedRun];
+        }
         setDetail(d);
         setError(null);
-      },
-      (e) => setError(errorMessage(e)),
-    );
-  }, [id]);
-
-  useEffect(load, [load]);
+        // Poll only during startup or once after a notification override.
+        if (d.meeting.status !== "active" || (!protectedRun && d.runs[d.runs.length - 1]?.state !== "starting")) remaining = 0;
+      } catch (e) {
+        if (alive && request === sequence && !loaded) setError(errorMessage(e));
+      }
+    };
+    const schedule = async () => {
+      if (!alive || Date.now() > deadline) return;
+      const request = sequence + 1;
+      await refresh();
+      if (request !== sequence) return;
+      if (alive && remaining > 0 && Date.now() < deadline) {
+        remaining--;
+        timer = setTimeout(schedule, 2000);
+      }
+    };
+    const reconcile = () => {
+      clearTimeout(timer);
+      remaining = 4;
+      deadline = Date.now() + 8000;
+      void schedule();
+    };
+    const uns = [
+      on("run_state", (e) => {
+        if (e.meetingId !== id) return;
+        notifiedRun = e.run;
+        reconcile();
+      }),
+      on("meeting_changed", (e) => { if (e.meetingId === id) reconcile(); }),
+    ];
+    reconcile();
+    return () => { alive = false; clearTimeout(timer); uns.forEach((un) => un()); };
+  }, [id, reload]);
 
   if (error) {
     return (
@@ -47,9 +97,10 @@ export function MeetingScreen({ id }: { id: string }) {
     );
   }
   // ほかの端末で文字起こし中の会議（17.11）：会議中の画面を、録音の操作なしで開く。字幕・メモ・論点はすぐ届く
-  const busyElsewhere = liveHere !== id && detail.runs.some((r) => ["starting", "running", "degraded", "reconnecting", "stopping"].includes(r.state));
+  const latestRun = detail.runs[detail.runs.length - 1];
+  const busyElsewhere = liveHere !== id && !!latestRun && ["starting", "running", "degraded", "reconnecting", "stopping"].includes(latestRun.state);
   if (detail.meeting.status === "active") {
-    return <Live initial={detail} onEnded={load} remote={busyElsewhere} />;
+    return <Live key={id} initial={detail} onEnded={load} remote={busyElsewhere} />;
   }
   // 会議のあとも、会議中と同じ欄の並び（画面いっぱい・欄ごとにスクロール）
   return (

@@ -122,12 +122,12 @@ impl Core {
                         },
                         Err(_) => UrlCheck::Unavailable,
                     };
-                    crate::alog!("detect: {browser} meeting tab {r:?}");
+                    crate::alog!("detect: meeting tab check completed");
                     me.call_detect.lock().unwrap().url_checked(&bundle, r);
                 });
             }
             Action::Prompt(p) => {
-                crate::alog!("detect: prompt {} ({}) url={:?} auto={}", p.app, p.bundle, p.url, p.auto);
+                crate::alog!("detect: prompt auto={}", p.auto);
                 let calendar = self.settings.read().unwrap().calendar_enabled;
                 let mut evs: Vec<CalendarEvent> = vec![];
                 if calendar {
@@ -250,14 +250,34 @@ impl Core {
 
     /// 見つけた会議を記録する：予定があればその名前と参加者で会議を作り、相手の音はそのアプリから取る
     async fn start_from_detect(self: &Arc<Self>, p: &Prompt, ev: Option<&CalendarEvent>) -> Result<Meeting> {
-        if self.active_meeting().is_some() {
-            bail!("すでに記録しています");
-        }
+        let me = self.clone();
+        let p = p.clone();
+        let ev = ev.cloned();
+        crate::rt::spawn(async move { me.start_from_detect_inner(&p, ev.as_ref()).await }).await?
+    }
+
+    async fn start_from_detect_inner(self: &Arc<Self>, p: &Prompt, ev: Option<&CalendarEvent>) -> Result<Meeting> {
+        let guard = self.recording_lock.lock().await;
+        let existing = if let Some(e) = ev {
+            self.existing_event_recording(e)?
+        } else {
+            if self.active_meeting().is_some() {
+                bail!("すでに記録しています");
+            }
+            None
+        };
         let url = p.url.as_deref().or(ev.and_then(|e| e.url.as_deref()));
-        let m = self.create_meeting(ev.map(|e| e.title.as_str()), url)?;
+        let m = match existing {
+            Some(m) if !self.event_recording_needs_start(&m.id)? => {
+                self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id), "fromStart": true}));
+                return Ok(m);
+            }
+            Some(m) => m,
+            None => self.create_meeting(ev.map(|e| e.title.as_str()), url)?,
+        };
         if let Some(e) = ev {
             self.attach_attendees(&m.id, &e.attendees);
-            self.apply_event_prep(&m.id, e).await;
+            self.remember_event_recording(e, &m.id);
             self.link_event(&m.id, e);
             self.notices.dismiss(&format!("upcoming:{}", e.id));
         }
@@ -266,11 +286,15 @@ impl Core {
             None => (p.app.clone(), p.capture.clone(), false),
         };
         *self.capture_override.lock().unwrap() = Some(target);
-        if let Err(e) = self.start_transcription(&m.id, None).await {
+        if let Err(e) = self.start_transcription_locked(&m.id, None).await {
             self.capture_override.lock().unwrap().take();
             return Err(e);
         }
         self.call_detect.lock().unwrap().attach(&p.bundle);
+        drop(guard);
+        if let Some(e) = ev {
+            self.apply_event_prep(&m.id, e).await;
+        }
         crate::alog!("detect: recording {} from {}", m.id, p.app);
         Ok(m)
     }
@@ -282,6 +306,37 @@ mod tests {
 
     fn ev(id: &str, start: &str, end: &str, url: Option<&str>) -> CalendarEvent {
         CalendarEvent { id: id.into(), title: id.into(), start: start.into(), end: end.into(), url: url.map(Into::into), calendar: None, calendar_id: None, uid: None, attendees: vec![] }
+    }
+
+    #[tokio::test]
+    async fn detected_recording_navigates_before_audio_and_prep_and_reuses_event() {
+        use super::super::meeting_start_tests::{helper, isolated_core, wait_for_browser};
+        use crate::events::RecordingSink;
+        let dir = tempfile::tempdir().unwrap();
+        let sink = RecordingSink::default();
+        let core = isolated_core(dir.path(), Arc::new(sink.clone()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        let event = ev("detected", "2026-12-12T01:00:00Z", "2026-12-12T02:00:00Z", None);
+        core.set_local_event_prep(&event.id, &json!({"agenda": "synthetic agenda"}), Some(&event.start)).unwrap();
+        let prompt = Prompt { bundle: "test.browser".into(), key: "browser".into(), app: "Google Chrome".into(),
+            kind: "meeting", url: None, capture: vec![], browser: Some("Google Chrome"), auto: false };
+        let c = core.clone();
+        let p = prompt.clone();
+        let e = event.clone();
+        let start = tokio::spawn(async move { c.start_from_detect(&p, Some(&e)).await.unwrap() });
+        wait_for_browser(dir.path()).await;
+        let mid = core.active_meeting().unwrap();
+        assert_eq!(sink.named("navigate")[0]["fromStart"], true);
+        assert_eq!(sink.named("navigate")[0]["route"], format!("#/meeting/{mid}"));
+        assert!(!std::fs::read_to_string(dir.path().join("commands")).unwrap().contains("start_capture"));
+        let extra = core.db.meeting_extra(&mid).unwrap().0.unwrap();
+        assert!(extra["prep"]["agenda"].is_null(), "prep must follow audio start");
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        assert_eq!(start.await.unwrap().id, mid);
+        assert_eq!(core.db.meeting_extra(&mid).unwrap().0.unwrap()["prep"]["agenda"], "synthetic agenda");
+        assert_eq!(core.start_from_detect(&prompt, Some(&event)).await.unwrap().id, mid);
+        assert_eq!(core.db.runs(&mid).unwrap().len(), 1);
+        core.stop_transcription(&mid).await.unwrap();
     }
 
     #[test]

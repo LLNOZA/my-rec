@@ -265,8 +265,8 @@ export const api = {
   setMicMuted: (meetingId: string, on: boolean) => call<void>("set_mic_muted", { meetingId, on }),
   micMuted: () => call<boolean>("mic_muted"),
   /** 17.8 キャプチャ：Mac は撮れるウィンドウの一覧から選ぶ。ブラウザ版は共有の選択画面で選ぶ（pickCaptureSurface） */
-  listCaptureTargets: () => call<{ targets: CaptureTarget[]; current: CaptureTarget | null }>("list_capture_targets"),
-  setCaptureTarget: (target: CaptureTarget | null) => call<void>("set_capture_target", { target }),
+  listCaptureTargets: (meetingId: string) => call<{ targets: CaptureTarget[]; current: CaptureTarget | null }>("list_capture_targets", { meetingId }),
+  setCaptureTarget: (meetingId: string, target: CaptureTarget | null) => call<void>("set_capture_target", { meetingId, target }),
   pickCaptureSurface: () => call<{ label: string }>("pick_capture_surface"),
   captureNow: (meetingId: string) => call<CaptureItem>("capture_now", { meetingId }),
   requestCalendarAccess: () => call<boolean>("request_calendar_access"),
@@ -299,6 +299,7 @@ export const api = {
   /** 画像の場所：Mac の手元なら path（audioSrc で表示）、なければ url */
   captureSrc: (meetingId: string, file: string) => call<{ path?: string; url?: string } | null>("capture_src", { meetingId, file }),
   /** Mac：取り込むブラウザを選ぶ（録音中ならその場で切り替える） */
+  currentAudioTarget: () => call<string | null>("current_audio_target"),
   chooseCaptureBrowser: (name: string) => call<void>("choose_capture_browser", { name }),
   /** ブラウザ版：録音中に会議のタブを（あとから・選び直して）共有する。ボタンを押した直後に呼ぶ */
   shareTab: () => call<void>("share_tab"),
@@ -354,4 +355,26 @@ export function errorMessage(e: unknown): string {
   } catch {
     return String(e);
   }
+}
+
+/** 先に通知を購読してから保留分を取得し、マウントとの隙間も同じ consume に通す。 */
+export function onCaptureFailure(meetingId: string, handler: (message: string) => void): Unlisten {
+  let cancelled = false;
+  let un: Unlisten | undefined;
+  const consume = async () => {
+    if (cancelled) return;
+    try {
+      const message = await call<string | null>("consume_capture_failure", { meetingId });
+      if (!cancelled && message) handler(message);
+    } catch (e) { if (!cancelled) handler(errorMessage(e)); }
+  };
+  void getBackend().then(async (b) => {
+    const off = await b.listen("capture_failed", (e) => {
+      if (e.meetingId === meetingId) void consume();
+    });
+    if (cancelled) { off(); return; }
+    un = off;
+    await consume();
+  }).catch((e) => { if (!cancelled) handler(errorMessage(e)); });
+  return () => { cancelled = true; un?.(); };
 }

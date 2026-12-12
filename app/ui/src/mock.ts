@@ -808,6 +808,8 @@ export function createMockBackend(): Backend {
     { uid: "AirPodsPro-1234", name: "AirPods Pro", default: false },
   ];
   const browsers: BrowserApp[] = [
+    { name: "Zoom", bundle_prefixes: ["us.zoom.xos"], running: false },
+    { name: "Microsoft Teams", bundle_prefixes: ["com.microsoft.teams2", "com.microsoft.teams"], running: false },
     { name: "Google Chrome", bundle_prefixes: ["com.google.Chrome"], running: true },
     { name: "Safari", bundle_prefixes: ["com.apple.Safari", "com.apple.WebKit"], running: true },
     { name: "Microsoft Edge", bundle_prefixes: ["com.microsoft.edgemac"], running: false },
@@ -831,6 +833,13 @@ export function createMockBackend(): Backend {
   }
 
   let mockCapTarget: CaptureTarget | null = null;
+  let mockCapMeeting = "";
+  const scopeCapture = (meetingId: unknown) => {
+    if (mockCapMeeting !== String(meetingId)) {
+      mockCapMeeting = String(meetingId);
+      mockCapTarget = null;
+    }
+  };
   let mockMuted = false;
   const mockShares: Record<string, string> = {};
   // ?booking=broken：Google をつなぎ直して、リンクのカレンダーの ID が古くなった（画面の確認用）
@@ -877,6 +886,7 @@ export function createMockBackend(): Backend {
       return startRun(r, (engine as EngineId) ?? settings.defaultEngine);
     },
     stop_transcription: ({ meetingId }) => {
+      if (mockCapMeeting === String(meetingId)) mockCapTarget = null;
       const r = get(String(meetingId));
       stopSim(r.meeting.id);
       const run = r.runs[r.runs.length - 1];
@@ -964,7 +974,9 @@ export function createMockBackend(): Backend {
       emit("mic_muted", { meetingId: String(meetingId), muted: mockMuted });
     },
     mic_muted: () => mockMuted,
-    list_capture_targets: async () => {
+    consume_capture_failure: () => null,
+    list_capture_targets: async ({ meetingId }) => {
+      scopeCapture(meetingId);
       await sleep(300);
       return {
         current: mockCapTarget,
@@ -976,10 +988,12 @@ export function createMockBackend(): Backend {
         ],
       };
     },
-    set_capture_target: ({ target }) => {
+    set_capture_target: ({ meetingId, target }) => {
+      scopeCapture(meetingId);
       mockCapTarget = (target as CaptureTarget | null) ?? null;
     },
     capture_now: async ({ meetingId }) => {
+      scopeCapture(meetingId);
       const id = String(meetingId);
       if (!mockCapTarget) throw new Error("no_target: 撮る対象（ウィンドウ）を選んでください");
       await sleep(400);
@@ -1111,10 +1125,21 @@ export function createMockBackend(): Backend {
       return item;
     },
     capture_src: () => ({ url: MOCK_CAPTURE_IMG }),
+    current_audio_target: () => {
+      const run = [...recs.values()].flatMap((r) => r.runs).find((r) => r.state === "running" || r.state === "starting");
+      return run?.tracks.find((t) => t.kind === "browser")?.device ?? null;
+    },
     choose_capture_browser: async ({ name }) => {
       await sleep(300);
-      settings = { ...settings, browser: String(name) };
-      emit("settings_changed", {} as Record<string, never>);
+      const run = [...recs.values()].flatMap((r) => r.runs).find((r) => r.state === "running" || r.state === "starting");
+      if (run) {
+        const track = run.tracks.find((t) => t.kind === "browser");
+        if (!track?.device || run.state !== "running") throw new Error("録音対象が確定してから選んでください");
+        track.device = String(name);
+        emit("audio_target_changed", { target: String(name) });
+      } else {
+        throw new Error("録音対象が確定してから選んでください");
+      }
     },
     save_settings: ({ settings: s }) => {
       settings = { ...(s as Settings), openaiKeySet: settings.openaiKeySet, serverTokenSet: settings.serverTokenSet };

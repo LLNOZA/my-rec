@@ -1,3 +1,4 @@
+import { meetingStart } from "./meetingStart";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
 // 17.45 開いたときに要る画面だけを最初に読む。ほかは開いたときに読む（最初の読み込みを軽くする）
@@ -9,7 +10,7 @@ const WebLogin = lazy(() => import("./screens/WebLogin").then((m) => ({ default:
 const WebSettings = lazy(() => import("./screens/WebSettings").then((m) => ({ default: m.WebSettings })));
 import { api, errorMessage, isWeb, on } from "./api";
 import type { Notice } from "./types";
-import { href, navigate, useMeetingModal, useRoute } from "./router";
+import { expandMeetingModal, href, navigate, useMeetingModal, useRoute } from "./router";
 import { MeetingModal } from "./components/MeetingModal";
 import { AccountBadge } from "./components/AccountBadge";
 import { NavUpdate } from "./components/NavUpdate";
@@ -79,8 +80,15 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     const un1 = on("notice", (n) => setNotices((list) => [...list.filter((x) => x.id !== n.id), ...(n.kind === "dismissed" || !n.title ? [] : [n])]));
     const un2 = on("meeting_changed", () => reloadNotices());
     // 6.2：コアがショートカットや通知から画面を移す
-    const un3 = on("navigate", ({ route, focus }) => {
+    const un3 = on("navigate", ({ route, focus, fromStart }) => {
       const hash = route.startsWith("#") ? route : `#${route.startsWith("/") ? "" : "/"}${route}`;
+      let meetingId: string | undefined;
+      if (hash.startsWith("#/meeting/")) {
+        try { meetingId = decodeURIComponent(hash.slice("#/meeting/".length).split("/")[0]); }
+        catch { return; }
+      }
+      if (fromStart && !meetingStart.acceptsNotification(meetingId)) return;
+      if (hash.startsWith("#/meeting/")) expandMeetingModal();
       if (location.hash !== hash) location.hash = hash;
       if (focus === "bot" || focus === "url") setFocusUrl(Date.now());
     });
@@ -94,7 +102,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const onAction = async (n: Notice, actionId: string) => {
     setBusy(n.id);
     try {
-      await api.noticeAction(n.id, actionId);
+      if (n.id.startsWith("upcoming:") && (actionId === "start_transcription" || actionId === "call_bot")) {
+        await meetingStart.run(() => api.startFromEvent(n.id.slice("upcoming:".length), actionId === "start_transcription", actionId === "call_bot"));
+      } else {
+        await api.noticeAction(n.id, actionId);
+      }
       setNotices((list) => list.filter((x) => x.id !== n.id));
       const nav = NAV_ACTIONS[actionId];
       if (nav === "settings") navigate({ name: "settings" });

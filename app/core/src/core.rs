@@ -25,6 +25,7 @@ const TITLE_MIN_CHARS: usize = 120;
 use tokio::sync::mpsc;
 
 mod calls;
+mod still_capture;
 mod termfix;
 mod prep;
 mod calendar;
@@ -86,7 +87,7 @@ pub struct Core {
     /// 論点整理（17.7）：会議ごとの最後に整理した字幕の件数と時刻、整理している途中か
     issue_runs: Mutex<std::collections::HashMap<String, (usize, Option<std::time::Instant>, bool)>>,
     /// キャプチャ（17.8）：撮る対象（{kind:"window"|"display", id, app, title}）
-    capture_target: Mutex<Option<Value>>,
+    capture_target: Mutex<still_capture::CaptureSelection>,
     /// 17.11：この端末の ID（自分が流した変化を見分ける）
     pub device_id: String,
     /// マイクをミュートしているか（17.9。記録を始めるたびに戻す）
@@ -94,6 +95,10 @@ pub struct Core {
     /// ログイン中のユーザーを書き換えてよいとき（ログイン・ログアウト・/v1/me の取り直し）
     account_write: std::sync::atomic::AtomicBool,
     active: Mutex<Option<Active>>,
+    /// 会議作成・音声開始・停止だけを直列化する。議題取得は含めない。
+    recording_lock: tokio::sync::Mutex<()>,
+    /// 同じ開催回の再クリックは、停止後も既存の会議へ戻す。
+    event_recordings: Mutex<std::collections::HashMap<String, String>>,
     bot: RwLock<Option<BotClient>>,
     bot_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     downloading: Mutex<std::collections::HashSet<String>>,
@@ -209,16 +214,9 @@ fn with_meeting_apps(mut p: Vec<String>) -> Vec<String> {
     p
 }
 
-fn browser_prefixes(name: &str) -> Vec<String> {
-    match name {
-        "Microsoft Edge" => vec!["com.microsoft.edgemac".into()],
-        "Arc" => vec!["company.thebrowser.Browser".into()],
-        "Brave" => vec!["com.brave.Browser".into()],
-        "Firefox" => vec!["org.mozilla.firefox".into()],
-        "Safari" => vec!["com.apple.WebKit.GPU".into()],
-        _ => vec!["com.google.Chrome".into()],
-    }
-}
+#[path = "audio_target.rs"]
+mod audio_target;
+use audio_target::browser_prefixes;
 
 impl Core {
     pub async fn start(cfg: CoreConfig, sink: Sink) -> Result<Arc<Core>> {
@@ -256,11 +254,13 @@ impl Core {
             browser_switched_from: Mutex::new(None),
             naming_sweep: std::sync::atomic::AtomicBool::new(false),
             issue_runs: Mutex::new(Default::default()),
-            capture_target: Mutex::new(None),
+            capture_target: Mutex::new(still_capture::CaptureSelection::default()),
             device_id: crate::live::device_id(&cfg.data_dir),
             mic_muted: std::sync::atomic::AtomicBool::new(false),
             account_write: std::sync::atomic::AtomicBool::new(false),
             active: Mutex::new(None),
+            recording_lock: tokio::sync::Mutex::new(()),
+            event_recordings: Mutex::new(std::collections::HashMap::new()),
             bot: RwLock::new(None),
             bot_task: Mutex::new(None),
             downloading: Default::default(),
@@ -530,6 +530,22 @@ impl Core {
                     })
                     .unwrap_or_default();
                 *self.call_apps.lock().unwrap() = apps;
+                let session = self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone());
+                let me = self.clone();
+                crate::rt::spawn(async move {
+                    let _guard = me.recording_lock.lock().await;
+                    if session.is_none() || me.active.lock().unwrap().as_ref().map(|a| a.run_id.clone()) != session { return; }
+                    if !me.capture_args.lock().unwrap().as_ref().is_some_and(|a| a["browser"]["watch_elsewhere"] == true) { return; }
+                    let Some(mid) = me.active_meeting() else { return };
+                    let url = me.db.meeting(&mid).ok().flatten().and_then(|m| m.meeting.meeting_url);
+                    let attached = me.call_detect.lock().unwrap().attached().map(str::to_owned);
+                    let target = audio_target::native_handoff(&me.call_apps.lock().unwrap(), url.as_deref(), attached.as_deref());
+                    if let Some((name, bundle)) = target {
+                        if me.switch_capture_browser(&name, browser_prefixes(&name), false).await.is_ok() {
+                            me.call_detect.lock().unwrap().attach(&bundle);
+                        }
+                    }
+                });
             }
             Some("calendar_changed") => self.sink.emit("calendar_changed", json!({})),
             Some("helper_exited") => {
@@ -562,22 +578,31 @@ impl Core {
                 if v.get("ok").and_then(Value::as_bool).unwrap_or(false) {
                     return;
                 }
+                if !self.capture_args.lock().unwrap().as_ref()
+                    .is_some_and(|a| a["browser"]["watch_elsewhere"] == true) { return; }
                 let Some(name) = v.get("name").and_then(Value::as_str).map(str::to_string) else { return };
                 let prefixes: Vec<String> = v["bundle_prefixes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 let silent = v.get("silent_seconds").and_then(Value::as_i64).unwrap_or(0);
                 let Some(mid) = self.active.lock().unwrap().as_ref().filter(|a| a.source == Source::Helper).map(|a| a.meeting_id.clone()) else { return };
-                let from = self.settings.read().unwrap().browser.clone();
+                let Some(from) = self.current_audio_target() else { return };
                 crate::alog!("browser elsewhere: {from} silent {silent}s, {name} playing; switching");
                 let me = self.clone();
+                let session = self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone());
                 crate::rt::spawn(async move {
-                    match me.switch_capture_browser(&name, prefixes, true).await {
+                    let _guard = me.recording_lock.lock().await;
+                    if me.active.lock().unwrap().as_ref().map(|a| a.run_id.clone()) != session { return; }
+                    if !me.capture_args.lock().unwrap().as_ref()
+                        .is_some_and(|a| a["browser"]["watch_elsewhere"] == true)
+                        || me.current_audio_target().as_deref() != Some(from.as_str())
+                        || me.active_meeting().as_deref() != Some(mid.as_str()) { return; }
+                    match me.switch_capture_browser(&name, prefixes, false).await {
                         Ok(()) => {
                             *me.browser_switched_from.lock().unwrap() = Some(from.clone());
                             me.notices.raise(
                                 "browser_switched",
                                 Some(&mid),
                                 &format!("取り込むブラウザを {name} に切り替えました"),
-                                &format!("{from} から音が出ておらず、{name} が音を出していたためです。ここから {name} の音を文字起こしします（切り替えるまでの約{silent}秒の相手の声は入っていません）。設定の「取り込むブラウザ」も {name} にしました。"),
+                                &format!("{from} から音が出ておらず、{name} が音を出していたためです。ここから {name} の音を文字起こしします（切り替えるまでの約{silent}秒の相手の声は入っていません）。次回の設定は変更しません。"),
                                 &[("undo_browser_switch", &format!("{from} に戻す")), ("dismiss", "閉じる")],
                             );
                         }
@@ -640,6 +665,8 @@ impl Core {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1 << (n - 1))).await;
+        // 復旧時の start_capture も停止と直列化し、停止後の古い引数での復活を防ぐ。
+        let _guard = self.recording_lock.lock().await;
         let h = match HelperClient::spawn(&exe).await {
             Ok(h) => h,
             Err(e) => {
@@ -942,7 +969,31 @@ impl Core {
         browser_prefixes(name)
     }
 
-    /// 録音を続けたまま、取り込むブラウザを替える。設定の「取り込むブラウザ」も替える
+    /// 今回の音声対象。画像候補の選択にもこの値を使う。保存設定とは独立。
+    pub fn current_audio_target(&self) -> Option<String> {
+        let active = self.active.lock().unwrap();
+        if !active.as_ref().is_some_and(|a| a.source == Source::Helper) { return None; }
+        self.capture_args.lock().unwrap().as_ref()
+            .and_then(|a| a["audio_target"].as_str().map(str::to_string))
+    }
+
+    async fn initial_audio_target(&self, meeting_id: &str, fallback: &str) -> (String, Vec<String>) {
+        let url = self.db.meeting(meeting_id).ok().flatten().and_then(|m| m.meeting.meeting_url);
+        if let Some(h) = self.helper() {
+            if let Ok(v) = h.call("list_browsers", json!({"url": url}), Duration::from_secs(5)).await {
+                let name = v["name"].as_str().unwrap_or(fallback);
+                let prefixes = v["browsers"].as_array()
+                    .and_then(|bs| bs.iter().find(|b| b["name"] == name))
+                    .and_then(|b| b["bundle_prefixes"].as_array())
+                    .map(|ps| ps.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                    .filter(|ps| !ps.is_empty()).unwrap_or_else(|| browser_prefixes(name));
+                return (name.to_owned(), prefixes);
+            }
+        }
+        (fallback.to_string(), browser_prefixes(fallback))
+    }
+
+    /// 録音を続けたまま今回の対象だけを替える。次回の設定は変えない。
     async fn switch_capture_browser(self: &Arc<Self>, name: &str, prefixes: Vec<String>, watch_elsewhere: bool) -> Result<()> {
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していません"))?;
         let prefixes = with_meeting_apps(prefixes);
@@ -953,13 +1004,9 @@ impl Core {
         if let Some(a) = self.capture_args.lock().unwrap().as_mut() {
             a["browser"]["bundle_prefixes"] = json!(prefixes);
             a["browser"]["watch_elsewhere"] = json!(watch_elsewhere);
+            a["audio_target"] = json!(name);
         }
-        let mut s = self.get_settings();
-        if s.browser != name {
-            s.browser = name.to_string();
-            self.save_settings(s)?;
-            self.sink.emit("settings_changed", json!({}));
-        }
+        self.sink.emit("audio_target_changed", json!({"target": name}));
         crate::alog!("capture browser switched to {name} {prefixes:?} watch_elsewhere={watch_elsewhere}");
         Ok(())
     }
@@ -971,7 +1018,11 @@ impl Core {
         if name.is_empty() {
             bail!("ブラウザを選んでください");
         }
+        let session = self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone());
+        let _guard = self.recording_lock.lock().await;
+        if self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone()) != session { bail!("録音セッションが変わりました"); }
         let prefixes = self.browser_prefixes_for(name).await;
+        if prefixes.is_empty() { bail!("音声対象のアプリを特定できません"); }
         let recording = self.active.lock().unwrap().as_ref().filter(|a| a.source == Source::Helper).map(|a| a.meeting_id.clone());
         match recording {
             Some(mid) => {
@@ -990,50 +1041,78 @@ impl Core {
     }
 
     pub async fn start_transcription(self: &Arc<Self>, meeting_id: &str, engine: Option<EngineId>) -> Result<TranscriptionRun> {
+        // 呼び出し元の画面が閉じても、開始と後始末を途中でキャンセルしない。
+        let me = self.clone();
+        let mid = meeting_id.to_string();
+        crate::rt::spawn(async move {
+            let _guard = me.recording_lock.lock().await;
+            me.start_transcription_locked(&mid, engine).await
+        }).await?
+    }
+
+    async fn start_transcription_locked(self: &Arc<Self>, meeting_id: &str, engine: Option<EngineId>) -> Result<TranscriptionRun> {
+        if let Some(a) = self.active.lock().unwrap().as_ref() {
+            if a.meeting_id == meeting_id {
+                return self.db.runs(meeting_id)?.into_iter().find(|r| r.id == a.run_id).context("run");
+            }
+            bail!("別の会議で文字起こし中です。先に停止してください。");
+        }
         // 音声の確認のテスト中なら、先に止める（テストが音を受け取ってしまわないように）
         if self.audio_test.lock().unwrap().is_some() {
             self.stop_audio_test().await;
         }
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していないため、音声を取得できません"))?;
         let (run, tx, eng) = self.begin_run(meeting_id, engine, Source::Helper)?;
-        // 開始中であることを、ブラウザの一覧や音声の開始を待たずに画面へ知らせる
-        self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
-        let st = self.settings.read().unwrap().clone();
-        // 相手の音の取り込み先：会議の見張りから始めたときはそのアプリ（17.13）、ふだんは設定のブラウザ
-        let (target, prefixes, watch_elsewhere) = match self.capture_override.lock().unwrap().take() {
-            Some(o) => o,
-            None => (st.browser.clone(), vec![], true),
-        };
-        let prefixes = if prefixes.is_empty() { self.browser_prefixes_for(&target).await } else { prefixes };
-        let prefixes = with_meeting_apps(prefixes);
-        *self.browser_switched_from.lock().unwrap() = None;
-        self.mic_muted.store(false, std::sync::atomic::Ordering::SeqCst);
-        self.db.insert_track(&clock::new_id(), &run.id, TrackKind::Mic, None, None)?;
-        self.db.insert_track(&clock::new_id(), &run.id, TrackKind::Browser, Some(&target), None)?;
+        // 最初の await・navigate より先に、この Mac の録音先を確定する。
         *self.active.lock().unwrap() = Some(Active { meeting_id: meeting_id.into(), run_id: run.id.clone(), tx: tx.clone(), source: Source::Helper, engine: eng, feeder: None, _awake: crate::awake::Awake::hold() });
-        let args = json!({"mic": {"enabled": true, "device_uid": st.mic_device_uid, "voice_processing": st.voice_processing},
-                          "browser": {"enabled": true, "bundle_prefixes": prefixes, "call_prefixes": crate::detect::call_app_capture_prefixes(), "watch_elsewhere": watch_elsewhere}});
-        *self.capture_args.lock().unwrap() = Some(args.clone());
-        crate::alog!("recording start: meeting {meeting_id} run {} browser={} prefixes={:?} mic={:?} voice_processing={}", run.id, target, prefixes, st.mic_device_uid, st.voice_processing);
-        let r = helper.call("start_capture", args, Duration::from_secs(20)).await;
-        if let Err(e) = &r {
-            crate::alog!("start_capture failed: {} {}", e.kind, e.message);
-        }
-        if let Err(e) = r {
-            let _ = self.stop_transcription(meeting_id).await;
-            if e.message.contains("not authorized") || e.message.contains("denied") {
-                self.notices.raise("permission", Some(meeting_id), "音声を取るには許可が必要です", "マイクと「システムオーディオ録音」を許可してください。ブラウザの音だけを取り込み、画面は保存しません。", &[("open_privacy", "システム設定を開く"), ("dismiss", "あとで")]);
+        self.sink.emit("navigate", json!({"route": format!("#/meeting/{meeting_id}"), "fromStart": true}));
+        let result = async {
+            // 開始中であることを、ブラウザの一覧や音声の開始を待たずに画面へ知らせる
+            self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
+            let st = self.settings.read().unwrap().clone();
+            let (target, prefixes, watch_elsewhere) = match self.capture_override.lock().unwrap().take() {
+                Some((name, prefixes, _)) => (name, prefixes, false),
+                None => (String::new(), vec![], true),
+            };
+            let (target, prefixes) = if target.is_empty() { self.initial_audio_target(meeting_id, &st.browser).await } else {
+                let prefixes = if prefixes.is_empty() { self.browser_prefixes_for(&target).await } else { prefixes };
+                (target, prefixes)
+            };
+            let prefixes = with_meeting_apps(prefixes);
+            *self.browser_switched_from.lock().unwrap() = None;
+            self.mic_muted.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.db.insert_track(&clock::new_id(), &run.id, TrackKind::Mic, None, None)?;
+            self.db.insert_track(&clock::new_id(), &run.id, TrackKind::Browser, Some(&target), None)?;
+            let args = json!({"audio_target": target, "mic": {"enabled": true, "device_uid": st.mic_device_uid, "voice_processing": st.voice_processing},
+                              "browser": {"enabled": true, "bundle_prefixes": prefixes, "call_prefixes": crate::detect::call_app_capture_prefixes(), "watch_elsewhere": watch_elsewhere}});
+            *self.capture_args.lock().unwrap() = Some(args.clone());
+            crate::alog!("recording start: meeting {meeting_id} run {} browser={} prefixes={:?} mic={:?} voice_processing={}", run.id, target, prefixes, st.mic_device_uid, st.voice_processing);
+            let r = helper.call("start_capture", args, Duration::from_secs(20)).await;
+            if let Err(e) = &r {
+                crate::alog!("start_capture failed: {} {}", e.kind, e.message);
             }
-            bail!("音声の取得を開始できませんでした：{}", e.message);
+            if let Err(e) = r {
+                if e.message.contains("not authorized") || e.message.contains("denied") {
+                    self.notices.raise("permission", Some(meeting_id), "音声を取るには許可が必要です", "マイクと「システムオーディオ録音」を許可してください。ブラウザの音だけを取り込み、画面は保存しません。", &[("open_privacy", "システム設定を開く"), ("dismiss", "あとで")]);
+                }
+                bail!("音声の取得を開始できませんでした：{}", e.message);
+            }
+            self.db.set_run_state(&run.id, RunState::Running, None)?;
+            self.refresh_run_state(meeting_id, &run.id);
+            self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
+            Ok(self.db.runs(meeting_id)?.into_iter().find(|r| r.id == run.id).context("run")?)
+        }.await;
+        if result.is_err() {
+            let _ = self.stop_transcription_locked(meeting_id).await;
+            let _ = self.db.set_run_state(&run.id, RunState::Failed, None);
+            self.emit_run(meeting_id, &run.id);
         }
-        self.db.set_run_state(&run.id, RunState::Running, None)?;
-        self.refresh_run_state(meeting_id, &run.id);
-        self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
-        Ok(self.db.runs(meeting_id)?.into_iter().find(|r| r.id == run.id).context("run")?)
+        result
     }
 
     /// 試験用：WAV ファイルを系統の音声として流す。speed=0 なら待たずに流す
     pub async fn start_transcription_from_files(self: &Arc<Self>, meeting_id: &str, engine: Option<EngineId>, files: Vec<(TrackKind, PathBuf)>, speed: f64) -> Result<TranscriptionRun> {
+        let _guard = self.recording_lock.lock().await;
         let (run, tx, eng) = self.begin_run(meeting_id, engine, Source::Files)?;
         for (k, p) in &files {
             self.db.insert_track(&clock::new_id(), &run.id, *k, Some(&p.file_name().unwrap_or_default().to_string_lossy()), None)?;
@@ -1078,6 +1157,15 @@ impl Core {
     }
 
     pub async fn stop_transcription(self: &Arc<Self>, meeting_id: &str) -> Result<()> {
+        let me = self.clone();
+        let mid = meeting_id.to_string();
+        crate::rt::spawn(async move {
+            let _guard = me.recording_lock.lock().await;
+            me.stop_transcription_locked(&mid).await
+        }).await?
+    }
+
+    async fn stop_transcription_locked(self: &Arc<Self>, meeting_id: &str) -> Result<()> {
         let a = {
             let mut g = self.active.lock().unwrap();
             match g.as_ref() {
@@ -1085,6 +1173,12 @@ impl Core {
                 _ => return Ok(()),
             }
         };
+        self.capture_args.lock().unwrap().take();
+        self.capture_override.lock().unwrap().take();
+        self.browser_switched_from.lock().unwrap().take();
+        self.notices.clear("browser_switched", Some(meeting_id));
+        self.sink.emit("audio_target_changed", json!({"target": null}));
+        self.capture_target.lock().unwrap().clear();
         let _ = self.db.set_run_state(&a.run_id, RunState::Stopping, None);
         self.emit_run(meeting_id, &a.run_id);
         crate::alog!("recording stop: meeting {meeting_id} run {}", a.run_id);
@@ -1093,7 +1187,10 @@ impl Core {
         }
         if a.source == Source::Helper {
             if let Some(h) = self.helper() {
-                let _ = h.call("stop_capture", json!({}), Duration::from_secs(10)).await;
+                if h.call("stop_capture", json!({}), Duration::from_secs(10)).await.is_err() {
+                    // 停止を確認できない補助プロセスへ、次の録音を重ねない。
+                    h.kill();
+                }
             }
         }
         let (rtx, rrx) = tokio::sync::oneshot::channel();
@@ -1708,74 +1805,58 @@ impl Core {
         Ok(v["granted"].as_bool().unwrap_or(false))
     }
 
-    /// 撮れる対象（ウィンドウと画面）。画面収録の許可がなければ、そう分かる文で返す
-    pub async fn list_capture_targets(&self) -> Result<Value> {
-        match self.capture_call("list_capture_targets", json!({}), Duration::from_secs(15)).await {
-            Ok(v) => Ok(json!({"targets": v["targets"], "current": *self.capture_target.lock().unwrap()})),
-            Err(e) if e.kind == "permission" => {
-                // 許可を出したあと、古い補助プロセスのままだと撮れないことがあるので、次は起動し直す
-                *self.capture_helper.lock().await = None;
-                bail!("permission: 画面を撮るには「画面収録」の許可が要ります")
-            }
-            Err(e) => bail!("{}", e.message),
-        }
-    }
-
-    /// 撮る対象を決める（null で外す）
-    pub fn set_capture_target(&self, target: Value) {
-        *self.capture_target.lock().unwrap() = if target.is_null() { None } else { Some(target) };
-    }
-
-    /// いま撮る。対象が決まっていなければ "no_target:" で始まる誤りを返す（画面で選ぶ画面を出す）
-    /// 17.28 / 17.30 撮る対象を自動で選ぶ：見張りで見つけた会議アプリ → ほかの会議アプリ → 会議らしい題名のブラウザ → ブラウザ。
-    /// 同じアプリの中では、会議の画面らしい題名（Zoom ミーティング・会議の名前 | Microsoft Teams）を、ホーム・本体の画面より先にする。
-    /// 自動で選んだものは覚えず（auto: true）、押すたびに選び直す（会議の画面があとから開いても、そちらを撮る）
-    async fn auto_capture_target(&self) -> Option<Value> {
-        use crate::detect::{classify, meeting_window_score, Tier};
-        let v = self.capture_call("list_capture_targets", json!({}), Duration::from_secs(15)).await.ok()?;
-        let list = v["targets"].as_array()?.clone();
-        // 一覧は、前に出ている・大きいものから
-        let wins: Vec<&Value> = list.iter().filter(|t| t["kind"] == "window").collect();
-        let bundle = |t: &Value| t["bundleId"].as_str().unwrap_or("").to_string();
-        let class = |t: &Value| classify(&bundle(t), t["app"].as_str().unwrap_or(""));
-        let title = |t: &Value| t["title"].as_str().unwrap_or("").to_string();
-        let on = |t: &Value| t["onScreen"].as_bool().unwrap_or(false);
-        // いちばん会議の画面らしいもの。同じなら前に出ているもの（一覧の順）
-        let best = |cands: Vec<&Value>| -> Option<Value> {
-            cands
-                .into_iter()
-                .enumerate()
-                .max_by_key(|(i, t)| (meeting_window_score(&class(t).key, &title(t)), on(t), -(*i as i64)))
-                .map(|(_, t)| t.clone())
+    /// 一覧の失敗を「候補なし」に変換しない。
+    pub async fn list_capture_targets(&self, meeting_id: &str) -> Result<Value> {
+        self.db.meeting(meeting_id)?.context("会議が見つかりません")?;
+        let generation = {
+            let mut s = self.capture_target.lock().unwrap();
+            s.scope(meeting_id);
+            s.generation
         };
-        let attached = self.call_detect.lock().unwrap().attached().map(str::to_string);
-        let pick = attached
-            .and_then(|a| best(wins.iter().filter(|t| bundle(t) == a).copied().collect()))
-            .or_else(|| best(wins.iter().filter(|t| class(t).tier == Tier::Meeting).copied().collect()))
-            .or_else(|| {
-                let words = ["Meet", "Zoom", "Teams", "Webex", "会議", "ミーティング"];
-                wins.iter().find(|t| on(t) && class(t).tier == Tier::Browser && words.iter().any(|w| title(t).contains(w))).map(|t| (*t).clone())
-            })
-            .or_else(|| wins.iter().find(|t| on(t) && class(t).tier == Tier::Browser).map(|t| (*t).clone()))?;
-        let mut t = pick;
-        t["auto"] = json!(true);
-        crate::alog!("capture: auto target {} {:?}", t["app"], t["title"]);
-        *self.capture_target.lock().unwrap() = Some(t.clone());
-        Some(t)
+        let v = self.capture_call("list_capture_targets", json!({}), Duration::from_secs(15)).await
+            .map_err(|e| anyhow!("{}: 撮影対象の一覧を取得できませんでした", e.kind))?;
+        let list = v["targets"].as_array().context("撮影対象の一覧が不正です")?;
+        let mut s = self.capture_target.lock().unwrap();
+        if s.generation != generation { bail!("no_target: 会議または撮影対象が変更されました"); }
+        s.reconcile(list);
+        Ok(json!({"targets": list, "current": s.target}))
+    }
+
+    pub fn set_capture_target(&self, meeting_id: &str, mut target: Value) -> Result<()> {
+        self.db.meeting(meeting_id)?.context("会議が見つかりません")?;
+        if !target.is_null() && (!(target["kind"] == "window" || target["kind"] == "display") || target["id"].as_u64().is_none()) {
+            bail!("撮影対象が不正です");
+        }
+        let mut s = self.capture_target.lock().unwrap();
+        s.scope(meeting_id);
+        if !target.is_null() { target["auto"] = json!(false); }
+        s.target = if target.is_null() { None } else { Some(target) };
+        s.needs_pick = false;
+        s.generation += 1;
+        Ok(())
     }
 
     pub async fn capture_now(self: &Arc<Self>, meeting_id: &str) -> Result<Value> {
-        let cur = self.capture_target.lock().unwrap().clone();
-        let target = match cur {
-            // 自分で選んだもの
-            Some(t) if t["auto"] != json!(true) => t,
-            // まだ選んでいない・自動で選んだもの：押すたびに選び直す（選び直せなければ、前に自動で選んだもの）
-            prev => match self.auto_capture_target().await {
-                Some(t) => t,
-                None => prev.ok_or_else(|| anyhow!("no_target: 撮る対象（ウィンドウ）を選んでください"))?,
-            },
-        };
         let m = self.db.meeting(meeting_id)?.context("会議が見つかりません")?;
+        let v = self.list_capture_targets(meeting_id).await?;
+        let list = v["targets"].as_array().context("撮影対象の一覧が不正です")?;
+        let (cur, needs_pick, generation) = {
+            let s = self.capture_target.lock().unwrap();
+            (s.target.clone(), s.needs_pick, s.generation)
+        };
+        if needs_pick { bail!("no_target: 指定した窓が見つかりません。対象を選び直してください"); }
+        let mut target = match cur {
+            Some(t) if t["auto"] != true => list.iter().find(|w| still_capture::same_window(&t, w)).cloned()
+                .context("no_target: 対象を選び直してください")?,
+            _ => {
+                let audio = self.current_audio_target();
+                let attached = self.call_detect.lock().unwrap().attached().map(str::to_owned);
+                let mut t = still_capture::select(list, audio.as_deref(), attached.as_deref(), m.meeting.meeting_url.as_deref())
+                    .context("no_target: 今回の会議のウィンドウを選んでください")?;
+                t["auto"] = json!(true);
+                t
+            }
+        };
         let t0 = chrono::DateTime::parse_from_rfc3339(&m.meeting.started_at)?;
         let ms = (chrono::Utc::now() - t0.with_timezone(&chrono::Utc)).num_milliseconds().max(0);
         let id = clock::new_id();
@@ -1792,17 +1873,21 @@ impl Core {
                 bail!("permission: 画面を撮るには「画面収録」の許可が要ります")
             }
             Err(e) if e.kind == "gone" => {
-                *self.capture_target.lock().unwrap() = None;
-                // 17.28 ウィンドウが閉じた：別の会議のウィンドウを選び直して、1 回だけ撮り直す
-                if let Some(t2) = self.auto_capture_target().await {
-                    if t2["id"] != target["id"] {
-                        return Box::pin(self.capture_now(meeting_id)).await;
-                    }
+                let mut s = self.capture_target.lock().unwrap();
+                if s.generation == generation {
+                    s.target = None;
+                    s.needs_pick = true;
                 }
                 bail!("no_target: {}", e.message)
             }
             Err(e) => bail!("{}", e.message),
         };
+        if r["app"].is_string() { target["app"] = r["app"].clone(); }
+        if r["title"].is_string() { target["title"] = r["title"].clone(); }
+        {
+            let mut s = self.capture_target.lock().unwrap();
+            if s.generation == generation { s.target = Some(target.clone()); }
+        }
         let source = format!("{}{}", target["app"].as_str().unwrap_or(""), target["title"].as_str().filter(|t| !t.is_empty()).map(|t| format!("：{t}")).unwrap_or_default());
         let item = json!({"id": id, "ms": ms, "file": file, "width": r["width"], "height": r["height"], "source": source, "uploaded": false});
         let mut list = self.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).and_then(|e| e.get("captures").and_then(Value::as_array).cloned()).unwrap_or_default();
@@ -2271,6 +2356,10 @@ impl Core {
                 }
             }
             "undo_browser_switch" => {
+                let session = self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone());
+                let _guard = self.recording_lock.lock().await;
+                if session.is_none() || self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone()) != session
+                    || meeting.as_deref() != self.active_meeting().as_deref() { return Ok(()); }
                 let from = self.browser_switched_from.lock().unwrap().take();
                 if let Some(from) = from {
                     let prefixes = self.browser_prefixes_for(&from).await;
@@ -2648,11 +2737,56 @@ impl Core {
         let browser = self.settings.read().unwrap().browser.clone();
         match self.helper() {
             Some(h) => match h.call("find_meeting_url", json!({"browser": browser}), Duration::from_secs(15)).await {
-                Ok(v) => json!({"url": v["url"], "title": v["title"], "reason": v.get("reason").cloned().unwrap_or(Value::Null)}),
+                Ok(v) => json!({"url": v["url"], "title": v["title"], "browser": browser, "reason": v.get("reason").cloned().unwrap_or(Value::Null)}),
                 Err(e) => json!({"url": null, "title": null, "reason": e.message}),
             },
             None => json!({"url": null, "title": null, "reason": "helper not running"}),
         }
+    }
+
+    /// 録音中の別予定へ画面だけが移るのを防ぐ。開催回は日時も含める。
+    fn event_recording_key(ev: &CalendarEvent) -> String {
+        json!([ev.calendar_id, ev.uid, ev.id, ev.start, ev.end]).to_string()
+    }
+
+    fn remember_event_recording(&self, ev: &CalendarEvent, mid: &str) {
+        self.event_recordings.lock().unwrap().insert(Self::event_recording_key(ev), mid.into());
+    }
+
+    fn existing_event_recording(&self, ev: &CalendarEvent) -> Result<Option<Meeting>> {
+        let mid = self.event_recordings.lock().unwrap().get(&Self::event_recording_key(ev)).cloned();
+        if let Some(active) = self.active_meeting() {
+            if mid.as_deref() != Some(active.as_str()) {
+                bail!("別の会議で文字起こし中です。先に停止してください。");
+            }
+        }
+        match mid {
+            Some(mid) => Ok(self.db.meeting(&mid)?.map(|m| m.meeting)),
+            None => Ok(None),
+        }
+    }
+
+    fn event_recording_needs_start(&self, mid: &str) -> Result<bool> {
+        if self.active_meeting().is_some() {
+            return Ok(false);
+        }
+        let runs = self.db.runs(mid)?;
+        Ok(runs.is_empty() || runs.iter().all(|r| r.state == RunState::Failed))
+    }
+
+    /// ショートカットの作成も、予定開始と同じ排他内で行う。
+    pub async fn start_quick_recording(self: &Arc<Self>) -> Result<Meeting> {
+        let me = self.clone();
+        crate::rt::spawn(async move {
+            let _guard = me.recording_lock.lock().await;
+            if let Some(mid) = me.active_meeting() {
+                me.sink.emit("navigate", json!({"route": format!("#/meeting/{mid}"), "fromStart": true}));
+                return me.db.meeting(&mid)?.map(|m| m.meeting).context("meeting");
+            }
+            let m = me.create_meeting(None, None)?;
+            me.start_transcription_locked(&m.id, None).await?;
+            Ok(m)
+        }).await?
     }
 
     /// 予定から会議を作り、指定どおり文字起こし・ボットを始める
@@ -2663,30 +2797,48 @@ impl Core {
     /// 画面が持っている予定（given）からも始められる。カレンダーの画面の予定は、これから 12 時間の予定の控えにないことがある
     /// （明日以降の予定・設定の「カレンダー」がオフで Google と直接つないでいるとき）
     pub async fn start_from_event_with(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>) -> Result<Meeting> {
-        let mut ev = self.events_cache.lock().unwrap().get(event_id).cloned();
-        if ev.is_none() {
-            if let Some(g) = given.filter(|g| g.id == event_id && !g.id.is_empty()) {
-                self.events_cache.lock().unwrap().insert(g.id.clone(), g.clone());
-                ev = Some(g);
-            }
-        }
+        let me = self.clone();
+        let event_id = event_id.to_string();
+        crate::rt::spawn(async move {
+            me.start_from_event_inner(&event_id, transcribe, bot, given).await
+        }).await?
+    }
+
+    async fn start_from_event_inner(self: &Arc<Self>, event_id: &str, transcribe: bool, bot: bool, given: Option<CalendarEvent>) -> Result<Meeting> {
+        let mut ev = given.filter(|g| g.id == event_id && !g.id.is_empty())
+            .or_else(|| self.events_cache.lock().unwrap().get(event_id).cloned());
         if ev.is_none() {
             self.list_upcoming_events().await;
             ev = self.events_cache.lock().unwrap().get(event_id).cloned();
         }
         let ev = ev.ok_or_else(|| anyhow!("予定が見つかりません"))?;
-        let m = self.create_meeting(Some(&ev.title), ev.url.as_deref())?;
+        let guard = self.recording_lock.lock().await;
+        let m = match self.existing_event_recording(&ev)? {
+            Some(m) if !transcribe || !self.event_recording_needs_start(&m.id)? => {
+                self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id), "fromStart": true}));
+                return Ok(m);
+            }
+            Some(m) => m, // 失敗からの再試行も、会議を追加せず同じ ID を使う。
+            None => self.create_meeting(Some(&ev.title), ev.url.as_deref())?,
+        };
+        self.remember_event_recording(&ev, &m.id);
         self.attach_attendees(&m.id, &ev.attendees);
         self.link_event(&m.id, &ev);
         // 会議の画面へ先に移す。音声の開始（最大 20 秒）や議題の取り寄せ（通信）を待つと、
         // 会議に入ったあとも元の画面のままに見える
-        self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id)}));
+        if !transcribe {
+            self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id), "fromStart": true}));
+        }
         let mut errs: Vec<String> = vec![];
         if transcribe {
-            if let Err(e) = self.start_transcription(&m.id, None).await {
+            if let Err(e) = self.start_transcription_locked(&m.id, None).await {
+                if self.db.runs(&m.id)?.is_empty() {
+                    self.sink.emit("navigate", json!({"route": format!("#/meeting/{}", m.id), "fromStart": true}));
+                }
                 errs.push(format!("文字起こし：{e:#}"));
             }
         }
+        drop(guard);
         if bot {
             match &ev.url {
                 Some(u) => {
@@ -2997,12 +3149,12 @@ impl Core {
         let h = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが動いていません"))?;
         *self.audio_test.lock().unwrap() = Some(AudioTest { mic: Default::default(), last_emit: std::time::Instant::now(), levels: (0.0, 0.0), heard: (0.0, 0.0) });
         let st = self.get_settings();
-        let prefixes = browser_prefixes(&st.browser);
+        let prefixes = with_meeting_apps(self.browser_prefixes_for(&st.browser).await);
         let r = h
             .call(
                 "start_capture",
                 json!({"mic": {"enabled": true, "device_uid": st.mic_device_uid, "voice_processing": st.voice_processing},
-                       "browser": {"enabled": true, "bundle_prefixes": prefixes}}),
+                       "browser": {"enabled": true, "bundle_prefixes": prefixes, "call_prefixes": crate::detect::call_app_capture_prefixes(), "watch_elsewhere": false}}),
                 Duration::from_secs(20),
             )
             .await;
@@ -3246,4 +3398,303 @@ fn same_meeting_url(u: &str) -> String {
     let u = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).unwrap_or(&u).to_string();
     let u = u.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_string();
     u
+}
+
+#[cfg(test)]
+mod meeting_start_tests {
+    use super::*;
+    use crate::events::RecordingSink;
+
+    // Core::start を通さず、バックグラウンド通信・検知・実ヘルパーを起動しない。
+    pub(super) fn isolated_core(dir: &Path, sink: Sink) -> Arc<Core> {
+        crate::rt::remember_current();
+        let db = Db::open(&dir.join("test.db")).unwrap();
+        let settings = Arc::new(RwLock::new(Settings::default()));
+        let notices = Notices::new(sink.clone());
+        let queue = Queue::new(db.clone(), sink.clone(), notices.clone(), settings.clone());
+        let core = Arc::new(Core {
+            db,
+            data_dir: dir.to_path_buf(),
+            settings,
+            sink,
+            notices,
+            queue: queue.clone(),
+            secrets: Secrets::files(dir.join("secrets")),
+            helper: RwLock::new(None),
+            helper_exe: None,
+            helper_restarts: Mutex::new(vec![]),
+            stall_pending: std::sync::atomic::AtomicBool::new(false),
+            stall_kill: std::sync::atomic::AtomicBool::new(false),
+            capture_helper: tokio::sync::Mutex::new(None),
+            capture_args: Mutex::new(None),
+            browser_switched_from: Mutex::new(None),
+            naming_sweep: std::sync::atomic::AtomicBool::new(false),
+            issue_runs: Mutex::new(Default::default()),
+            capture_target: Mutex::new(still_capture::CaptureSelection::default()),
+            device_id: "test-device".into(),
+            mic_muted: std::sync::atomic::AtomicBool::new(false),
+            account_write: std::sync::atomic::AtomicBool::new(false),
+            active: Mutex::new(None),
+            recording_lock: tokio::sync::Mutex::new(()),
+            event_recordings: Mutex::new(std::collections::HashMap::new()),
+            bot: RwLock::new(None),
+            bot_task: Mutex::new(None),
+            downloading: Default::default(),
+            events_cache: Default::default(),
+            notified: Default::default(),
+            detector: session::default_detector,
+            vad: VadConfig::default(),
+            sync_status: Mutex::new(SyncStatus { state: "off".into(), ..Default::default() }),
+            sync_kick: tokio::sync::Notify::new(),
+            sync_lock: tokio::sync::Mutex::new(()),
+            live_pushed: Mutex::new(None),
+            fetching_audio: Default::default(),
+            server_openai: RwLock::new(false),
+            hints: Arc::new(RwLock::new(vec![])),
+            summarizing: Default::default(),
+            finalizing: Default::default(),
+            audio_test: Mutex::new(None),
+            call_detect: Mutex::new(crate::detect::Detector::new()),
+            call_apps: Mutex::new(vec![]),
+            call_prompt: Mutex::new(None),
+            capture_override: Mutex::new(None),
+            t0: std::time::Instant::now(),
+            term_fixing: Default::default(),
+            prep_lock: Mutex::new(()),
+            google_upcoming: Mutex::new(None),
+            google_has_accounts: Mutex::new(None),
+        });
+        core.queue.set_engine(EngineId::Mac, Some(Arc::new(crate::engine::FakeEngine {
+            f: Box::new(|_| unreachable!("no audio in lifecycle tests")),
+        })));
+        core
+    }
+
+    fn event() -> CalendarEvent {
+        CalendarEvent { id: "test-event".into(), title: "synthetic".into(),
+            start: "2026-12-12T01:00:00Z".into(), end: "2026-12-12T02:00:00Z".into(),
+            url: None, calendar: None, calendar_id: None, uid: None, attendees: vec![] }
+    }
+
+    // JSON の応答だけを返す模擬プロセス。音声・画面・ネットの API は使わない。
+    pub(super) async fn helper(dir: &Path) -> Arc<HelperClient> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-helper");
+        std::fs::write(&path, r##"#!/usr/bin/env python3
+import json, sys, time, threading
+from pathlib import Path
+root = Path(__file__).parent
+print(json.dumps({'t': 'ready'}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    cmd = req['cmd']
+    with (root / 'commands').open('a') as log:
+        log.write(cmd + '\n')
+    if cmd == 'list_browsers':
+        while not (root / 'release').exists():
+            time.sleep(0.01)
+    resp = {'t': 'ack', 'id': req['id']}
+    if cmd == 'start_capture' and (root / 'fail').exists():
+        resp.update(t='error', kind='test', message='synthetic failure')
+    if cmd == 'start_capture' and (root / 'block_start').exists():
+        def finish(reply):
+            while not (root / 'release_start').exists():
+                time.sleep(0.01)
+            print(json.dumps(reply), flush=True)
+        threading.Thread(target=finish, args=(resp,), daemon=True).start()
+        continue
+    print(json.dumps(resp), flush=True)
+"##).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        HelperClient::spawn(&path).await.unwrap()
+    }
+
+    pub(super) async fn wait_for_browser(dir: &Path) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if std::fs::read_to_string(dir.join("commands")).unwrap_or_default().contains("list_browsers") { break; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_event_starts_are_local_before_browser_and_create_one_meeting() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = RecordingSink::default();
+        let core = isolated_core(dir.path(), Arc::new(sink.clone()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        let ev = event();
+        core.cache_event(ev.clone());
+        let c = core.clone();
+        let first = tokio::spawn(async move { c.start_from_event("test-event", true, false).await.unwrap() });
+        wait_for_browser(dir.path()).await;
+        let mid = core.active_meeting().expect("local ownership during browser wait");
+        assert_eq!(sink.named("navigate")[0]["fromStart"], true);
+        assert_eq!(sink.named("navigate")[0]["route"], format!("#/meeting/{mid}"));
+        let c = core.clone();
+        let second = tokio::spawn(async move { c.start_from_event("test-event", true, false).await.unwrap() });
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        assert_eq!(first.await.unwrap().id, mid);
+        assert_eq!(second.await.unwrap().id, mid);
+        assert_eq!(core.db.runs(&mid).unwrap().len(), 1);
+        let mut other = ev.clone();
+        other.id = "other".into();
+        assert!(core.start_from_event_with("other", true, false, Some(other)).await.is_err());
+        assert_eq!(core.active_meeting(), Some(mid.clone()));
+        assert_eq!(core.db.meetings_with_status(MeetingStatus::Active).unwrap().len(), 1);
+        core.stop_transcription(&mid).await.unwrap();
+        assert_eq!(core.start_from_event("test-event", true, false).await.unwrap().id, mid);
+        assert!(core.active_meeting().is_none());
+        let commands = std::fs::read_to_string(dir.path().join("commands")).unwrap();
+        assert_eq!(commands.lines().filter(|s| *s == "start_capture").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_during_browser_wait_survives_caller_cancellation_without_resurrection() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        let m = core.create_meeting(None, None).unwrap();
+        let mid = m.id.clone();
+        let c = core.clone();
+        let start = tokio::spawn(async move { c.start_transcription(&mid, None).await });
+        wait_for_browser(dir.path()).await;
+        start.abort(); // 所有タスクは開始・後始末を最後まで処理する
+        let c = core.clone();
+        let mid = m.id.clone();
+        let stop = tokio::spawn(async move { c.stop_transcription(&mid).await.unwrap() });
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        stop.await.unwrap();
+        assert!(core.active_meeting().is_none());
+        assert!(core.capture_args.lock().unwrap().is_none());
+        let runs = core.db.runs(&m.id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, RunState::Stopped);
+        let commands = std::fs::read_to_string(dir.path().join("commands")).unwrap();
+        assert_eq!(commands.lines().collect::<Vec<_>>(), vec!["list_browsers", "start_capture", "stop_capture"]);
+    }
+
+    #[tokio::test]
+    async fn failed_start_cleans_up_and_releases_lock_for_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        std::fs::write(dir.path().join("fail"), "").unwrap();
+        let m = core.create_meeting(None, None).unwrap();
+        assert!(core.start_transcription(&m.id, None).await.is_err());
+        assert!(core.active_meeting().is_none());
+        assert!(core.capture_args.lock().unwrap().is_none());
+        std::fs::remove_file(dir.path().join("fail")).unwrap();
+        core.start_transcription(&m.id, None).await.unwrap();
+        assert_eq!(core.db.runs(&m.id).unwrap().len(), 2);
+        core.stop_transcription(&m.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_retry_after_missing_helper_or_capture_failure_keeps_meeting_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = RecordingSink::default();
+        let core = isolated_core(dir.path(), Arc::new(sink.clone()));
+        core.cache_event(event());
+        let first = core.start_from_event("test-event", true, false).await.unwrap();
+        assert!(core.active_meeting().is_none());
+        assert_eq!(sink.named("navigate")[0]["fromStart"], true);
+        assert_eq!(sink.named("navigate")[0]["route"], format!("#/meeting/{}", first.id));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        std::fs::write(dir.path().join("fail"), "").unwrap();
+        let retry = core.start_from_event("test-event", true, false).await.unwrap();
+        assert_eq!(retry.id, first.id);
+        assert_eq!(sink.named("navigate").len(), 2, "capture failure must not resend navigate");
+        assert!(sink.named("navigate").iter().all(|v| v["fromStart"] == true));
+        assert!(core.active_meeting().is_none());
+        assert_eq!(core.db.runs(&first.id).unwrap()[0].state, RunState::Failed);
+        std::fs::remove_file(dir.path().join("fail")).unwrap();
+        assert_eq!(core.start_from_event("test-event", true, false).await.unwrap().id, first.id);
+        assert_eq!(core.active_meeting(), Some(first.id.clone()));
+        core.stop_transcription(&first.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn quick_start_and_direct_start_reuse_active_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let (a, b) = tokio::join!(core.start_quick_recording(), core.start_quick_recording());
+        let a = a.unwrap();
+        assert_eq!(a.id, b.unwrap().id);
+        core.start_transcription(&a.id, None).await.unwrap();
+        assert_eq!(core.db.runs(&a.id).unwrap().len(), 1);
+        assert_eq!(core.db.meetings_with_status(MeetingStatus::Active).unwrap().len(), 1);
+        core.stop_transcription(&a.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_manual_switch_cannot_restart_stopped_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let m = core.start_quick_recording().await.unwrap();
+        let guard = core.recording_lock.lock().await;
+        let c = core.clone();
+        let stop = tokio::spawn(async move { c.stop_transcription(&m.id).await.unwrap() });
+        tokio::task::yield_now().await;
+        let c = core.clone();
+        let switch = tokio::spawn(async move { c.choose_capture_browser("Microsoft Edge").await });
+        tokio::task::yield_now().await;
+        drop(guard);
+        stop.await.unwrap();
+        assert!(switch.await.unwrap().is_err());
+        assert!(core.active_meeting().is_none());
+        let commands = std::fs::read_to_string(dir.path().join("commands")).unwrap();
+        assert!(!commands.lines().any(|s| s == "switch_browser"));
+        assert_eq!(core.get_settings().browser, "Google Chrome");
+    }
+
+    #[tokio::test]
+    async fn helper_recovery_cannot_finish_start_after_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        let h = helper(dir.path()).await;
+        Arc::get_mut(&mut core).unwrap().helper_exe = Some(dir.path().join("fake-helper"));
+        *core.helper.write().unwrap() = Some(h);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let m = core.start_quick_recording().await.unwrap();
+        std::fs::write(dir.path().join("block_start"), "").unwrap();
+        let c = core.clone();
+        let recovery = tokio::spawn(async move { c.restart_helper().await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let commands = std::fs::read_to_string(dir.path().join("commands")).unwrap();
+                if commands.lines().filter(|s| *s == "start_capture").count() == 2 { break; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        let c = core.clone();
+        let mid = m.id.clone();
+        let stop = tokio::spawn(async move { c.stop_transcription(&mid).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stop.is_finished(), "stop must wait for the recovery start acknowledgement");
+        std::fs::write(dir.path().join("release_start"), "").unwrap();
+        recovery.await.unwrap();
+        stop.await.unwrap();
+        assert!(core.active_meeting().is_none());
+        assert!(core.capture_args.lock().unwrap().is_none());
+        assert_eq!(core.db.runs(&m.id).unwrap()[0].state, RunState::Stopped);
+    }
+
+    #[test]
+    fn recurring_event_keys_include_occurrence_and_calendar() {
+        let a = event();
+        let mut b = a.clone();
+        b.start = "2026-12-13T01:00:00Z".into();
+        assert_ne!(Core::event_recording_key(&a), Core::event_recording_key(&b));
+        b = a.clone();
+        b.calendar_id = Some("another-calendar".into());
+        assert_ne!(Core::event_recording_key(&a), Core::event_recording_key(&b));
+    }
 }

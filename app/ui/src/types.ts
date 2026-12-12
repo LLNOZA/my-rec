@@ -398,6 +398,7 @@ export interface Usage {
 }
 /** find_meeting_url の戻り値 */
 export interface FoundUrl {
+  browser?: string;
   url: string | null;
   title: string | null;
   reason?: string;
@@ -471,7 +472,7 @@ export interface EventMap {
   /** 16章：新しい版の確認・入れ替えの状態 */
   update_state: UpdateState;
   /** 6.2：コアがショートカットや通知から画面を移す */
-  navigate: { route: string; focus?: "bot" | "url" };
+  navigate: { route: string; focus?: "bot" | "url"; fromStart?: boolean };
   call_prompt: CallPrompt | null;
   calendar_changed: Record<string, never>;
   terms_fixed: { meetingId: string; batch: string; count: number; pairs: { from: string; to: string }[] };
@@ -480,6 +481,7 @@ export interface EventMap {
   /** 7.5：クラウド同期の状態が変わった */
   sync_state: SyncStatus;
   /** 10章：音声の確認の音量（0〜1） */
+  audio_target_changed: { target: string | null };
   audio_test: { mic: number; browser: number };
   /** 10章：音声の確認で、取り込みの状態が変わった */
   audio_test_track: { track: "mic" | "browser"; state: "running" | "failed" | "stopped"; detail: string | null };

@@ -21,7 +21,7 @@ enum CaptureTargets {
         var windows: [[String: Any]] = []
         for w in content.windows {
             guard let app = w.owningApplication, app.processID != me, !skip.contains(app.bundleIdentifier) else { continue }
-            guard w.windowLayer == 0, w.frame.width >= 240, w.frame.height >= 160 else { continue }
+            guard w.isOnScreen, w.windowLayer == 0, w.frame.width >= 240, w.frame.height >= 160 else { continue }
             windows.append([
                 "kind": "window",
                 "id": Int(w.windowID),
@@ -60,7 +60,7 @@ enum CaptureTargets {
             guard let d = display else { throw HelperError(kind: "gone", message: "その画面が見つかりません") }
             w = d.width; h = d.height
         } else {
-            guard let win = window else { throw HelperError(kind: "gone", message: "そのウィンドウが閉じられました。撮る対象を選び直してください") }
+            guard let win = window, win.isOnScreen else { throw HelperError(kind: "gone", message: "そのウィンドウが閉じられました。撮る対象を選び直してください") }
             w = Int(win.frame.width); h = Int(win.frame.height)
         }
         // 撮る条件（フィルター）はメインスレッドで作る（ウィンドウサーバーとのやり取りがあるため）
@@ -91,6 +91,11 @@ enum CaptureTargets {
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw HelperError.fatal("cannot write \(path)") }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-        return ["width": image.width, "height": image.height, "bytes": size]
+        var result: [String: Any] = ["width": image.width, "height": image.height, "bytes": size]
+        if let win = window {
+            result["app"] = win.owningApplication?.applicationName ?? ""
+            result["title"] = win.title ?? ""
+        }
+        return result
     }
 }

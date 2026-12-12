@@ -1,3 +1,4 @@
+import { meetingStart } from "../meetingStart";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasAny, matchRanges, norm, terms } from "../searchText";
 import { api, errorMessage, isWeb, on } from "../api";
@@ -5,7 +6,7 @@ import { canShareTab } from "../capture/capture";
 import { getRecMode, setRecMode, type RecMode } from "../recmode";
 import type { EngineId, MeetingSummary } from "../types";
 import { fmtShort } from "../format";
-import { navigate, openMeeting } from "../router";
+import { openMeeting } from "../router";
 import { Sparkle } from "../components/Sparkle";
 import { TodayEvents } from "../components/TodayEvents";
 import { useConsent } from "../components/Consent";
@@ -270,17 +271,18 @@ export function Home({ focusUrl = null, onFocused }: Props) {
   };
 
   const startTranscription = async () => {
-    if (!(await askConsent())) return;
     setBusy("tr");
     setError(null);
-    let created: string | null = null;
     try {
-      const m = await api.createMeeting(title.trim(), url.trim());
-      created = m.id;
-      await api.startTranscription(m.id, isWeb ? "openai" : engine);
-      navigate({ name: "meeting", id: m.id });
+      await meetingStart.run(async () => {
+        const local = await api.webLiveMeeting();
+        if (local) return { id: local };
+        if (!(await askConsent())) return null;
+        const m = await api.createMeeting(title.trim(), url.trim());
+        await api.startTranscription(m.id, isWeb ? "openai" : engine);
+        return m;
+      });
     } catch (e) {
-      if (created) await api.deleteMeeting(created).catch(() => {});
       setError(`文字起こしを開始できませんでした：${errorMessage(e)}`);
     } finally {
       setBusy(null);
@@ -296,15 +298,13 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     setUrlError(null);
     setBusy("bot");
     setError(null);
-    let created: string | null = null;
     try {
-      const m = await api.createMeeting(title.trim(), url.trim());
-      created = m.id;
-      await api.callBot(m.id, url.trim());
-      navigate({ name: "meeting", id: m.id });
+      await meetingStart.run(async () => {
+        const m = await api.createMeeting(title.trim(), url.trim());
+        await api.callBot(m.id, url.trim());
+        return m;
+      });
     } catch (e) {
-      // 呼べなかったら、そのために作った空の会議は残さない
-      if (created) await api.deleteMeeting(created).catch(() => {});
       setError(`録音ボットを呼べませんでした：${errorMessage(e)}`);
     } finally {
       setBusy(null);
