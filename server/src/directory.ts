@@ -29,6 +29,16 @@ export const DIRECTORY_SCHEMA = `
     user_id TEXT NOT NULL, email TEXT NOT NULL, person_id TEXT NOT NULL, PRIMARY KEY (user_id, email)
   );
   CREATE INDEX IF NOT EXISTS dir_person_emails_p ON dir_person_emails(person_id);
+  CREATE TABLE IF NOT EXISTS dir_event_links (
+    user_id TEXT NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, ref_id TEXT NOT NULL,
+    source TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, event_key, kind, ref_id)
+  );
+  CREATE INDEX IF NOT EXISTS dir_event_links_ref ON dir_event_links(user_id, kind, ref_id);
+  CREATE TABLE IF NOT EXISTS dir_meeting_events (
+    user_id TEXT NOT NULL, meeting_id TEXT NOT NULL, event_key TEXT,
+    PRIMARY KEY (user_id, meeting_id)
+  );
+  CREATE INDEX IF NOT EXISTS dir_meeting_events_event ON dir_meeting_events(user_id, event_key);
   CREATE TABLE IF NOT EXISTS dir_meeting_people (
     user_id TEXT NOT NULL, meeting_id TEXT NOT NULL, person_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, meeting_id, person_id)
@@ -61,6 +71,8 @@ export const DIRECTORY_SCHEMA = `
 
 /** 行ごとに「変える前」を控える表と、その主キー */
 const KEYS = {
+  dir_meeting_events: ["user_id", "meeting_id"],
+  dir_event_links: ["user_id", "event_key", "kind", "ref_id"],
   dir_profiles: ["user_id", "kind", "ref_id", "field"],
   dir_companies: ["id"],
   dir_company_domains: ["user_id", "domain"],
@@ -79,7 +91,7 @@ const NOTE_MAX = 2000;
 const LOG_KEEP = 3000;
 /** これまでの会議を目録に入れるのは、1 回の呼び出しでここまで（残りは次の呼び出しで） */
 const INDEX_BATCH = 150;
-const WRITE_METHODS = ["createCompany", "updateCompany", "mergeCompanies", "deleteCompany", "createPerson", "updatePerson", "setPeopleCompany", "mergePeople", "deletePerson", "linkMeeting", "unlinkMeeting", "setReviewed", "undo"] as const;
+const WRITE_METHODS = ["createCompany", "updateCompany", "mergeCompanies", "deleteCompany", "createPerson", "updatePerson", "setPeopleCompany", "mergePeople", "deletePerson", "linkMeeting", "unlinkMeeting", "changeEventLinks", "setReviewed", "undo"] as const;
 const sameRow = (a: Row | null, b: Row | null): boolean => {
   if (!a || !b) return a === b || (!a && !b);
   const ka = Object.keys(a);
@@ -254,6 +266,24 @@ function idList(v: unknown, what: string, max = 200): string[] {
   return out;
 }
 
+// 予定からの開始も後付けも、同期文書の calendarEvent を使う。件名・URL・録音時刻では結ばない。
+function eventKey(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const e = value as Record<string, unknown>;
+  const field = (x: unknown) => typeof x === "string" && x.length <= 1024 ? x.trim() : "";
+  const uid = field(e.uid), id = field(e.id), calendar = field(e.calendarId), start = field(e.start);
+  if (e.detached || (!uid && (!id || !calendar)) || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?)?$/.test(start)) return null;
+  // Google の終日はオフセットなしの 00:00。サーバーのタイムゾーンに依存させない。
+  const time = Date.parse(start.length > 10 && !/(Z|[+-]\d\d:\d\d)$/.test(start) ? start + "Z" : start);
+  if (!Number.isFinite(time)) return null;
+  return JSON.stringify(uid ? ["uid", uid, time] : ["id", calendar, id, time]);
+}
+function requireEventKey(event: unknown) {
+  const key = eventKey(event);
+  if (!key) throw bad("予定の uid（なければ calendarId と id）と開始日時が必要です");
+  return key;
+}
+
 export class Directory {
   private db: SqlDb;
   private userId: string;
@@ -367,6 +397,17 @@ export class Directory {
   }
 
   /** 画面・一覧のための全体像（会社・人・会議ごとのひもづけ）。件数は多くても数千なので、まとめて読んで数える */
+  private moveEventLinks(tx: Tx, kind: "person" | "company", ref: string, into?: string) {
+    const u = this.userId;
+    for (const row of this.db.prepare("SELECT * FROM dir_event_links WHERE user_id = ? AND kind = ? AND ref_id = ?").all(u, kind, ref) as Row[]) {
+      tx.del("dir_event_links", [u, row.event_key, kind, ref]);
+      const kept = into && tx.read("dir_event_links", [u, row.event_key, kind, into]);
+      if (into && (!kept || kept.source === "ai")) {
+        tx.put("dir_event_links", { ...row, ref_id: into });
+      }
+    }
+  }
+
   private load() {
     this.ensureIndexed();
     const u = this.userId;
@@ -384,6 +425,17 @@ export class Directory {
     const cById = new Map(companies.map((c) => [c.id, c]));
     const pById = new Map(people.map((p) => [p.id, p]));
     const hid = new Set(hidden.map((h) => `${h.kind}|${h.meeting_id}|${h.ref_id}`));
+    // 予定から引き継いだものは複製しない。記録を別の予定に移したときにも古い相手が残らない。
+    const attached = new Set([...mp.map(l => `person|${l.meeting_id}|${l.person_id}`), ...mc.map(l => `company|${l.meeting_id}|${l.company_id}`)]);
+    const inherited = this.db.prepare(
+      "SELECT e.meeting_id, l.kind, l.ref_id, l.source FROM dir_event_links l JOIN dir_meeting_events e ON e.user_id = l.user_id AND e.event_key = l.event_key WHERE l.user_id = ? AND l.source <> 'excluded'"
+    ).all(u) as { meeting_id: string; kind: string; ref_id: string; source: string }[];
+    for (const { meeting_id, kind, ref_id, source } of inherited) {
+      const key = `${kind}|${meeting_id}|${ref_id}`;
+      if (hid.has(key) || attached.has(key)) continue;
+      if (kind === "person") mp.push({ meeting_id, person_id: ref_id, label: "", source });
+      else mc.push({ meeting_id, company_id: ref_id, source });
+    }
     const domainsOf = new Map<string, string[]>();
     for (const d of domains) domainsOf.set(d.company_id, [...(domainsOf.get(d.company_id) ?? []), d.domain]);
     const emailsOf = new Map<string, string[]>();
@@ -552,8 +604,12 @@ export class Directory {
   }
 
   // ---------- 自動：メールアドレスで人につなぐ ----------
+  private indexEvent(meetingId: string, event: unknown) {
+    rawPut(this.db, "dir_meeting_events", { user_id: this.userId, meeting_id: meetingId, event_key: eventKey(event) });
+  }
   /** 会議の文書を置いた・書き換えたときに呼ぶ */
   indexDoc(meetingId: string, doc: unknown) {
+    this.indexEvent(meetingId, (doc as { calendarEvent?: unknown } | null)?.calendarEvent);
     const names = namesOfDoc(doc);
     const cur = this.db.prepare("SELECT reviewed_sig, reviewed_at FROM dir_meeting_names WHERE user_id = ? AND meeting_id = ?").get(this.userId, meetingId) as { reviewed_sig: string | null; reviewed_at: string | null } | undefined;
     rawPut(this.db, "dir_meeting_names", { user_id: this.userId, meeting_id: meetingId, names: JSON.stringify(names), sig: sigOf(names), reviewed_sig: cur?.reviewed_sig ?? null, reviewed_at: cur?.reviewed_at ?? null });
@@ -561,7 +617,7 @@ export class Directory {
   }
   /** 会議を消したとき */
   forgetMeeting(meetingId: string) {
-    for (const t of ["dir_meeting_people", "dir_meeting_companies", "dir_meeting_hidden", "dir_meeting_names"]) this.db.prepare(`DELETE FROM ${t} WHERE user_id = ? AND meeting_id = ?`).run(this.userId, meetingId);
+    for (const t of ["dir_meeting_people", "dir_meeting_companies", "dir_meeting_hidden", "dir_meeting_names", "dir_meeting_events"]) this.db.prepare(`DELETE FROM ${t} WHERE user_id = ? AND meeting_id = ?`).run(this.userId, meetingId);
   }
   private companyOfDomain(email: string): string | null {
     const r = this.db.prepare("SELECT company_id FROM dir_company_domains WHERE user_id = ? AND domain = ?").get(this.userId, domainOf(email)) as { company_id: string } | undefined;
@@ -602,10 +658,21 @@ export class Directory {
   }
   /** これまでの会議を、いちど目録に入れる（まだ入っていない会議だけ。文書は 1 件ずつ読む） */
   ensureIndexed() {
+    // 旧版で目録に入った会議だけを分割して補完。本文は取り出さず、予定なしも目録に残す。
+    const old = this.db.prepare(
+      "SELECT n.meeting_id, CASE WHEN json_valid(s.data) AND length(CAST(s.data AS BLOB)) <= 1900000 THEN substr(json_extract(s.data, '$.calendarEvent'), 1, 16384) END AS event FROM dir_meeting_names n JOIN sync_docs s ON s.id = n.meeting_id AND s.user_id = n.user_id LEFT JOIN dir_meeting_events e ON e.user_id = n.user_id AND e.meeting_id = n.meeting_id WHERE n.user_id = ? AND e.meeting_id IS NULL AND s.deleted = 0 AND s.data IS NOT NULL LIMIT ?"
+    ).all(this.userId, INDEX_BATCH + 1) as { meeting_id: string; event: string | null }[];
+    for (const row of old.slice(0, INDEX_BATCH)) {
+      let value: unknown = null;
+      if (typeof row.event === "string" && row.event.startsWith("{")) {
+        try { value = JSON.parse(row.event); } catch { /* 不正な予定には結ばない */ }
+      }
+      this.indexEvent(row.meeting_id, value);
+    }
     const missing = this.db
       .prepare("SELECT s.id FROM sync_docs s LEFT JOIN dir_meeting_names n ON n.user_id = s.user_id AND n.meeting_id = s.id WHERE s.user_id = ? AND s.deleted = 0 AND s.data IS NOT NULL AND n.meeting_id IS NULL")
       .all(this.userId) as { id: string }[];
-    this.pending = Math.max(0, missing.length - INDEX_BATCH);
+    this.pending = Math.max(0, missing.length - INDEX_BATCH) + Math.max(0, old.length - INDEX_BATCH);
     const get = this.db.prepare("SELECT data FROM sync_docs WHERE id = ?");
     for (const { id } of missing.slice(0, INDEX_BATCH)) {
       const r = get.get(id) as { data: string | null } | undefined;
@@ -628,11 +695,12 @@ export class Directory {
     this.cur = null;
     return tx.commit(this.userId, this.actor, op, summary, this.nowIso);
   }
-  /** AI は、利用者がその会議で付けた・外したものがある人・会社を消せない（消すと、その決定も消える） */
+  /** AI は、利用者が予定や会議で付けた・外したものがある人・会社を消せない（消すと、その決定も消える） */
   private userDecided(kind: "person" | "company", id: string): boolean {
     const u = this.userId;
     const t = kind === "person" ? "dir_meeting_people" : "dir_meeting_companies", col = kind === "person" ? "person_id" : "company_id";
-    return !!this.db.prepare(`SELECT 1 FROM ${t} WHERE user_id = ? AND ${col} = ? AND source = 'user' LIMIT 1`).get(u, id) || !!this.db.prepare("SELECT 1 FROM dir_meeting_hidden WHERE user_id = ? AND kind = ? AND ref_id = ? AND by = 'user' LIMIT 1").get(u, kind, id);
+    return !!this.db.prepare("SELECT 1 FROM dir_event_links WHERE user_id = ? AND kind = ? AND ref_id = ? AND source IN ('user','excluded') LIMIT 1").get(u, kind, id)
+      || !!this.db.prepare(`SELECT 1 FROM ${t} WHERE user_id = ? AND ${col} = ? AND source = 'user' LIMIT 1`).get(u, id) || !!this.db.prepare("SELECT 1 FROM dir_meeting_hidden WHERE user_id = ? AND kind = ? AND ref_id = ? AND by = 'user' LIMIT 1").get(u, kind, id);
   }
   /** まとめるとき：外した印を、残す側へ移す（残す側がその会議に付いていれば、印は要らない） */
   private moveHidden(tx: Tx, kind: "person" | "company", fromId: string, intoId: string) {
@@ -755,6 +823,7 @@ export class Directory {
       }
       this.moveHidden(tx, "company", f.id, intoId);
       this.removeProfiles(tx, "company", f.id, intoId);
+      this.moveEventLinks(tx, "company", f.id, intoId);
       tx.del("dir_companies", [f.id]);
     }
     // まとめた先にメモがなければ、まとめられた側のメモを残す
@@ -775,6 +844,7 @@ export class Directory {
     for (const l of this.db.prepare("SELECT meeting_id FROM dir_meeting_companies WHERE user_id = ? AND company_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_companies", [u, l.meeting_id, id]);
     for (const h of this.db.prepare("SELECT meeting_id FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'company' AND ref_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "company", id]);
     this.removeProfiles(tx, "company", id);
+    this.moveEventLinks(tx, "company", id);
     tx.del("dir_companies", [id]);
     return { ok: true, logId: this.done(tx, "delete_company", `会社「${c.name}」を消した（所属していた人は、会社なしになる）`) };
   }
@@ -922,6 +992,7 @@ export class Directory {
         next.name_key = f.name_key;
       }
       this.removeProfiles(tx, "person", f.id, intoId);
+      this.moveEventLinks(tx, "person", f.id, intoId);
       tx.del("dir_people", [f.id]);
     }
     tx.put("dir_people", { ...next, updated_at: this.nowIso } as unknown as Row);
@@ -940,6 +1011,7 @@ export class Directory {
     for (const l of this.db.prepare("SELECT meeting_id FROM dir_meeting_people WHERE user_id = ? AND person_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_people", [u, l.meeting_id, id]);
     for (const h of this.db.prepare("SELECT meeting_id FROM dir_meeting_hidden WHERE user_id = ? AND kind = 'person' AND ref_id = ?").all(u, id) as { meeting_id: string }[]) tx.del("dir_meeting_hidden", [u, h.meeting_id, "person", id]);
     this.removeProfiles(tx, "person", id);
+    this.moveEventLinks(tx, "person", id);
     tx.del("dir_people", [id]);
     return { ok: true, logId: this.done(tx, "delete_person", `人「${p.name}」を消した${emails.length ? "（メールアドレスがまた会議に出てくれば、新しく作られる）" : ""}`) };
   }
@@ -974,6 +1046,55 @@ export class Directory {
     return { ...this.getMeeting(meetingId), logId };
   }
 
+  getEventLinks(event: unknown) {
+    const key = requireEventKey(event);
+    const refs = this.db.prepare("SELECT kind, ref_id, source FROM dir_event_links WHERE user_id = ? AND event_key = ? AND source <> 'excluded' ORDER BY at, ref_id")
+      .all(this.userId, key) as { kind: string; ref_id: string; source: string }[];
+    // 空の予定を開くだけでは、会議や連絡先の一覧を読み込まない。
+    if (!refs.length) return { people: [], companies: [] };
+    const s = this.load();
+    const people = refs.flatMap(({ kind, ref_id, source }) => {
+      const p = kind === "person" && s.pById.get(ref_id);
+      return p ? [{ ...s.personOut(p), source }] : [];
+    });
+    const companies = refs.flatMap(({ kind, ref_id, source }) => {
+      const c = kind === "company" && s.cById.get(ref_id);
+      return c ? [{ ...s.companyOut(c), source }] : [];
+    });
+    return { people, companies };
+  }
+
+  changeEventLinks(event: unknown, personIds: string[], companyIds: string[], remove: boolean) {
+    const key = requireEventKey(event);
+    const u = this.userId;
+    const refs = [...personIds.map(id => ({ kind: "person", ...this.person(id) })), ...companyIds.map(id => ({ ...this.company(id), kind: "company" }))];
+    if (!refs.length) throw bad("人か会社を指定してください");
+    const tx = this.tx();
+    const names: string[] = [];
+    for (const { kind, id, name } of refs) {
+      const pk = [u, key, kind, id];
+      const cur = tx.read("dir_event_links", pk);
+      if (remove) {
+        if (!cur || cur.source === "excluded") continue;
+        if (this.isAi && cur.source === "user") throw locked(`「${name}」は利用者が予定に付けたので外せません`);
+        if (this.isAi) tx.del("dir_event_links", pk);
+        else tx.put("dir_event_links", { ...cur, source: "excluded", at: this.nowIso });
+      } else {
+        if (cur && cur.source !== "excluded") continue;
+        if (cur && this.isAi) throw locked(`「${name}」は利用者が予定から外したので付けられません`);
+        tx.put("dir_event_links", { user_id: u, event_key: key, kind, ref_id: id, source: this.actor.kind, at: this.nowIso });
+      }
+      names.push(name);
+    }
+    const logId = this.done(tx, remove ? "unlink_event" : "link_event", `予定${remove ? "から" : "に"} ${names.join("、")} を${remove ? "外した" : "付けた"}`);
+    return { ...this.getEventLinks(event), logId };
+  }
+
+  private inheritedSource(mid: string, kind: string, refId: string) {
+    const r = this.db.prepare("SELECT l.source FROM dir_meeting_events e JOIN dir_event_links l ON e.user_id = l.user_id AND e.event_key = l.event_key WHERE e.user_id = ? AND e.meeting_id = ? AND l.kind = ? AND l.ref_id = ? AND l.source <> 'excluded'").get(this.userId, mid, kind, refId) as Row | undefined;
+    return r?.source;
+  }
+
   unlinkMeeting(meetingId: string, personIds: string[], companyIds: string[]) {
     const m = this.meetingHead(meetingId);
     if (!personIds.length && !companyIds.length) throw bad("外す人か会社を指定してください");
@@ -983,8 +1104,9 @@ export class Directory {
     for (const pid of personIds) {
       const p = this.person(pid);
       const cur = tx.read("dir_meeting_people", [u, meetingId, pid]);
-      if (!cur) continue;
-      if (this.isAi && cur.source === "user") throw locked(`「${p.name}」は、利用者がこの会議に付けた人なので、外せません`);
+      const inherited = this.inheritedSource(meetingId, "person", pid);
+      if (!cur && !inherited) continue;
+      if (this.isAi && (cur?.source === "user" || inherited === "user")) throw locked(`「${p.name}」は、利用者が付けた人なので、外せません`);
       tx.del("dir_meeting_people", [u, meetingId, pid]);
       // 自動でつないだ人は、外した印を残す（次の同期でまたつながないように）
       if (tx.read("dir_meeting_hidden", [u, meetingId, "person", pid])?.by !== "user") tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "person", ref_id: pid, by: this.actor.kind, at: this.nowIso });
@@ -993,7 +1115,7 @@ export class Directory {
     for (const cid of companyIds) {
       const c = this.company(cid);
       const cur = tx.read("dir_meeting_companies", [u, meetingId, cid]);
-      if (cur && this.isAi && cur.source === "user") throw locked(`「${c.name}」は、利用者がこの会議に付けた会社なので、外せません`);
+      if (this.isAi && (cur?.source === "user" || this.inheritedSource(meetingId, "company", cid) === "user")) throw locked(`「${c.name}」は、利用者が付けた会社なので、外せません`);
       if (cur) tx.del("dir_meeting_companies", [u, meetingId, cid]);
       // 人の所属から出ている会社も、この会議には出さない
       if (tx.read("dir_meeting_hidden", [u, meetingId, "company", cid])?.by !== "user") tx.put("dir_meeting_hidden", { user_id: u, meeting_id: meetingId, kind: "company", ref_id: cid, by: this.actor.kind, at: this.nowIso });
@@ -1052,14 +1174,14 @@ export class Directory {
     for (const p of priors) {
       const id = String(p.key[0]);
       if (p.table === "dir_companies") {
-        if (!p.row && (one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'company' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_company_domains WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_companies WHERE user_id = ? AND company_id = ? LIMIT 1", id))) throw blocked("このあとの変更が、この会社を使っている");
+        if (!p.row && (one("SELECT 1 FROM dir_event_links WHERE user_id = ? AND kind = 'company' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'company' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_people WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_company_domains WHERE user_id = ? AND company_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_companies WHERE user_id = ? AND company_id = ? LIMIT 1", id))) throw blocked("このあとの変更が、この会社を使っている");
         if (p.row && this.sameCompany(String(p.row.name), id)) throw blocked(`同じ名前の会社「${String(p.row.name)}」がもうある`);
       }
       if (p.table === "dir_people") {
-        if (!p.row && (one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'person' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_person_emails WHERE user_id = ? AND person_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_people WHERE user_id = ? AND person_id = ? LIMIT 1", id))) throw blocked("このあとの変更や同期が、この人を使っている");
+        if (!p.row && (one("SELECT 1 FROM dir_event_links WHERE user_id = ? AND kind = 'person' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_profiles WHERE user_id = ? AND kind = 'person' AND ref_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_person_emails WHERE user_id = ? AND person_id = ? LIMIT 1", id) || one("SELECT 1 FROM dir_meeting_people WHERE user_id = ? AND person_id = ? LIMIT 1", id))) throw blocked("このあとの変更や同期が、この人を使っている");
         if (p.row && p.row.company_id && !one("SELECT 1 FROM dir_companies WHERE user_id = ? AND id = ?", String(p.row.company_id))) throw blocked("この人の会社が、もうない");
       }
-      if (p.table === "dir_profiles" && p.row) {
+      if ((p.table === "dir_profiles" || p.table === "dir_event_links") && p.row) {
         const table = p.row.kind === "person" ? "dir_people" : "dir_companies";
         if (!one(`SELECT 1 FROM ${table} WHERE user_id = ? AND id = ?`, String(p.row.ref_id))) throw blocked("このプロフィールの人・会社が、もうない");
       }
@@ -1088,6 +1210,14 @@ export async function handleDirHttp(dir: Directory, method: string, path: string
     return Number.isFinite(n) && n >= 0 && query.get(k) !== null ? Math.min(max, Math.floor(n)) : def;
   };
   const [a, id, b] = seg;
+  if (a === "events" && !b) {
+    // 予定の識別子（メールアドレスを含むことがある）は URL に入れない。
+    if (id === "lookup" && method === "POST") return dir.getEventLinks((await body()).event);
+    if (id === "links" && (method === "POST" || method === "DELETE")) {
+      const x = await body();
+      return dir.changeEventLinks(x.event, idList(x.personIds, "人"), idList(x.companyIds, "会社"), method === "DELETE");
+    }
+  }
   if (a === "overview" && method === "GET") return dir.overview();
   if (a === "meeting-index" && method === "GET") return { meetings: dir.meetingIndex() };
   if (a === "unlinked" && method === "GET") return dir.unlinked({ limit: num("limit", 50, 200), offset: num("offset", 0, 100000) });
@@ -1127,7 +1257,17 @@ export async function handleDirHttp(dir: Directory, method: string, path: string
 // ---------- MCP の道具 ----------
 const RO = { readOnlyHint: true, openWorldHint: false };
 const RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const eventFields = {
+  uid: { type: "string", description: "list_events の uid。ないときは id と calendarId を指定" },
+  start: { type: "string", description: "list_events の start。繰り返しもその回だけ" },
+  id: { type: "string" }, calendarId: { type: "string" },
+};
 export const DIR_READ_TOOLS = [
+  {
+    name: "get_event_links", title: "予定に付けた人と会社を見る",
+    description: "list_events で得た予定の myrec 専用欄を読む。Google のゲストとは別に保存される。",
+    inputSchema: { type: "object", properties: eventFields, required: ["start"] }, annotations: RO,
+  },
   {
     name: "list_companies",
     title: "会社の一覧",
@@ -1192,6 +1332,13 @@ const CLEAN_RULES =
   "名前のそろえ方：会社は正式な名前（例「株式会社ABC商事」。分からなければ通称のまま。推測で法人の種類を足さない）。人は「姓 名」（分かる範囲で。敬称は付けない）。" +
   "利用者が自分で決めた名前・会社（nameLocked・companyLocked が true）は変えられない。確信のないまとめ・付け替えはしないで、利用者に確かめる。";
 export const DIR_WRITE_TOOLS = [
+  ...["link_event", "unlink_event"].map(name => ({
+    name, title: name === "link_event" ? "予定に人・会社を付ける" : "予定から人・会社を外す",
+    description: "list_events の uid と start で指定した予定の myrec 専用欄で、" +
+      (name === "link_event" ? "人物・会社を追加する。" : "AI が付けた人物・会社を外す。") +
+      "その予定と明示的に結んだ記録にも反映。Google の変更・招待はしない。get_event_links で確認し、推測で結ばない。",
+    inputSchema: { type: "object", properties: { ...eventFields, person_ids: { type: "array", items: { type: "string" } }, company_ids: { type: "array", items: { type: "string" } } }, required: ["start"] }, annotations: RW,
+  })),
   {
     name: "create_company",
     title: "会社を作る",
@@ -1361,6 +1508,15 @@ export function callDirTool(dir: Directory, name: string, args: Record<string, u
   const undoNote = (logId: number | null | undefined) => (logId != null ? `（変更の id: ${logId}。undo_directory_change で元に戻せます）` : "（変わったところはありません）");
   try {
     switch (name) {
+      case "get_event_links":
+      case "link_event":
+      case "unlink_event": {
+        const remove = name === "unlink_event";
+        const r = name === "get_event_links" ? dir.getEventLinks(args) :
+          wrote(dir.changeEventLinks(args, idList(args.person_ids, "person_ids"), idList(args.company_ids, "company_ids"), remove), str("start"), remove ? "予定から外した" : "予定に付けた");
+        const names = [...r.people, ...r.companies].map(x => x.name);
+        return ok(`予定の人・会社：${names.join("、") || "なし"}` + ("logId" in r ? undoNote(r.logId as number | null) : ""), r);
+      }
       case "list_companies": {
         const r = dir.listCompanies(str("query"), Math.max(1, int("limit", 50, 200)), int("offset", 0, 100000));
         return ok(r.companies.length ? `${r.total}件中 ${r.companies.length}件\n${r.companies.map(fmtCompany).join("\n")}` : "該当する会社はありません。", r);

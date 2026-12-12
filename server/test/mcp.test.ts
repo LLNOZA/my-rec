@@ -48,7 +48,7 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     assert.equal(init.json.result.serverInfo.name, "myrec");
     assert.equal((await rpc(c.base, path, { jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
     const tools = await rpc(c.base, path, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.deepEqual(tools.json.result.tools.map((t: any) => t.name), ["list_meetings", "get_meeting", "get_transcript", "search_transcripts", "list_companies", "get_company", "list_people", "get_person", "list_unlinked_meetings", "get_meeting_links", "list_directory_changes"]);
+    assert.deepEqual(tools.json.result.tools.map((t: any) => t.name), ["list_meetings", "get_meeting", "get_transcript", "search_transcripts", "get_event_links", "list_companies", "get_company", "list_people", "get_person", "list_unlinked_meetings", "get_meeting_links", "list_directory_changes"]);
 
     const call = async (name: string, args: Record<string, unknown>) => (await rpc(c.base, path, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json.result;
     // 一覧：新しい順、ほかの人の会議は出ない

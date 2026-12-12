@@ -371,6 +371,7 @@ export function createMockBackend(): Backend {
   // 発言 ID → 話者名（話者名を直したもの）
   const mockNames: Record<string, string> = {};
   let vocabulary: string[] = ["myrec", "ミライ工房"];
+  const mockEventLinks = new Map<string, Set<string>>();
   const mockPreps: Record<string, import("./types").EventPrepData> = {};
   const mockCals: MacCalendar[] = [
     { id: "c1", title: "you@example-a.jp", color: "#7c5cff", account: "you@example-a.jp", accountId: "a", kind: "caldav", writable: true, default: true },
@@ -953,9 +954,17 @@ export function createMockBackend(): Backend {
       const p = String(path).split("?")[0];
       // 17.70 録画の保存先（?storage=drive で、Drive を選んで移している途中から）
       if (p.startsWith("/v1/storage")) return mockStorageCall(String(method), String(path), body as Record<string, unknown> | undefined);
-      if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
       const company = { id: "c_1", name: "株式会社ABC商事", kind: "external", domains: ["abc.example"], note: "商談の補足メモ", profile: { industry: "卸売", business: "法人向け商材の販売" }, profileMeta: { industry: { source: "ai", meetingId: "m-1", updatedAt: new Date().toISOString(), locked: false } }, nameLocked: false, createdBy: "ai", people: 1, meetings: 1, lastMeetingAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       const person = { id: "p_1", name: "山田 太郎", emails: ["yamada@abc.example"], companyId: "c_1", companyName: company.name, title: "部長", note: "連絡はメールで", profile: { department: "営業部", hobbies: "散歩" }, profileMeta: { hobbies: { source: "user", meetingId: null, updatedAt: company.updatedAt, locked: true } }, nameLocked: false, companyLocked: false, createdBy: "auto", self: false, meetings: 1, lastMeetingAt: company.lastMeetingAt, updatedAt: company.updatedAt };
+      if (p.startsWith("/v1/dir/events/")) {
+        const { event, personIds, companyIds } = body as { event: MacEvent; personIds?: string[]; companyIds?: string[] };
+        const key = JSON.stringify([event.uid || [event.calendarId, event.id], Date.parse(event.start)]);
+        const links = mockEventLinks.get(key) ?? new Set<string>();
+        for (const id of [...(personIds ?? []), ...(companyIds ?? [])]) method === "DELETE" ? links.delete(id) : links.add(id);
+        mockEventLinks.set(key, links);
+        return { people: links.has(person.id) ? [person] : [], companies: links.has(company.id) ? [company] : [] };
+      }
+      if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
       if (p === "/v1/dir/overview") return { companies: [company], people: [person], unlinked: 0, meetings: 1 };
       if (p.startsWith("/v1/dir/companies/")) return { company, people: [person], meetings: [] };
       if (p.startsWith("/v1/dir/people/")) return { person, meetings: [] };

@@ -18,6 +18,7 @@ import { DOCK_INITIAL, placePane } from "../components/dockLayout";
 import type { Highlight } from "../types";
 import { Pop } from "../components/usePopup";
 import { TermButton, useTermFixToasts } from "../components/TermFix";
+import { LiveEventLinks } from "../components/EventLinks";
 import { PrepBox } from "../components/Prep";
 
 const sortUtts = (list: Utterance[]) => [...list].sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
@@ -423,6 +424,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       ),
       body: (
         <div className="live-memo">
+          {!remote && <LiveEventLinks link={initial.extra?.calendarEvent} />}
           {!issueMode && !assistMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
           <textarea
             className="input live-notes-text"

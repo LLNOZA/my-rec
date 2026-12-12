@@ -1159,10 +1159,29 @@ function WebBotCard({ meetingId, meetingUrl, active, bot, reload }: { meetingId:
 
 /** 9章：主催者・参加者・AI 要約・録画（CRM などが足した情報） */
 function MeetingInfo({ meetingId, extra, hideMedia = false, onChanged }: { meetingId: string; extra: MeetingExtra; hideMedia?: boolean; onChanged: () => void }) {
-  return (
+  const link = extra.calendarEvent;
+  const fields = (
     <>
       <Participants meetingId={meetingId} extra={extra} onSaved={onChanged} />
-      <MeetingLinks meetingId={meetingId} refreshKey={JSON.stringify([extra.participants ?? [], extra.organizer ?? null])} />
+      <MeetingLinks key={meetingId} meetingId={meetingId} refreshKey={JSON.stringify([extra.participants ?? [], extra.organizer ?? null, link])} />
+    </>
+  );
+  return (
+    <>
+      {link?.start && !link.detached && Number.isFinite(Date.parse(link.start)) ? (
+        <>
+          <section className="cal-section cal-external">
+            <strong>{link.calendarId?.startsWith("g:") ? "Google カレンダー" : "カレンダー"}</strong>
+            <span>{link.title || "（題名なし）"}</span>
+            <span className="small muted">{fmtDateTime(link.start)}{link.end && Number.isFinite(Date.parse(link.end)) && "〜" + hm(link.end)}（紐づけ時）</span>
+          </section>
+          <section className="cal-section cal-private">
+            <strong>myrec 専用</strong>
+            <span className="small muted">この記録の変更はカレンダーの招待には反映されません。</span>
+            {fields}
+          </section>
+        </>
+      ) : fields}
       {!hideMedia && extra.video && <MediaCard meetingId={meetingId} media={extra.video} kind="video" />}
       {!hideMedia && !extra.video && extra.audio && <MediaCard meetingId={meetingId} media={extra.audio} kind="audio" />}
     </>
