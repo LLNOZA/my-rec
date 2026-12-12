@@ -59,6 +59,7 @@ struct DetailView: View {
             MinutesSection(m: m)
             CapturesSection(id: id, m: m)
             PrepSection(id: id, m: m)
+            MeetingLinksSection(id: id)
             if !utts.isEmpty { AskSection(id: id, m: m) }
 
             if !m.highlights.isEmpty {

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		1B110BCA5FE0BA4F6D6CAE29 /* VAD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E38D9C73A244AE5EF169AD3 /* VAD.swift */; };
 		2FA9A75F9136998C5E6E1395 /* JSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42CD6173B6779A62CF7EF96A /* JSON.swift */; };
+		3EAB63B3534B8FBD3C6C1CD3 /* DirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E764E2FC8645B45856EB0E9F /* DirectoryView.swift */; };
 		41B6EC79521AF7436A0ED2F0 /* FeatureFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B295F3E5B272E018BD2EA868 /* FeatureFlowTests.swift */; };
 		4719AB16EBAB6BDA43C964E8 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E52364CBFAEE84D6F5A5C91 /* HomeView.swift */; };
 		4AD5043F8C918A9C76F911FE /* Features.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E82E268DA3B422F4BC01F /* Features.swift */; };
@@ -72,6 +73,7 @@
 		B295F3E5B272E018BD2EA868 /* FeatureFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureFlowTests.swift; sourceTree = "<group>"; };
 		B827BEF174A74F31BA94B398 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		C08877959F6D8AD4F1484F5C /* AIView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIView.swift; sourceTree = "<group>"; };
+		E764E2FC8645B45856EB0E9F /* DirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryView.swift; sourceTree = "<group>"; };
 		F121FB4A688F587ED806E5DC /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F3AE9BF13EA055B724DF8EBF /* DetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailView.swift; sourceTree = "<group>"; };
 		F88111D35E3EA1E8378824FF /* myrec.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = myrec.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -98,6 +100,7 @@
 				9A9A20F19CAEAEB54AEBF920 /* CalendarTab.swift */,
 				05F32523EBB767BE93AC3C5D /* DetailExtras.swift */,
 				F3AE9BF13EA055B724DF8EBF /* DetailView.swift */,
+				E764E2FC8645B45856EB0E9F /* DirectoryView.swift */,
 				9703B2F5E91F87F1F0BA9204 /* Doc.swift */,
 				8D7E82E268DA3B422F4BC01F /* Features.swift */,
 				8E52364CBFAEE84D6F5A5C91 /* HomeView.swift */,
@@ -290,6 +293,7 @@
 				BE0694687B9D9E8E1FB33F50 /* CalendarTab.swift in Sources */,
 				BC7D93E05DDF4FF3AFC1F75D /* DetailExtras.swift in Sources */,
 				BE37FB0BF5A524F8D16A0BB4 /* DetailView.swift in Sources */,
+				3EAB63B3534B8FBD3C6C1CD3 /* DirectoryView.swift in Sources */,
 				95C13F43C49E2CFEA8AD2662 /* Doc.swift in Sources */,
 				4AD5043F8C918A9C76F911FE /* Features.swift in Sources */,
 				4719AB16EBAB6BDA43C964E8 /* HomeView.swift in Sources */,
