@@ -2,12 +2,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { href, navigate, openMeeting, type DirRoute } from "../router";
-import type { DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview } from "../types";
+import type { DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirPerson } from "../types";
 import { toast } from "../components/Toast";
 import { DirectoryList } from "../components/DirectoryList";
 import { DirectoryProfile, profileDiff } from "../components/DirectoryProfile";
 import { askConfirm } from "../components/askConfirm";
-import { DirPicker, type Picked } from "../components/DirPicker";
+import { DirPicker, companyItem, type Picked } from "../components/DirPicker";
 
 const ymd = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("ja-JP", { year: "numeric", month: "numeric", day: "numeric" }) : "");
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
@@ -63,7 +63,7 @@ function LoadError({ message }: { message: string }) {
 }
 
 function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
-  const { data: ov, error, reload } = useLoad<DirOverview>(() => api.dir.overview(), []);
+  const { data: ov, error, reload } = useLoad(() => api.dir.counts(), []);
   // これまでの会議が多いと、サーバーは何回かに分けて読み込む。終わるまで読み直す
   const pending = ov?.pending ?? 0;
   useEffect(() => {
@@ -79,8 +79,8 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
     return () => window.removeEventListener("focus", reload);
   }, [tab, reload]);
   const tabs: { id: NonNullable<DirRoute["tab"]>; label: string }[] = [
-    { id: "companies", label: `会社${ov ? ` ${ov.companies.length}` : ""}` },
-    { id: "people", label: `人${ov ? ` ${ov.people.length}` : ""}` },
+    { id: "companies", label: `会社${ov ? ` ${ov.companies}` : ""}` },
+    { id: "people", label: `人${ov ? ` ${ov.people}` : ""}` },
     { id: "unlinked", label: `未整理の会議${ov ? ` ${ov.unlinked}` : ""}` },
     { id: "log", label: "変更の記録" },
   ];
@@ -125,17 +125,73 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
           }}
         />
       )}
-      {tab === "companies" && ov && (
-        <DirectoryList kind="company" entries={ov.companies} query={q}
+      {tab === "companies" && (
+        <PagedList kind="company" q={q} noCompany={false} version={ov}
           empty="まだ会社がありません。「未整理の会議」から AI に頼むか、「＋ 会社を足す」で作れます。" />
       )}
-      {tab === "people" && ov && (
-        <DirectoryList kind="person" entries={ov.people} query={q} noCompany={noCompany}
+      {tab === "people" && (
+        <PagedList kind="person" q={q} noCompany={noCompany} version={ov}
           empty="まだ人がいません。会議の参加者（メールアドレスが分かる人）は、同期すると自動で入ります。" />
       )}
       {tab === "unlinked" && <UnlinkedList onChanged={reload} />}
       {tab === "log" && <LogList onChanged={reload} />}
     </div>
+  );
+}
+
+const PAGE = 50;
+/** 会社・人の一覧。サーバーで絞り込み、50 件ずつ読む（何千件あっても全件は読まない） */
+function PagedList({ kind, q, noCompany, version, empty }: { kind: "company" | "person"; q: string; noCompany: boolean; version: unknown; empty: string }) {
+  const [items, setItems] = useState<(DirCompany | DirPerson)[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const shown = items?.length ?? 0;
+  const page = (offset: number, limit: number) => kind === "company"
+    ? api.dir.searchCompanies(q.trim(), limit, offset).then((r) => ({ total: r.total, list: r.companies as (DirCompany | DirPerson)[] }))
+    : api.dir.searchPeople(q.trim(), limit, offset, noCompany).then((r) => ({ total: r.total, list: r.people as (DirCompany | DirPerson)[] }));
+  const [lastKey, setLastKey] = useState("");
+  const key = `${kind}|${q.trim()}|${noCompany}`;
+  useEffect(() => {
+    let alive = true;
+    // 検索の語が変わったら最初から。読み直し（再読み込み・ウィンドウへの復帰）は、読んだ所まで読み直す
+    const limit = key === lastKey ? Math.max(PAGE, shown) : PAGE;
+    const t = window.setTimeout(() => {
+      page(0, limit).then(
+        (r) => alive && (setItems(r.list), setTotal(r.total), setError(null), setLastKey(key)),
+        (e) => alive && setError(errorMessage(e)),
+      );
+    }, key !== lastKey && q.trim() ? 250 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [key, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const more = async () => {
+    setBusy(true);
+    try {
+      const r = await page(shown, PAGE);
+      setItems((cur) => [...(cur ?? []), ...r.list.filter((x) => !(cur ?? []).some((c) => c.id === x.id))]);
+      setTotal(r.total);
+    } catch (e) {
+      toast(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (error) return <LoadError message={error} />;
+  if (!items) return null;
+  return (
+    <>
+      <DirectoryList kind={kind === "company" ? "company" : "person"} entries={items} query={q} noCompany={noCompany} matched={total} empty={empty} />
+      {shown < total && (
+        <div className="dir-more-row">
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void more()}>
+            {busy ? "読み込んでいます…" : `もっと見る（あと ${total - shown} 件）`}
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -179,7 +235,7 @@ function AddForm({ kind, onClose, onDone }: { kind: "company" | "person"; onClos
         <div className="field">
           会社（任意）
           <DirPicker kind="company" label="会社" value={company} onChange={setCompany} allowNone
-            suggest={() => { const emails = list.filter((e) => EMAIL_RE.test(e)); return emails.length ? api.dir.suggestCompanies({ emails }).then((r) => r.suggestions) : Promise.resolve([]); }} />
+            suggest={() => { const emails = list.filter((e) => EMAIL_RE.test(e)); return emails.length ? api.dir.suggestCompanies({ emails }).then((r) => r.suggestions.map((x) => companyItem(x.company, x.reason))) : Promise.resolve([]); }} />
         </div>
       )}
       <DirectoryProfile kind={kind} draft={profile} onChange={setProfile} />
@@ -489,7 +545,7 @@ function PersonPage({ id }: { id: string }) {
         <div className="dir-fields">
           <div className="field">
             会社
-            <DirPicker kind="company" label="会社" value={company} onChange={setCompany} allowNone suggest={() => api.dir.suggestCompanies({ personId: id }).then((r) => r.suggestions)} />
+            <DirPicker kind="company" label="会社" value={company} onChange={setCompany} allowNone suggest={() => api.dir.suggestCompanies({ personId: id }).then((r) => r.suggestions.map((x) => companyItem(x.company, x.reason)))} />
             <LockNote locked={p.companyLocked} what="会社" onUnlock={() => void run(api.dir.updatePerson(id, { companyLocked: false }), null, reload)} />
             {p.companyId && (
               <a className="small" href={href({ name: "directory", kind: "company", id: p.companyId })}>

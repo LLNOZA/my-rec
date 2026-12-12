@@ -90,11 +90,13 @@ function EntryRow({ entry, searching, action }: { entry: Entry; searching: boole
   );
 }
 
-export function DirectoryList({ kind, entries, query = "", noCompany = false, empty, action }: {
+export function DirectoryList({ kind, entries, query = "", noCompany = false, matched, empty, action }: {
   kind: "person" | "company";
   entries: Entry[];
   query?: string;
   noCompany?: boolean;
+  /** サーバーで絞り込み済みのとき、当てはまる件数（entries はその一部）。ここでは絞り込まない */
+  matched?: number;
   empty: string;
   action?: (entry: Entry) => ReactNode;
 }) {
@@ -102,13 +104,15 @@ export function DirectoryList({ kind, entries, query = "", noCompany = false, em
   const terms = normalize(query).trim();
   const results = useMemo(() => {
     const words = terms.split(/\s+/).filter(Boolean);
+    if (matched !== undefined) return entries;
     return entries.filter((r) => !(noCompany && "emails" in r && r.companyId) && directoryMatch(r, words));
-  }, [entries, terms, noCompany]);
+  }, [entries, terms, noCompany, matched]);
+  const filtering = !!terms || noCompany;
   return (
     <section className="dir-directory" aria-label={person ? "人の一覧" : "会社の一覧"}>
-      {(terms || noCompany) && <p className="muted small dir-count" role="status">{entries.length}件中 {results.length}件</p>}
+      {filtering && <p className="muted small dir-count" role="status">{matched !== undefined ? `当てはまる ${matched}件` : `${entries.length}件中 ${results.length}件`}</p>}
       <div className="card dir-list">
-        {!results.length ? <p className="empty">{!entries.length ? empty : `当てはまる${person ? "人がいません" : "会社がありません"}。`}</p> : <>
+        {!results.length ? <p className="empty">{!filtering ? empty : `当てはまる${person ? "人がいません" : "会社がありません"}。`}</p> : <>
           <div className="dir-columns" aria-hidden="true">
             <span>{person ? "名前・所属・役職" : "会社名・ドメイン"}</span>
             <span>{person ? "人となり" : "会社概要"}</span>

@@ -1748,3 +1748,4 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .picker-reason { color: var(--mint-ink); }
 .picker-note { padding: 8px 10px; margin: 0; }
 .dir-list.dir-member-add { overflow: visible; }
+.dir-more-row { display: flex; justify-content: center; padding: 12px 0; }

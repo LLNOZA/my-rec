@@ -5,29 +5,33 @@ import { api, errorMessage } from "../api";
 import type { DirCompany, DirPerson } from "../types";
 
 export type Picked = { id: string; name: string };
-type Item = { id: string; name: string; sub: string; reason?: string };
+export type PickItem = { id: string; name: string; sub: string; reason?: string };
+type Item = PickItem;
 const LIMIT = 20;
 
-const companyItem = (c: DirCompany, reason?: string): Item => ({
+export const companyItem = (c: DirCompany, reason?: string): Item => ({
   id: c.id, name: c.name, reason,
   sub: [c.domains[0], `人 ${c.people}・会議 ${c.meetings}`].filter(Boolean).join("　"),
 });
-const personItem = (p: DirPerson): Item => ({
-  id: p.id, name: p.name,
+export const personItem = (p: DirPerson, reason?: string): Item => ({
+  id: p.id, name: p.name, reason,
   sub: [p.emails[0], p.companyName].filter(Boolean).join("　"),
 });
 
-export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeholder, allowNone = false, label }: {
+export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeholder, allowNone = false, label, autoFocus = false, onClose }: {
   kind: "company" | "person";
   value: Picked | null;
   onChange: (v: Picked | null) => void;
   /** 何も打っていないときに出すおすすめ */
-  suggest?: () => Promise<{ company: DirCompany; reason: string }[]>;
+  suggest?: () => Promise<Item[]>;
   exclude?: string[];
   placeholder?: string;
   /** 「（なし）」を選べるようにする */
   allowNone?: boolean;
   label: string;
+  autoFocus?: boolean;
+  /** Escape で閉じたとき */
+  onClose?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -47,7 +51,7 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
       try {
         let list: Item[], total: number;
         if (!query) {
-          list = suggest ? (await suggest()).map((s) => companyItem(s.company, s.reason)) : [];
+          list = suggest ? await suggest() : [];
           total = list.length;
         } else if (kind === "company") {
           const r = await api.dir.searchCompanies(query, LIMIT + exclude.length);
@@ -55,7 +59,7 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
           total = r.total;
         } else {
           const r = await api.dir.searchPeople(query, LIMIT + exclude.length);
-          list = r.people.map(personItem);
+          list = r.people.map((p) => personItem(p));
           total = r.total;
         }
         if (!alive) return;
@@ -87,6 +91,7 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
     <div className="picker">
       <input
         ref={inputRef}
+        autoFocus={autoFocus}
         className="input"
         role="combobox"
         aria-label={label}
@@ -102,7 +107,7 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
           if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(options.length - 1, a + 1)));
           else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
           else if (e.key === "Enter" && open && options.length) (e.preventDefault(), pick(options[active] ?? null));
-          else if (e.key === "Escape") (setOpen(false), inputRef.current?.blur());
+          else if (e.key === "Escape") (e.stopPropagation(), setOpen(false), inputRef.current?.blur(), onClose?.());
         }}
       />
       {open && (

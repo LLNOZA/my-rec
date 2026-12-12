@@ -330,6 +330,19 @@ test("会社・人：会社を選ぶときのおすすめ（ドメイン・会�
     // 人がまだいない（作る前）：打ったメールアドレスだけで出す
     assert.deepEqual((await c.req("POST", "/v1/dir/company-suggestions", { emails: ["x@xyz.example"] })).json.suggestions.map((x: any) => x.company.id), [xyz.id]);
     assert.equal((await c.req("POST", "/v1/dir/company-suggestions", { personId: "p_none" })).status, 404);
+    // 予定の参加者のメールアドレスに合う人
+    const suzuki = (await c.req("GET", "/v1/dir/people?q=suzuki")).json.people[0];
+    assert.deepEqual((await c.req("POST", "/v1/dir/person-suggestions", { emails: ["Suzuki@xyz.example", "nobody@xyz.example"] })).json.suggestions.map((x: any) => [x.person.id, x.reason]), [[suzuki.id, "予定の参加者"]]);
+    // タブの数字だけ（全件の中身は返さない）
+    const counts = (await c.req("GET", "/v1/dir/counts")).json;
+    assert.deepEqual([counts.companies, counts.people], [32, 2]);
+    assert.equal(counts.list, undefined);
+    // 一覧の検索は、メモ・プロフィールの値も、空白区切りの全部の語で探す（カタカナとひらがなの違いは無視）
+    await c.req("PATCH", `/v1/dir/companies/${xyz.id}`, { note: "工場の見学に行った", profile: { industry: "金属加工" } });
+    assert.deepEqual((await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("金属 見学"))).json.companies.map((x: any) => x.id), [xyz.id]);
+    assert.equal((await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("金属 東京"))).json.total, 0);
+    await c.req("PATCH", `/v1/dir/people/${sato.id}`, { title: "ぶちょう" });
+    assert.deepEqual((await c.req("GET", "/v1/dir/people?q=" + encodeURIComponent("ブチョウ"))).json.people.map((x: any) => x.id), [sato.id]);
     // 検索は上位だけ返し、全部で何件かも返す
     const r = (await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("テスト会社") + "&limit=20")).json;
     assert.equal(r.companies.length, 20);
