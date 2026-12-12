@@ -1162,7 +1162,7 @@ export function EventPanel({
                       )}
                       {writable && (
                         <GuestInput taken={e.attendees.map((a) => (a.email ?? "").toLowerCase()).filter(Boolean)} onAdd={addGuest}
-                          onInvalid={() => toast("メールアドレスを入れるか、候補から選んでください")} />
+                          onInvalid={() => toast("メールアドレスを入れるか、候補から選んでください")} onNotice={toast} />
                       )}
                     </Row>
                   ) : (
