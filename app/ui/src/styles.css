@@ -1679,3 +1679,53 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
   .dir-history { grid-area: auto; order: 1; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
   .dir-actions { margin-left: auto; }
 }
+
+/* 予定の詳細。カレンダーの書き込みと myrec 内だけの関連付けを分ける */
+.cal-panel:not(.cal-panel-prep) { width: min(580px, calc(100vw - 16px)); gap: 12px; padding: 14px; }
+.cal-event-title { font-size: 19px; line-height: 1.4; margin: 0 4px; overflow-wrap: anywhere; min-width: 0; }
+.cal-panel-head { flex: none; }
+.cal-section { flex: none; min-width: 0; padding: 12px 15px; border: 1px solid; border-radius: 13px; display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.cal-external { background: rgba(72,139,241,.055); border-color: rgba(72,139,241,.35); }
+.cal-private { background: rgba(146,99,220,.055); border-color: rgba(146,99,220,.34); }
+.cal-section-heading { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.cal-section-heading > svg { color: var(--spk-0-ink); }
+.cal-private .cal-section-heading > svg { color: var(--spk-2-ink); }
+.cal-readonly { background: var(--spk-0-bg); color: var(--spk-0-ink); border-radius: 20px; padding: 3px 8px; font-size: 11px; }
+.cal-summary { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; font-size: 13px; line-height: 1.6; }
+.cal-summary > div, .event-link-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.cal-summary .cal-when { min-height: auto; }
+.cal-field-name { color: var(--ink-muted); font-size: 12px; flex: none; width: 6em; }
+.cal-guest-list { display: flex; flex-wrap: wrap; gap: 3px 10px; max-height: 84px; overflow-y: auto; }
+.cal-summary-notes summary { cursor: pointer; color: var(--spk-0-ink); }
+.cal-summary-notes .cal-notes { max-height: 170px; }
+.cal-external .cal-join { margin: 4px 0 0; }
+.cal-private-hint { margin: 0 0 4px; line-height: 1.55; }
+.event-links { display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
+.event-link-row { align-items: center; }
+.event-link-row .people-chips { align-items: center; }
+.event-link-row .link-chip { background: var(--surface); flex-wrap: wrap; border-radius: 9px; }
+.event-link-row .person-name, .event-link-row .person-email { white-space: normal; overflow-wrap: anywhere; }
+.event-link-row .btn { flex: none; }
+.event-picker { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; background: var(--surface); padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
+.event-candidates { max-height: 188px; overflow-y: auto; }
+.event-candidates button { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px; border-radius: 7px; background: transparent; text-align: left; overflow-wrap: anywhere; }
+.event-candidates button:hover, .event-candidates button:focus-visible { background: var(--surface-sunken); }
+.event-candidates small { color: var(--mint-ink); }
+.event-links .dir-linked-profiles { margin: 0; }
+.cal-record { border-top: 1px solid var(--line); padding-top: 6px; }
+.cal-record .cal-prop { padding: 0; }
+.cal-record .cal-prop-ic { width: 72px; justify-content: start; gap: 6px; font-size: 12px; }
+.cal-record .cal-prop-ic::after { content: "記録"; }
+.cal-record .cal-link { flex-wrap: wrap; }
+@media (max-width: 520px) {
+  .cal-panel:not(.cal-panel-prep) { padding: 10px; gap: 9px; }
+  .cal-section { padding: 10px; }
+  .cal-field-name { width: 5em; }
+  .event-link-row .cal-field-name { width: auto; }
+  .cal-record .cal-prop-ic { width: auto; }
+}
+.live-event-links { display: block; max-height: 45%; overflow-y: auto; font-size: 13px; }
+.live-event-links summary { cursor: pointer; }
+.live-event-links[open] summary { margin-bottom: 10px; }
+.detail-memo .cal-section { padding: 10px; font-size: 13px; }
+.detail-memo .cal-private .people-card { background: transparent; border: 0; padding: 4px 0; }

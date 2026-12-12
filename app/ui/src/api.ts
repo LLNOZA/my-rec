@@ -1,5 +1,5 @@
 // 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
-import type { AskAllAnswer, StorageStatus, BookingLink, BookingSettings, DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
+import type { AskAllAnswer, StorageStatus, BookingLink, BookingSettings, DirCompany, DirEventLinks, DirEventRef, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
   BotSession,
   CalendarItem,
   MediaRef,
@@ -239,6 +239,9 @@ export const api = {
   },
   /** 17.69：会社・人のマスタと、会議とのひもづけ（サーバーにある。ログインが要る） */
   dir: {
+    event: (event: DirEventRef) => dirCall<DirEventLinks>("POST", "/v1/dir/events/lookup", { event }),
+    changeEvent: (event: DirEventRef, target: { personIds?: string[]; companyIds?: string[] }, remove: boolean) =>
+      dirCall<DirEventLinks>(remove ? "DELETE" : "POST", "/v1/dir/events/links", { event, ...target }),
     overview: () => dirCall<DirOverview>("GET", "/v1/dir/overview"),
     company: (id: string) => dirCall<{ company: DirCompany; people: DirPerson[]; meetings: DirMeetingHead[] }>("GET", `/v1/dir/companies/${encodeURIComponent(id)}`),
     createCompany: (body: { name: string; domains?: string[]; kind?: string; note?: string; profile?: Record<string, string> }) => dirCall<{ company: DirCompany }>("POST", "/v1/dir/companies", body),

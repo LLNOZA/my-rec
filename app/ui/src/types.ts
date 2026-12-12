@@ -710,6 +710,8 @@ export interface DirMeetingHead {
   title: string;
   startedAt: string;
 }
+export type DirEventRef = Pick<MacEvent, "id" | "uid" | "calendarId" | "start">;
+export type DirEventLinks = { people: DirPerson[]; companies: DirCompany[] };
 export interface DirMeetingLinks extends DirMeetingHead {
   people: (DirPerson & { label: string; source: "auto" | "user" | "ai" })[];
   /** source が derived のものは、人の所属から出ている */

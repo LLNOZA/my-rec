@@ -232,3 +232,22 @@ for (const kind of ["person", "company"]) {
     } finally { c.db.close(); }
   });
 }
+
+test("17.74 予定の人物・会社は読み取り専用の MCP では変更できず、書き込みもゲストには触れない", async () => {
+  const c = fixture();
+  try {
+    const event = { uid: "private-event@example.test", start: now };
+    const person = (await c.ok("create_person", { name: "架空 一郎" })).person;
+    const args = { ...event, person_ids: [person.id] };
+    const readTools = (await c.rpc("tools/list", {}, false)).tools.map((t: any) => t.name);
+    assert.ok(readTools.includes("get_event_links"));
+    for (const name of ["link_event", "unlink_event"]) {
+      assert.ok(!readTools.includes(name));
+      assert.equal((await c.call(name, args, false)).isError, true);
+    }
+    assert.equal((await c.ok("get_event_links", event)).people.length, 0);
+    assert.equal((await c.ok("link_event", args)).people[0].id, person.id);
+    assert.equal((await c.call("get_event_links", event, false)).structuredContent.people[0].id, person.id);
+    assert.equal((await c.ok("unlink_event", args)).people.length, 0);
+  } finally { c.db.close(); }
+});
