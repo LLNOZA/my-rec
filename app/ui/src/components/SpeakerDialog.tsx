@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PersonSuggest } from "./PersonSuggest";
 import type { Speaker } from "../types";
 
 /** 字幕の話者のまとまり：同じ話者（自分／ブラウザ音声）で、同じ名前の発言 */
@@ -88,12 +89,7 @@ export function SpeakerDialog({ group, suggestions, onSave, onClose }: Props) {
         </p>
         <label className="field">
           新しい名前
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} list="spk-suggest" maxLength={60} autoFocus placeholder="例：佐藤 花子" />
-          <datalist id="spk-suggest">
-            {opts.map((o) => (
-              <option key={o} value={o} />
-            ))}
-          </datalist>
+          <PersonSuggest ariaLabel="新しい名前" value={name} onChange={setName} onPick={(p) => setName(p.name)} maxLength={60} autoFocus placeholder="例：佐藤 花子（登録済みの人からも選べます）" />
         </label>
         {opts.length > 0 && (
           <div className="spk-picks" role="group" aria-label="候補">

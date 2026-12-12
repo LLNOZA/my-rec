@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, errorMessage } from "../api";
 import type { MeetingExtra } from "../types";
 import { toast } from "./Toast";
+import { PersonSuggest } from "./PersonSuggest";
 
 type Person = { name: string; email?: string | null };
 
@@ -36,7 +37,10 @@ export function Participants({ meetingId, extra, onSaved }: { meetingId: string;
         <div className="people-edit">
           {rows.map((r, i) => (
             <div className="people-edit-row" key={i}>
-              <input className="input" aria-label={`${i + 1}人目の名前`} placeholder="名前" value={r.name} autoFocus={i === rows.length - 1 && !r.name} onChange={(e) => setRows((l) => l.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <PersonSuggest ariaLabel={`${i + 1}人目の名前`} placeholder="名前（登録済みの人から選べます）" value={r.name} autoFocus={i === rows.length - 1 && !r.name}
+                exclude={rows.filter((_, j) => j !== i).map((x) => x.name)}
+                onChange={(name) => setRows((l) => l.map((x, j) => (j === i ? { ...x, name } : x)))}
+                onPick={(p) => setRows((l) => l.map((x, j) => (j === i ? { name: p.name, email: p.emails[0] ?? x.email ?? "" } : x)))} />
               <input className="input" type="email" aria-label={`${i + 1}人目のメールアドレス`} placeholder="メールアドレス（任意）" value={r.email ?? ""} onChange={(e) => setRows((l) => l.map((x, j) => (j === i ? { ...x, email: e.target.value } : x)))} />
               <button type="button" className="btn btn-sm btn-icon" aria-label={`${r.name || `${i + 1}人目`}を外す`} onClick={() => setRows((l) => l.filter((_, j) => j !== i))}>
                 ×
