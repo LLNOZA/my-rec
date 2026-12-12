@@ -1,14 +1,16 @@
 // 17.69 会社・人のマスタ。中身を整えるのは主に AI（MCP）で、ここは見る・手で直す・AI の変更を確かめて元に戻す所。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { href, navigate, openMeeting, type DirRoute } from "../router";
-import type { DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview } from "../types";
+import type { DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirPerson } from "../types";
 import { toast } from "../components/Toast";
 import { DirectoryList } from "../components/DirectoryList";
 import { DirectoryProfile, profileDiff } from "../components/DirectoryProfile";
 import { askConfirm } from "../components/askConfirm";
+import { DirPicker, companyItem, type Picked } from "../components/DirPicker";
 
 const ymd = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("ja-JP", { year: "numeric", month: "numeric", day: "numeric" }) : "");
+const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const AI_PROMPT = "myrec の、まだ整理していない会議を見て、会社と人にひもづけて。会社名・人名の表記ゆれや二重もそろえて。迷うものは変えずに、あとで教えて。";
 
 /** サーバーのマスタを読む。reload で読み直す */
@@ -61,7 +63,7 @@ function LoadError({ message }: { message: string }) {
 }
 
 function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
-  const { data: ov, error, reload } = useLoad<DirOverview>(() => api.dir.overview(), []);
+  const { data: ov, error, reload } = useLoad(() => api.dir.counts(), []);
   // これまでの会議が多いと、サーバーは何回かに分けて読み込む。終わるまで読み直す
   const pending = ov?.pending ?? 0;
   useEffect(() => {
@@ -77,8 +79,8 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
     return () => window.removeEventListener("focus", reload);
   }, [tab, reload]);
   const tabs: { id: NonNullable<DirRoute["tab"]>; label: string }[] = [
-    { id: "companies", label: `会社${ov ? ` ${ov.companies.length}` : ""}` },
-    { id: "people", label: `人${ov ? ` ${ov.people.length}` : ""}` },
+    { id: "companies", label: `会社${ov ? ` ${ov.companies}` : ""}` },
+    { id: "people", label: `人${ov ? ` ${ov.people}` : ""}` },
     { id: "unlinked", label: `未整理の会議${ov ? ` ${ov.unlinked}` : ""}` },
     { id: "log", label: "変更の記録" },
   ];
@@ -116,7 +118,6 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
       {adding && (
         <AddForm
           kind={adding}
-          companies={ov?.companies ?? []}
           onClose={() => setAdding(null)}
           onDone={(kind, id) => {
             setAdding(null);
@@ -124,12 +125,12 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
           }}
         />
       )}
-      {tab === "companies" && ov && (
-        <DirectoryList kind="company" entries={ov.companies} query={q}
+      {tab === "companies" && (
+        <PagedList kind="company" q={q} noCompany={false} version={ov}
           empty="まだ会社がありません。「未整理の会議」から AI に頼むか、「＋ 会社を足す」で作れます。" />
       )}
-      {tab === "people" && ov && (
-        <DirectoryList kind="person" entries={ov.people} query={q} noCompany={noCompany}
+      {tab === "people" && (
+        <PagedList kind="person" q={q} noCompany={noCompany} version={ov}
           empty="まだ人がいません。会議の参加者（メールアドレスが分かる人）は、同期すると自動で入ります。" />
       )}
       {tab === "unlinked" && <UnlinkedList onChanged={reload} />}
@@ -138,10 +139,66 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
   );
 }
 
-function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "person"; companies: DirCompany[]; onClose: () => void; onDone: (kind: "company" | "person", id: string) => void }) {
+const PAGE = 50;
+/** 会社・人の一覧。サーバーで絞り込み、50 件ずつ読む（何千件あっても全件は読まない） */
+function PagedList({ kind, q, noCompany, version, empty }: { kind: "company" | "person"; q: string; noCompany: boolean; version: unknown; empty: string }) {
+  const [items, setItems] = useState<(DirCompany | DirPerson)[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const shown = items?.length ?? 0;
+  const page = (offset: number, limit: number) => kind === "company"
+    ? api.dir.searchCompanies(q.trim(), limit, offset).then((r) => ({ total: r.total, list: r.companies as (DirCompany | DirPerson)[] }))
+    : api.dir.searchPeople(q.trim(), limit, offset, noCompany).then((r) => ({ total: r.total, list: r.people as (DirCompany | DirPerson)[] }));
+  const [lastKey, setLastKey] = useState("");
+  const key = `${kind}|${q.trim()}|${noCompany}`;
+  useEffect(() => {
+    let alive = true;
+    // 検索の語が変わったら最初から。読み直し（再読み込み・ウィンドウへの復帰）は、読んだ所まで読み直す
+    const limit = key === lastKey ? Math.max(PAGE, shown) : PAGE;
+    const t = window.setTimeout(() => {
+      page(0, limit).then(
+        (r) => alive && (setItems(r.list), setTotal(r.total), setError(null), setLastKey(key)),
+        (e) => alive && setError(errorMessage(e)),
+      );
+    }, key !== lastKey && q.trim() ? 250 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [key, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const more = async () => {
+    setBusy(true);
+    try {
+      const r = await page(shown, PAGE);
+      setItems((cur) => [...(cur ?? []), ...r.list.filter((x) => !(cur ?? []).some((c) => c.id === x.id))]);
+      setTotal(r.total);
+    } catch (e) {
+      toast(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (error) return <LoadError message={error} />;
+  if (!items) return null;
+  return (
+    <>
+      <DirectoryList kind={kind === "company" ? "company" : "person"} entries={items} query={q} noCompany={noCompany} matched={total} empty={empty} />
+      {shown < total && (
+        <div className="dir-more-row">
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void more()}>
+            {busy ? "読み込んでいます…" : `もっと見る（あと ${total - shown} 件）`}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function AddForm({ kind, onClose, onDone }: { kind: "company" | "person"; onClose: () => void; onDone: (kind: "company" | "person", id: string) => void }) {
   const [name, setName] = useState("");
   const [extra, setExtra] = useState("");
-  const [companyId, setCompanyId] = useState("");
+  const [company, setCompany] = useState<Picked | null>(null);
   const [busy, setBusy] = useState(false);
   const [profile, setProfile] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
@@ -150,7 +207,7 @@ function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "pers
     setBusy(true);
     try {
       if (kind === "company") onDone("company", (await api.dir.createCompany({ name, domains: list, note, profile: profileDiff({}, profile) })).company.id);
-      else onDone("person", (await api.dir.createPerson({ name, emails: list, companyId: companyId || null, note, profile: profileDiff({}, profile) })).person.id);
+      else onDone("person", (await api.dir.createPerson({ name, emails: list, companyId: company?.id ?? null, note, profile: profileDiff({}, profile) })).person.id);
     } catch (e) {
       toast(errorMessage(e));
     } finally {
@@ -175,10 +232,11 @@ function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "pers
         {kind === "company" && <span className="muted small dir-hint">このドメインのメールアドレスの人は、自動でこの会社に入ります。</span>}
       </label>
       {kind === "person" && (
-        <label className="field">
+        <div className="field">
           会社（任意）
-          <CompanySelect companies={companies} value={companyId} onChange={setCompanyId} />
-        </label>
+          <DirPicker kind="company" label="会社" value={company} onChange={setCompany} allowNone
+            suggest={() => { const emails = list.filter((e) => EMAIL_RE.test(e)); return emails.length ? api.dir.suggestCompanies({ emails }).then((r) => r.suggestions.map((x) => companyItem(x.company, x.reason))) : Promise.resolve([]); }} />
+        </div>
       )}
       <DirectoryProfile kind={kind} draft={profile} onChange={setProfile} />
       <label className="field">メモ<textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} rows={2} /></label>
@@ -191,20 +249,6 @@ function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "pers
         </button>
       </div>
     </form>
-  );
-}
-
-function CompanySelect({ companies, value, onChange, except }: { companies: DirCompany[]; value: string; onChange: (id: string) => void; except?: string }) {
-  const sorted = useMemo(() => companies.filter((c) => c.id !== except).sort((a, b) => a.name.localeCompare(b.name, "ja")), [companies, except]);
-  return (
-    <select className="select" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">（なし）</option>
-      {sorted.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.name}
-        </option>
-      ))}
-    </select>
   );
 }
 
@@ -327,13 +371,12 @@ function LockNote({ locked, what, onUnlock }: { locked: boolean; what: string; o
 
 function CompanyPage({ id }: { id: string }) {
   const { data, error, reload } = useLoad(() => api.dir.company(id), [id]);
-  const ov = useLoad(() => api.dir.overview(), [id]);
   const [name, setName] = useState("");
   const [domains, setDomains] = useState("");
   const [note, setNote] = useState("");
   const [profile, setProfile] = useState<Record<string, string>>({});
-  const [mergeFrom, setMergeFrom] = useState("");
-  const [addPerson, setAddPerson] = useState("");
+  const [mergeFrom, setMergeFrom] = useState<Picked | null>(null);
+  const [addPerson, setAddPerson] = useState<Picked | null>(null);
   const c = data?.company;
   useEffect(() => {
     if (!c) return;
@@ -353,14 +396,12 @@ function CompanyPage({ id }: { id: string }) {
     ...(Object.keys(profileChanges).length ? { profile: profileChanges, profile_before: Object.fromEntries(Object.keys(profileChanges).map((key) => [key, c.profile?.[key] ?? ""])) } : {}),
   };
   const dirty = Object.keys(patch).length > 0;
-  const save = () => run(api.dir.updateCompany(id, patch), "保存しました", () => (reload(), ov.reload()), " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
-  const others = (ov.data?.companies ?? []).filter((x) => x.id !== id);
-  const outsiders = (ov.data?.people ?? []).filter((p) => p.companyId !== id).sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  const save = () => run(api.dir.updateCompany(id, patch), "保存しました", reload, " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
   const merge = async () => {
-    const from = others.find((x) => x.id === mergeFrom);
+    const from = mergeFrom;
     if (!from) return;
     if (!(await askConfirm(`「${from.name}」を「${c.name}」にまとめますか？\n\n「${from.name}」の人・ドメイン・会議は「${c.name}」に移り、「${from.name}」はなくなります。「変更の記録」から元に戻せます。`, { ok: "まとめる" }))) return;
-    await run(api.dir.mergeCompanies(id, [from.id]), "まとめました", () => (setMergeFrom(""), reload(), ov.reload()));
+    await run(api.dir.mergeCompanies(id, [from.id]), "まとめました", () => (setMergeFrom(null), reload()));
   };
   const remove = async () => {
     if (!(await askConfirm(`「${c.name}」を消しますか？\n\n所属している ${c.people} 人は、会社なしになります。「変更の記録」から元に戻せます。`, { ok: "消す", danger: true }))) return;
@@ -385,7 +426,7 @@ function CompanyPage({ id }: { id: string }) {
             種類
             <div className="seg" role="radiogroup" aria-label="種類">
               {(["external", "internal"] as const).map((k) => (
-                <button key={k} type="button" role="radio" aria-checked={c.kind === k} aria-selected={c.kind === k} onClick={() => c.kind !== k && void run(api.dir.updateCompany(id, { kind: k }), null, () => (reload(), ov.reload()))}>
+                <button key={k} type="button" role="radio" aria-checked={c.kind === k} aria-selected={c.kind === k} onClick={() => c.kind !== k && void run(api.dir.updateCompany(id, { kind: k }), null, reload)}>
                   {k === "external" ? "社外" : "社内（自分の会社）"}
                 </button>
               ))}
@@ -413,23 +454,14 @@ function CompanyPage({ id }: { id: string }) {
       <section aria-label="人">
         <h2 className="dir-h2">人（{data.people.length}）</h2>
         <DirectoryList kind="person" entries={data.people} empty="まだ人がいません。" action={(p) => (
-          <button type="button" className="btn btn-sm" aria-label={`${p.name} をこの会社から外す`} onClick={() => void run(api.dir.updatePerson(p.id, { companyId: null }), `${p.name} を外しました`, () => (reload(), ov.reload()))}>
+          <button type="button" className="btn btn-sm" aria-label={`${p.name} をこの会社から外す`} onClick={() => void run(api.dir.updatePerson(p.id, { companyId: null }), `${p.name} を外しました`, reload)}>
             外す
           </button>
         )} />
         <div className="card dir-list dir-member-add">
           <div className="dir-row dir-row-add">
-            <select className="select" value={addPerson} onChange={(e) => setAddPerson(e.target.value)} aria-label="この会社に入れる人">
-              <option value="">人を選んで、この会社に入れる…</option>
-              {outsiders.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.emails[0] ? `（${p.emails[0]}）` : ""}
-                  {p.companyName ? ` ← ${p.companyName}` : ""}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="btn btn-sm" disabled={!addPerson} onClick={() => void run(api.dir.updatePerson(addPerson, { companyId: id }), "入れました", () => (setAddPerson(""), reload(), ov.reload()))}>
+            <DirPicker kind="person" label="この会社に入れる人" placeholder="人を探して、この会社に入れる…" value={addPerson} onChange={setAddPerson} exclude={data.people.map((x) => x.id)} />
+            <button type="button" className="btn btn-sm" disabled={!addPerson} onClick={() => addPerson && void run(api.dir.updatePerson(addPerson.id, { companyId: id }), "入れました", () => (setAddPerson(null), reload()))}>
               入れる
             </button>
           </div>
@@ -445,14 +477,7 @@ function CompanyPage({ id }: { id: string }) {
 
       <section className="card dir-danger" aria-label="まとめる・消す">
         <div className="dir-row dir-row-add">
-          <select className="select" value={mergeFrom} onChange={(e) => setMergeFrom(e.target.value)} aria-label="この会社にまとめる会社">
-            <option value="">同じ会社が二重にあるとき：ここにまとめる会社を選ぶ…</option>
-            {others.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}（人 {x.people}・会議 {x.meetings}）
-              </option>
-            ))}
-          </select>
+          <DirPicker kind="company" label="この会社にまとめる会社" placeholder="同じ会社が二重にあるとき：ここにまとめる会社を探す…" value={mergeFrom} onChange={setMergeFrom} exclude={[id]} />
           <button type="button" className="btn btn-sm" disabled={!mergeFrom} onClick={() => void merge()}>
             まとめる
           </button>
@@ -467,14 +492,13 @@ function CompanyPage({ id }: { id: string }) {
 
 function PersonPage({ id }: { id: string }) {
   const { data, error, reload } = useLoad(() => api.dir.person(id), [id]);
-  const ov = useLoad(() => api.dir.overview(), [id]);
   const [name, setName] = useState("");
   const [emails, setEmails] = useState("");
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
   const [profile, setProfile] = useState<Record<string, string>>({});
-  const [companyId, setCompanyId] = useState("");
-  const [mergeFrom, setMergeFrom] = useState("");
+  const [company, setCompany] = useState<Picked | null>(null);
+  const [mergeFrom, setMergeFrom] = useState<Picked | null>(null);
   const p = data?.person;
   useEffect(() => {
     if (!p) return;
@@ -483,7 +507,7 @@ function PersonPage({ id }: { id: string }) {
     setTitle(p.title);
     setNote(p.note);
     setProfile(p.profile ?? {});
-    setCompanyId(p.companyId ?? "");
+    setCompany(p.companyId ? { id: p.companyId, name: p.companyName ?? "" } : null);
   }, [p?.updatedAt, p?.emails.join(","), p?.companyId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <div className="page dir"><Back tab="people" /><LoadError message={error} /></div>;
   if (!p || !data) return <div className="page dir" />;
@@ -494,17 +518,16 @@ function PersonPage({ id }: { id: string }) {
     ...(title.trim() !== p.title ? { title: title.trim() } : {}),
     ...(note.trim() !== p.note ? { note: note.trim() } : {}),
     ...(emailList.slice().sort().join(",") !== p.emails.slice().sort().join(",") ? { emails: emailList } : {}),
-    ...(companyId !== (p.companyId ?? "") ? { companyId: companyId || null } : {}),
+    ...((company?.id ?? null) !== p.companyId ? { companyId: company?.id ?? null } : {}),
     ...(Object.keys(profileChanges).length ? { profile: profileChanges, profile_before: Object.fromEntries(Object.keys(profileChanges).map((key) => [key, p.profile?.[key] ?? ""])) } : {}),
   };
   const dirty = Object.keys(patch).length > 0;
-  const save = () => run(api.dir.updatePerson(id, patch), "保存しました", () => (reload(), ov.reload()), " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
-  const others = (ov.data?.people ?? []).filter((x) => x.id !== id).sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  const save = () => run(api.dir.updatePerson(id, patch), "保存しました", reload, " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
   const merge = async () => {
-    const from = others.find((x) => x.id === mergeFrom);
+    const from = mergeFrom;
     if (!from) return;
     if (!(await askConfirm(`「${from.name}」を「${p.name}」にまとめますか？\n\n「${from.name}」のメールアドレスと会議は「${p.name}」に移り、「${from.name}」はなくなります。「変更の記録」から元に戻せます。`, { ok: "まとめる" }))) return;
-    await run(api.dir.mergePeople(id, [from.id]), "まとめました", () => (setMergeFrom(""), reload(), ov.reload()));
+    await run(api.dir.mergePeople(id, [from.id]), "まとめました", () => (setMergeFrom(null), reload()));
   };
   const remove = async () => {
     if (!(await askConfirm(`「${p.name}」を消しますか？\n\n会議とのひもづけも外れます。「変更の記録」から元に戻せます。`, { ok: "消す", danger: true }))) return;
@@ -520,16 +543,16 @@ function PersonPage({ id }: { id: string }) {
           <LockNote locked={p.nameLocked} what="名前" onUnlock={() => void run(api.dir.updatePerson(id, { nameLocked: false }), null, reload)} />
         </label>
         <div className="dir-fields">
-          <label className="field">
+          <div className="field">
             会社
-            <CompanySelect companies={ov.data?.companies ?? []} value={companyId} onChange={setCompanyId} />
+            <DirPicker kind="company" label="会社" value={company} onChange={setCompany} allowNone suggest={() => api.dir.suggestCompanies({ personId: id }).then((r) => r.suggestions.map((x) => companyItem(x.company, x.reason)))} />
             <LockNote locked={p.companyLocked} what="会社" onUnlock={() => void run(api.dir.updatePerson(id, { companyLocked: false }), null, reload)} />
             {p.companyId && (
               <a className="small" href={href({ name: "directory", kind: "company", id: p.companyId })}>
                 {p.companyName} のページへ
               </a>
             )}
-          </label>
+          </div>
           <label className="field">
             肩書き
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -567,16 +590,7 @@ function PersonPage({ id }: { id: string }) {
 
       <section className="card dir-danger" aria-label="まとめる・消す">
         <div className="dir-row dir-row-add">
-          <select className="select" value={mergeFrom} onChange={(e) => setMergeFrom(e.target.value)} aria-label="この人にまとめる人">
-            <option value="">同じ人が二重にいるとき：ここにまとめる人を選ぶ…</option>
-            {others.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-                {x.emails[0] ? `（${x.emails[0]}）` : ""}
-                {x.companyName ? `・${x.companyName}` : ""}
-              </option>
-            ))}
-          </select>
+          <DirPicker kind="person" label="この人にまとめる人" placeholder="同じ人が二重にいるとき：ここにまとめる人を探す…" value={mergeFrom} onChange={setMergeFrom} exclude={[id]} />
           <button type="button" className="btn btn-sm" disabled={!mergeFrom} onClick={() => void merge()}>
             まとめる
           </button>

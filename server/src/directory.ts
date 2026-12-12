@@ -119,6 +119,17 @@ export function companyKey(name: string): string {
 export function personKey(name: string): string {
   return name.normalize("NFKC").toLowerCase().replace(/(様|さま|さん|氏|殿|先生)$/u, "").replace(PUNCT, "");
 }
+/** 一覧の検索用の形（全角半角・大小・カタカナとひらがな・数字の間のハイフンの違いを無視） */
+const searchNorm = (text: string) => text.normalize("NFKC").toLowerCase()
+  .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
+  .replace(/(\d)[‐‑−ー-](?=\d)/g, "$1");
+const searchWords = (q: string) => searchNorm(q).split(/\s+/).filter(Boolean);
+/** 空白で区切った語がすべて、どれかの値に含まれる */
+const matchesAll = (words: string[], values: string[]) => {
+  if (!words.length) return false;
+  const text = searchNorm(values.join("\n"));
+  return words.every((w) => text.includes(w));
+};
 const normEmail = (s: unknown): string => (typeof s === "string" ? s.trim().toLowerCase() : "");
 const domainOf = (email: string): string => email.slice(email.lastIndexOf("@") + 1);
 const newId = (p: string) => `${p}_${randomBytes(9).toString("base64url")}`;
@@ -518,23 +529,81 @@ export class Directory {
     };
   }
 
+  /** 一覧の件数だけ（タブの数字用）。全件の中身は返さない */
+  counts() {
+    const s = this.load();
+    return { companies: s.companies.length, people: s.people.length, unlinked: this.unlinked({ limit: 1 }, s).total, meetings: s.meetings.size, pending: this.pending };
+  }
+
   listCompanies(q: string, limit: number, offset: number) {
     const s = this.load();
-    const k = companyKey(q), raw = q.trim().toLowerCase();
-    const all = s.companies.map(s.companyOut).filter((c) => !raw || (k && c.name && companyKey(c.name).includes(k)) || c.name.toLowerCase().includes(raw) || c.domains.some((d) => d.includes(raw)));
+    const k = companyKey(q), raw = q.trim().toLowerCase(), words = searchWords(q);
+    const all = s.companies.map(s.companyOut).filter((c) => !raw || (k && c.name && companyKey(c.name).includes(k)) || c.name.toLowerCase().includes(raw) || c.domains.some((d) => d.includes(raw))
+      || matchesAll(words, [c.name, ...c.domains, c.note, ...Object.values(c.profile ?? {})]));
     all.sort((a, b) => (b.lastMeetingAt ?? "").localeCompare(a.lastMeetingAt ?? "") || a.name.localeCompare(b.name, "ja"));
     return { total: all.length, companies: all.slice(offset, offset + limit) };
   }
   listPeople(o: { q?: string; companyId?: string; noCompany?: boolean; limit: number; offset: number }) {
     const s = this.load();
-    const raw = (o.q ?? "").trim().toLowerCase(), k = personKey(o.q ?? "");
+    const raw = (o.q ?? "").trim().toLowerCase(), k = personKey(o.q ?? ""), words = searchWords(o.q ?? "");
     const all = s.people.map(s.personOut).filter((p) => {
       if (o.companyId && p.companyId !== o.companyId) return false;
       if (o.noCompany && p.companyId) return false;
-      return !raw || (k && personKey(p.name).includes(k)) || p.emails.some((e) => e.includes(raw)) || (p.companyName ?? "").toLowerCase().includes(raw);
+      return !raw || (k && personKey(p.name).includes(k)) || p.emails.some((e) => e.includes(raw)) || (p.companyName ?? "").toLowerCase().includes(raw)
+        || matchesAll(words, [p.name, p.companyName ?? "", p.title, ...p.emails, p.note, ...Object.values(p.profile ?? {})]);
     });
     all.sort((a, b) => (b.lastMeetingAt ?? "").localeCompare(a.lastMeetingAt ?? "") || a.name.localeCompare(b.name, "ja"));
     return { total: all.length, people: all.slice(o.offset, o.offset + o.limit) };
+  }
+  /** 予定の参加者のメールアドレスに合う人（予定に人を足すときのおすすめ） */
+  suggestPeople(v: unknown) {
+    const emails = cleanEmails(((v ?? {}) as Record<string, unknown>).emails);
+    if (!emails.length) return { suggestions: [] };
+    const s = this.load();
+    const ids = new Set<string>();
+    for (const e of emails) {
+      const r = this.db.prepare("SELECT person_id FROM dir_person_emails WHERE user_id = ? AND email = ?").get(this.userId, e) as { person_id: string } | undefined;
+      if (r && s.pById.has(r.person_id)) ids.add(r.person_id);
+    }
+    return { suggestions: [...ids].map((id) => ({ person: s.personOut(s.pById.get(id)!), reason: "予定の参加者" })) };
+  }
+  /** 人の会社を選ぶときのおすすめ。メールのドメインが合う会社、その人が出た会議の相手の会社、一緒に出た人の会社の順に、理由を付けて返す */
+  suggestCompanies(v: unknown) {
+    const x = (v ?? {}) as Record<string, unknown>;
+    const s = this.load();
+    const personId = typeof x.personId === "string" && x.personId ? x.personId : null;
+    const p = personId ? this.person(personId) : null;
+    const emails = new Set<string>(cleanEmails(x.emails));
+    if (p) for (const e of this.db.prepare("SELECT email FROM dir_person_emails WHERE user_id = ? AND person_id = ?").all(this.userId, p.id) as { email: string }[]) emails.add(e.email);
+    const score = new Map<string, { score: number; reasons: string[] }>();
+    const add = (cid: string | null, n: number, reason: string) => {
+      if (!cid || !s.cById.has(cid) || cid === p?.company_id) return;
+      const cur = score.get(cid) ?? { score: 0, reasons: [] };
+      cur.score += n;
+      if (!cur.reasons.includes(reason)) cur.reasons.push(reason);
+      score.set(cid, cur);
+    };
+    for (const e of emails) {
+      const d = domainOf(e);
+      if (FREE_MAIL.has(d)) continue;
+      const r = this.db.prepare("SELECT company_id FROM dir_company_domains WHERE user_id = ? AND domain = ?").get(this.userId, d) as { company_id: string } | undefined;
+      add(r?.company_id ?? null, 1000, `メールのドメイン（${d}）`);
+    }
+    if (p) {
+      const inMeeting = new Map<string, number>(), withPeople = new Map<string, number>();
+      for (const mid of s.meetingsOfPerson.get(p.id) ?? []) {
+        for (const cid of s.companiesOfMeeting.get(mid)?.keys() ?? []) inMeeting.set(cid, (inMeeting.get(cid) ?? 0) + 1);
+        for (const { person } of s.peopleOfMeeting.get(mid) ?? []) if (person.id !== p.id && person.company_id) withPeople.set(person.company_id, (withPeople.get(person.company_id) ?? 0) + 1);
+      }
+      for (const [cid, n] of inMeeting) add(cid, 10 * n, `この人の会議の相手（${n} 回）`);
+      for (const [cid, n] of withPeople) if (!inMeeting.has(cid)) add(cid, n, `一緒に出た人の会社（${n} 回）`);
+    }
+    const out = [...score.entries()]
+      .filter(([cid]) => s.cById.get(cid)?.kind !== "internal" || score.get(cid)!.score >= 1000)
+      .sort((a, b) => b[1].score - a[1].score || s.cById.get(a[0])!.name.localeCompare(s.cById.get(b[0])!.name, "ja"))
+      .slice(0, 5)
+      .map(([cid, r]) => ({ company: s.companyOut(s.cById.get(cid)!), reason: r.reasons.join("・") }));
+    return { suggestions: out };
   }
   getCompany(id: string) {
     const s = this.load();
@@ -1219,6 +1288,10 @@ export async function handleDirHttp(dir: Directory, method: string, path: string
     }
   }
   if (a === "overview" && method === "GET") return dir.overview();
+  // メールアドレスを URL に入れないため POST
+  if (a === "company-suggestions" && !id && method === "POST") return dir.suggestCompanies(await body());
+  if (a === "person-suggestions" && !id && method === "POST") return dir.suggestPeople(await body());
+  if (a === "counts" && method === "GET") return dir.counts();
   if (a === "meeting-index" && method === "GET") return { meetings: dir.meetingIndex() };
   if (a === "unlinked" && method === "GET") return dir.unlinked({ limit: num("limit", 50, 200), offset: num("offset", 0, 100000) });
   if (a === "companies") {

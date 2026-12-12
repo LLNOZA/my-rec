@@ -303,3 +303,51 @@ test("会社・人：これまでの会議は何回かに分けて読み込む�
   assert.equal(other.log(5000).length, 3000, "記録は新しいほうから 3000 件");
   db.close();
 });
+
+test("会社・人：会社を選ぶときのおすすめ（ドメイン・会議の相手）と、件数を絞った検索", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    const abc = (await c.req("POST", "/v1/dir/companies", { name: "株式会社ABC商事", domains: ["abc.example"] })).json.company;
+    const xyz = (await c.req("POST", "/v1/dir/companies", { name: "XYZ工業", domains: ["xyz.example"] })).json.company;
+    for (let i = 0; i < 30; i++) await c.req("POST", "/v1/dir/companies", { name: `テスト会社${String(i).padStart(2, "0")}` });
+    await c.req("POST", "/v1/sync/push", { docs: [
+      doc("m1", "XYZ 打ち合わせ", "2026-12-01T01:00:00Z", { participants: [{ name: "鈴木", email: "suzuki@xyz.example" }, { name: "佐藤" }] }),
+      doc("m2", "XYZ 2 回目", "2026-12-02T01:00:00Z", { participants: [{ name: "鈴木", email: "suzuki@xyz.example" }, { name: "佐藤" }] }),
+    ] });
+    const sato = (await c.req("POST", "/v1/dir/people", { name: "佐藤" })).json.person;
+    for (const m of ["m1", "m2"]) await c.req("POST", `/v1/dir/meetings/${m}/links`, { personIds: [sato.id] });
+
+    // 会社の決まっていない人：その人の会議の相手の会社がおすすめに出る
+    const s1 = (await c.req("POST", "/v1/dir/company-suggestions", { personId: sato.id })).json.suggestions;
+    assert.deepEqual(s1.map((x: any) => [x.company.id, x.reason]), [[xyz.id, "この人の会議の相手（2 回）"]]);
+    // メールのドメインが合う会社がいちばん上。だれでも使えるドメインからは出さない
+    const s2 = (await c.req("POST", "/v1/dir/company-suggestions", { personId: sato.id, emails: ["sato@abc.example", "sato@gmail.com"] })).json.suggestions;
+    assert.deepEqual(s2.map((x: any) => x.company.id), [abc.id, xyz.id]);
+    assert.equal(s2[0].reason, "メールのドメイン（abc.example）");
+    // 今の会社はおすすめに出さない
+    await c.req("PATCH", `/v1/dir/people/${sato.id}`, { companyId: xyz.id });
+    assert.deepEqual((await c.req("POST", "/v1/dir/company-suggestions", { personId: sato.id })).json.suggestions, []);
+    // 人がまだいない（作る前）：打ったメールアドレスだけで出す
+    assert.deepEqual((await c.req("POST", "/v1/dir/company-suggestions", { emails: ["x@xyz.example"] })).json.suggestions.map((x: any) => x.company.id), [xyz.id]);
+    assert.equal((await c.req("POST", "/v1/dir/company-suggestions", { personId: "p_none" })).status, 404);
+    // 予定の参加者のメールアドレスに合う人
+    const suzuki = (await c.req("GET", "/v1/dir/people?q=suzuki")).json.people[0];
+    assert.deepEqual((await c.req("POST", "/v1/dir/person-suggestions", { emails: ["Suzuki@xyz.example", "nobody@xyz.example"] })).json.suggestions.map((x: any) => [x.person.id, x.reason]), [[suzuki.id, "予定の参加者"]]);
+    // タブの数字だけ（全件の中身は返さない）
+    const counts = (await c.req("GET", "/v1/dir/counts")).json;
+    assert.deepEqual([counts.companies, counts.people], [32, 2]);
+    assert.equal(counts.list, undefined);
+    // 一覧の検索は、メモ・プロフィールの値も、空白区切りの全部の語で探す（カタカナとひらがなの違いは無視）
+    await c.req("PATCH", `/v1/dir/companies/${xyz.id}`, { note: "工場の見学に行った", profile: { industry: "金属加工" } });
+    assert.deepEqual((await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("金属 見学"))).json.companies.map((x: any) => x.id), [xyz.id]);
+    assert.equal((await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("金属 東京"))).json.total, 0);
+    await c.req("PATCH", `/v1/dir/people/${sato.id}`, { title: "ぶちょう" });
+    assert.deepEqual((await c.req("GET", "/v1/dir/people?q=" + encodeURIComponent("ブチョウ"))).json.people.map((x: any) => x.id), [sato.id]);
+    // 検索は上位だけ返し、全部で何件かも返す
+    const r = (await c.req("GET", "/v1/dir/companies?q=" + encodeURIComponent("テスト会社") + "&limit=20")).json;
+    assert.equal(r.companies.length, 20);
+    assert.equal(r.total, 30);
+  } finally {
+    await c.close();
+  }
+});
