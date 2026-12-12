@@ -92,6 +92,7 @@ for (const kind of ['company', 'person']) for (const scenario of ['clear', 'new'
       } : name === '../api' ? { api: { dir: {
         updateCompany: update, updatePerson: update,
       } }, errorMessage: String }
+        : name === '../components/DirectoryList' ? { DirectoryList: () => null }
         : name === '../components/DirectoryProfile' ? exports
         : name === '../components/Toast' ? { toast: (message) => messages.push(message) }
         : name === '../router' ? { href: () => '#', navigate: () => {} }

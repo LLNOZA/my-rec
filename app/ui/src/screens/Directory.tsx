@@ -4,6 +4,7 @@ import { api, errorMessage } from "../api";
 import { href, navigate, openMeeting, type DirRoute } from "../router";
 import type { DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview } from "../types";
 import { toast } from "../components/Toast";
+import { DirectoryList } from "../components/DirectoryList";
 import { DirectoryProfile, profileDiff } from "../components/DirectoryProfile";
 import { askConfirm } from "../components/askConfirm";
 
@@ -69,12 +70,12 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
   const [q, setQ] = useState("");
   const [noCompany, setNoCompany] = useState(false);
   const [adding, setAdding] = useState<"company" | "person" | null>(null);
-  const k = q.trim().toLowerCase();
-  const companies = useMemo(() => (ov?.companies ?? []).filter((c) => !k || c.name.toLowerCase().includes(k) || c.domains.some((d) => d.includes(k))), [ov, k]);
-  const people = useMemo(
-    () => (ov?.people ?? []).filter((p) => (!noCompany || !p.companyId) && (!k || p.name.toLowerCase().includes(k) || p.emails.some((e) => e.includes(k)) || (p.companyName ?? "").toLowerCase().includes(k))),
-    [ov, k, noCompany],
-  );
+  // 外部の MCP で更新した情報も、一覧に戻ったときに反映する。
+  useEffect(() => {
+    if (tab !== "people" && tab !== "companies") return;
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [tab, reload]);
   const tabs: { id: NonNullable<DirRoute["tab"]>; label: string }[] = [
     { id: "companies", label: `会社${ov ? ` ${ov.companies.length}` : ""}` },
     { id: "people", label: `人${ov ? ` ${ov.people.length}` : ""}` },
@@ -85,26 +86,27 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
     <div className="page dir">
       <div className="home-head">
         <h1 className="h1">会社・人</h1>
-        <span className="muted">会議の相手を、会社と人でたどれます</span>
+        <span className="muted">名前を選ぶと、プロフィールを編集できます</span>
       </div>
       {error && <LoadError message={error} />}
       {pending > 0 && <p className="muted small" role="status">これまでの会議を読み込んでいます…（あと約 {pending} 件）</p>}
       <div className="dir-bar">
         <div className="seg" role="tablist" aria-label="表示">
           {tabs.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => navigate({ name: "directory", tab: t.id })}>
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { if (tab !== t.id) { setQ(""); navigate({ name: "directory", tab: t.id }); } }}>
               {t.label}
             </button>
           ))}
         </div>
         {(tab === "companies" || tab === "people") && (
           <>
-            <input className="input dir-search" type="search" placeholder={tab === "companies" ? "会社名・ドメインで探す" : "名前・メールアドレス・会社名で探す"} value={q} onChange={(e) => setQ(e.target.value)} aria-label="探す" />
+            <input className="input dir-search" type="search" placeholder={tab === "companies" ? "会社名・業種・所在地・メモなど" : "名前・会社・趣味・連絡先など"} value={q} onChange={(e) => setQ(e.target.value)} aria-label={tab === "companies" ? "会社を探す" : "人を探す"} />
             {tab === "people" && (
               <label className="dir-check">
                 <input type="checkbox" checked={noCompany} onChange={(e) => setNoCompany(e.target.checked)} /> 会社なしだけ
               </label>
             )}
+            <button type="button" className="btn btn-sm" onClick={reload} title="MCP などで変更した情報を読み込みます">再読み込み</button>
             <button type="button" className="btn btn-sm" onClick={() => setAdding(tab === "companies" ? "company" : "person")}>
               ＋ {tab === "companies" ? "会社" : "人"}を足す
             </button>
@@ -123,48 +125,12 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
         />
       )}
       {tab === "companies" && ov && (
-        <section className="card dir-list" aria-label="会社の一覧">
-          {companies.length === 0 ? (
-            <p className="empty">
-              {ov.companies.length === 0
-                ? "まだ会社がありません。「未整理の会議」から AI に頼むか、「＋ 会社を足す」で作れます。"
-                : "当てはまる会社がありません。"}
-            </p>
-          ) : (
-            companies.map((c) => (
-              <a key={c.id} className="dir-row" href={href({ name: "directory", kind: "company", id: c.id })}>
-                <span className="dir-name">
-                  <b>{c.name}</b>
-                  {c.kind === "internal" && <span className="badge">社内</span>}
-                </span>
-                <span className="dir-sub muted small">{c.domains.join("　")}</span>
-                <span className="dir-num small">人 {c.people}</span>
-                <span className="dir-num small">会議 {c.meetings}</span>
-                <span className="dir-date muted small">{ymd(c.lastMeetingAt)}</span>
-              </a>
-            ))
-          )}
-        </section>
+        <DirectoryList kind="company" entries={ov.companies} query={q}
+          empty="まだ会社がありません。「未整理の会議」から AI に頼むか、「＋ 会社を足す」で作れます。" />
       )}
       {tab === "people" && ov && (
-        <section className="card dir-list" aria-label="人の一覧">
-          {people.length === 0 ? (
-            <p className="empty">{ov.people.length === 0 ? "まだ人がいません。会議の参加者（メールアドレスが分かる人）は、同期すると自動で入ります。" : "当てはまる人がいません。"}</p>
-          ) : (
-            people.map((p) => (
-              <a key={p.id} className="dir-row" href={href({ name: "directory", kind: "person", id: p.id })}>
-                <span className="dir-name">
-                  <b>{p.name}</b>
-                  {p.self && <span className="badge">自分</span>}
-                </span>
-                <span className="dir-sub small">{p.companyName ?? <span className="muted">会社なし</span>}</span>
-                <span className="dir-sub muted small">{p.emails[0] ?? ""}</span>
-                <span className="dir-num small">会議 {p.meetings}</span>
-                <span className="dir-date muted small">{ymd(p.lastMeetingAt)}</span>
-              </a>
-            ))
-          )}
-        </section>
+        <DirectoryList kind="person" entries={ov.people} query={q} noCompany={noCompany}
+          empty="まだ人がいません。会議の参加者（メールアドレスが分かる人）は、同期すると自動で入ります。" />
       )}
       {tab === "unlinked" && <UnlinkedList onChanged={reload} />}
       {tab === "log" && <LogList onChanged={reload} />}
@@ -446,20 +412,12 @@ function CompanyPage({ id }: { id: string }) {
 
       <section aria-label="人">
         <h2 className="dir-h2">人（{data.people.length}）</h2>
-        <div className="card dir-list">
-          {data.people.length === 0 && <p className="empty">まだ人がいません。</p>}
-          {data.people.map((p) => (
-            <div key={p.id} className="dir-row dir-row-person">
-              <a className="dir-name" href={href({ name: "directory", kind: "person", id: p.id })}>
-                <b>{p.name}</b>
-              </a>
-              <span className="dir-sub muted small">{[p.title, p.emails[0]].filter(Boolean).join("　")}</span>
-              <span className="dir-num small">会議 {p.meetings}</span>
-              <button type="button" className="btn btn-sm" aria-label={`${p.name} をこの会社から外す`} onClick={() => void run(api.dir.updatePerson(p.id, { companyId: null }), `${p.name} を外しました`, () => (reload(), ov.reload()))}>
-                外す
-              </button>
-            </div>
-          ))}
+        <DirectoryList kind="person" entries={data.people} empty="まだ人がいません。" action={(p) => (
+          <button type="button" className="btn btn-sm" aria-label={`${p.name} をこの会社から外す`} onClick={() => void run(api.dir.updatePerson(p.id, { companyId: null }), `${p.name} を外しました`, () => (reload(), ov.reload()))}>
+            外す
+          </button>
+        )} />
+        <div className="card dir-list dir-member-add">
           <div className="dir-row dir-row-add">
             <select className="select" value={addPerson} onChange={(e) => setAddPerson(e.target.value)} aria-label="この会社に入れる人">
               <option value="">人を選んで、この会社に入れる…</option>
