@@ -1,5 +1,6 @@
 // 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
 // 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
+import { GuestInput } from "./GuestInput";
 import { JoinChooser } from "./JoinChooser";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
@@ -754,15 +755,8 @@ export function EventPanel({
   const cal = calendars.find((c) => c.id === e.calendarId);
   const writable = isNew || (event.writable && (cal?.writable ?? false));
   const isGoogle = e.calendarId.startsWith("g:");
-  const [guest, setGuest] = useState("");
-  const addGuest = () => {
-    const v = guest.trim().replace(/[,、;\s]+$/, "");
-    if (!v) return;
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return toast("メールアドレスを入れてください");
-    if (e.attendees.some((a) => a.email?.toLowerCase() === v.toLowerCase())) return setGuest("");
-    setE({ ...e, attendees: [...e.attendees, { name: v, email: v, response: "needsAction" }] });
-    setGuest("");
-  };
+  const addGuest = (g: { name: string; email: string }) =>
+    setE((cur) => (cur.attendees.some((a) => a.email?.toLowerCase() === g.email.toLowerCase()) ? cur : { ...cur, attendees: [...cur.attendees, { name: g.name, email: g.email, response: "needsAction" }] }));
   const rsvp = async (r: "accepted" | "tentative" | "declined") => {
     try {
       const next = await api.rsvpEvent(e.id, r);
@@ -1167,19 +1161,8 @@ export function EventPanel({
                         </>
                       )}
                       {writable && (
-                        <input
-                          className="cal-bare"
-                          value={guest}
-                          placeholder="ゲストを追加（メールアドレス・Enter）"
-                          onChange={(x) => setGuest(x.target.value)}
-                          onKeyDown={(x) => {
-                            if (x.key === "Enter" && !x.nativeEvent.isComposing) {
-                              x.preventDefault();
-                              addGuest();
-                            }
-                          }}
-                          onBlur={addGuest}
-                        />
+                        <GuestInput taken={e.attendees.map((a) => (a.email ?? "").toLowerCase()).filter(Boolean)} onAdd={addGuest}
+                          onInvalid={() => toast("メールアドレスを入れるか、候補から選んでください")} />
                       )}
                     </Row>
                   ) : (

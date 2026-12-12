@@ -964,7 +964,14 @@ export function createMockBackend(): Backend {
         mockEventLinks.set(key, links);
         return { people: links.has(person.id) ? [person] : [], companies: links.has(company.id) ? [company] : [] };
       }
+      const q = new URLSearchParams(String(path).split("?")[1] ?? "").get("q")?.trim().toLowerCase() ?? "";
+      const hit = (...v: string[]) => !q || q.split(/\s+/).every((w) => v.join("\n").toLowerCase().includes(w));
+      if (p === "/v1/dir/company-suggestions") return { suggestions: [{ company, reason: "メールのドメイン（abc.example）" }] };
+      if (p === "/v1/dir/person-suggestions") return { suggestions: [] };
       if (method !== "GET") throw new Error("モックでは、会社・人は変えられません");
+      if (p === "/v1/dir/counts") return { companies: 1, people: 1, unlinked: 0, meetings: 1, pending: 0 };
+      if (p === "/v1/dir/companies") { const list = hit(company.name, ...company.domains) ? [company] : []; return { total: list.length, companies: list }; }
+      if (p === "/v1/dir/people") { const list = hit(person.name, ...person.emails, person.companyName) ? [person] : []; return { total: list.length, people: list }; }
       if (p === "/v1/dir/overview") return { companies: [company], people: [person], unlinked: 0, meetings: 1 };
       if (p.startsWith("/v1/dir/companies/")) return { company, people: [person], meetings: [] };
       if (p.startsWith("/v1/dir/people/")) return { person, meetings: [] };
