@@ -65,7 +65,7 @@ struct RootView: View {
     }
 }
 
-/// 会議・AI に聞く・カレンダー（Mac アプリ・ブラウザ版の左のメニューと同じ）
+/// 会議・AI に聞く・カレンダー・会社・人（Mac アプリ・ブラウザ版の左のメニューと同じ）
 struct MainTabs: View {
     #if DEBUG
     // 17.49 はじめはカレンダーを開く。画面の確認用：MYREC_TAB=home などで別のタブから
@@ -78,6 +78,7 @@ struct MainTabs: View {
             HomeView().tabItem { Label("会議", systemImage: "list.bullet.rectangle") }.tag("home")
             AskAllView().tabItem { Label("AI に聞く", systemImage: "sparkles") }.tag("ask")
             CalendarTab().tabItem { Label("カレンダー", systemImage: "calendar") }.tag("calendar")
+            DirectoryView().tabItem { Label("会社・人", systemImage: "person.2") }.tag("directory")
         }
     }
 }
