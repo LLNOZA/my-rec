@@ -33,6 +33,8 @@ func readyInfo() -> [String: Any] {
 // ---- ブラウザ一覧 ----
 struct BrowserDef { let name: String; let prefixes: [String]; let appBundleIDs: [String]; let note: String? }
 let browserDefs: [BrowserDef] = [
+    BrowserDef(name: "Zoom", prefixes: ["us.zoom.xos"], appBundleIDs: ["us.zoom.xos"], note: nil),
+    BrowserDef(name: "Microsoft Teams", prefixes: ["com.microsoft.teams2", "com.microsoft.teams"], appBundleIDs: ["com.microsoft.teams2", "com.microsoft.teams"], note: nil),
     BrowserDef(name: "Google Chrome", prefixes: ["com.google.Chrome"], appBundleIDs: ["com.google.Chrome"], note: nil),
     BrowserDef(name: "Microsoft Edge", prefixes: ["com.microsoft.edgemac"], appBundleIDs: ["com.microsoft.edgemac"], note: nil),
     BrowserDef(name: "Arc", prefixes: ["company.thebrowser.Browser"], appBundleIDs: ["company.thebrowser.Browser"], note: nil),
@@ -172,8 +174,30 @@ func handle(_ line: String) {
         sendAck(id, readyInfo())
     case "list_inputs":
         DispatchQueue.global().async { sendAck(id, ["inputs": listInputs()]) }
+    case "default_audio_target":
+        // Launch Services の関連付けを照会するだけ。アプリ起動・Apple Event は行わない。
+        let raw = msg["url"] as? String ?? ""
+        DispatchQueue.main.async {
+            guard let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                  let app = NSWorkspace.shared.urlForApplication(toOpen: url),
+                  let bundle = Bundle(url: app)?.bundleIdentifier,
+                  let target = browserDefs.first(where: { $0.appBundleIDs.contains(bundle) }) else {
+                sendAck(id, ["name": NSNull()]); return
+            }
+            sendAck(id, ["name": target.name])
+        }
     case "list_browsers":
-        DispatchQueue.global().async { sendAck(id, ["browsers": listBrowsers()]) }
+        DispatchQueue.main.async {
+            var result: [String: Any] = ["browsers": listBrowsers()]
+            if let raw = msg["url"] as? String, let url = URL(string: raw),
+               ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+               let app = NSWorkspace.shared.urlForApplication(toOpen: url),
+               let bundle = Bundle(url: app)?.bundleIdentifier,
+               let target = browserDefs.first(where: { $0.appBundleIDs.contains(bundle) }) {
+                result["name"] = target.name
+            }
+            sendAck(id, result)
+        }
     case "start_capture":
         captureQueue.async { startCapture(msg); sendAck(id) }
     case "list_capture_targets":

@@ -4,6 +4,7 @@ import { api, errorMessage } from "../api";
 import { href, navigate, openMeeting, type DirRoute } from "../router";
 import type { DirCompany, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview } from "../types";
 import { toast } from "../components/Toast";
+import { DirectoryProfile, profileDiff } from "../components/DirectoryProfile";
 import { askConfirm } from "../components/askConfirm";
 
 const ymd = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("ja-JP", { year: "numeric", month: "numeric", day: "numeric" }) : "");
@@ -28,13 +29,13 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
 }
 
 /** 失敗をトーストにして、うまくいったら続きをする */
-async function run<T>(p: Promise<T>, okMsg: string | null, then?: (r: T) => void) {
+async function run<T>(p: Promise<T>, okMsg: string | null, then?: (r: T) => void, errorHint = "") {
   try {
     const r = await p;
     if (okMsg) toast(okMsg);
     then?.(r);
   } catch (e) {
-    toast(errorMessage(e));
+    toast(errorMessage(e) + errorHint);
   }
 }
 
@@ -176,12 +177,14 @@ function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "pers
   const [extra, setExtra] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [profile, setProfile] = useState<Record<string, string>>({});
+  const [note, setNote] = useState("");
   const list = extra.split(/[\s,、]+/).map((x) => x.trim()).filter(Boolean);
   const save = async () => {
     setBusy(true);
     try {
-      if (kind === "company") onDone("company", (await api.dir.createCompany({ name, domains: list })).company.id);
-      else onDone("person", (await api.dir.createPerson({ name, emails: list, companyId: companyId || null })).person.id);
+      if (kind === "company") onDone("company", (await api.dir.createCompany({ name, domains: list, note, profile: profileDiff({}, profile) })).company.id);
+      else onDone("person", (await api.dir.createPerson({ name, emails: list, companyId: companyId || null, note, profile: profileDiff({}, profile) })).person.id);
     } catch (e) {
       toast(errorMessage(e));
     } finally {
@@ -211,6 +214,8 @@ function AddForm({ kind, companies, onClose, onDone }: { kind: "company" | "pers
           <CompanySelect companies={companies} value={companyId} onChange={setCompanyId} />
         </label>
       )}
+      <DirectoryProfile kind={kind} draft={profile} onChange={setProfile} />
+      <label className="field">メモ<textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} rows={2} /></label>
       <div className="dir-form-actions">
         <button type="button" className="btn btn-sm" onClick={onClose}>
           やめる
@@ -360,6 +365,7 @@ function CompanyPage({ id }: { id: string }) {
   const [name, setName] = useState("");
   const [domains, setDomains] = useState("");
   const [note, setNote] = useState("");
+  const [profile, setProfile] = useState<Record<string, string>>({});
   const [mergeFrom, setMergeFrom] = useState("");
   const [addPerson, setAddPerson] = useState("");
   const c = data?.company;
@@ -368,12 +374,20 @@ function CompanyPage({ id }: { id: string }) {
     setName(c.name);
     setDomains(c.domains.join(", "));
     setNote(c.note);
+    setProfile(c.profile ?? {});
   }, [c?.updatedAt, c?.domains.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <div className="page dir"><Back tab="companies" /><LoadError message={error} /></div>;
   if (!c || !data) return <div className="page dir" />;
   const domainList = domains.split(/[\s,、]+/).map((x) => x.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
-  const dirty = name.trim() !== c.name || note.trim() !== c.note || domainList.join(",") !== c.domains.join(",");
-  const save = () => run(api.dir.updateCompany(id, { name, note, domains: domainList }), "保存しました", () => (reload(), ov.reload()));
+  const profileChanges = profileDiff(c.profile, profile);
+  const patch = {
+    ...(name.trim() !== c.name ? { name: name.trim() } : {}),
+    ...(note.trim() !== c.note ? { note: note.trim() } : {}),
+    ...(domainList.join(",") !== c.domains.join(",") ? { domains: domainList } : {}),
+    ...(Object.keys(profileChanges).length ? { profile: profileChanges, profile_before: Object.fromEntries(Object.keys(profileChanges).map((key) => [key, c.profile?.[key] ?? ""])) } : {}),
+  };
+  const dirty = Object.keys(patch).length > 0;
+  const save = () => run(api.dir.updateCompany(id, patch), "保存しました", () => (reload(), ov.reload()), " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
   const others = (ov.data?.companies ?? []).filter((x) => x.id !== id);
   const outsiders = (ov.data?.people ?? []).filter((p) => p.companyId !== id).sort((a, b) => a.name.localeCompare(b.name, "ja"));
   const merge = async () => {
@@ -413,6 +427,7 @@ function CompanyPage({ id }: { id: string }) {
             <span className="muted small dir-hint">社内にすると、会議の「相手の会社」には出しません。</span>
           </div>
         </div>
+        <DirectoryProfile kind="company" data={c} draft={profile} onChange={setProfile} />
         <label className="field">
           メモ
           <textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
@@ -499,6 +514,7 @@ function PersonPage({ id }: { id: string }) {
   const [emails, setEmails] = useState("");
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
+  const [profile, setProfile] = useState<Record<string, string>>({});
   const [companyId, setCompanyId] = useState("");
   const [mergeFrom, setMergeFrom] = useState("");
   const p = data?.person;
@@ -508,14 +524,23 @@ function PersonPage({ id }: { id: string }) {
     setEmails(p.emails.join(", "));
     setTitle(p.title);
     setNote(p.note);
+    setProfile(p.profile ?? {});
     setCompanyId(p.companyId ?? "");
   }, [p?.updatedAt, p?.emails.join(","), p?.companyId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <div className="page dir"><Back tab="people" /><LoadError message={error} /></div>;
   if (!p || !data) return <div className="page dir" />;
   const emailList = emails.split(/[\s,、]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
-  const dirty = name.trim() !== p.name || title.trim() !== p.title || note.trim() !== p.note || emailList.slice().sort().join(",") !== p.emails.join(",") || companyId !== (p.companyId ?? "");
-  const save = () =>
-    run(api.dir.updatePerson(id, { name, title, note, emails: emailList, ...(companyId !== (p.companyId ?? "") ? { companyId: companyId || null } : {}) }), "保存しました", () => (reload(), ov.reload()));
+  const profileChanges = profileDiff(p.profile, profile);
+  const patch = {
+    ...(name.trim() !== p.name ? { name: name.trim() } : {}),
+    ...(title.trim() !== p.title ? { title: title.trim() } : {}),
+    ...(note.trim() !== p.note ? { note: note.trim() } : {}),
+    ...(emailList.slice().sort().join(",") !== p.emails.slice().sort().join(",") ? { emails: emailList } : {}),
+    ...(companyId !== (p.companyId ?? "") ? { companyId: companyId || null } : {}),
+    ...(Object.keys(profileChanges).length ? { profile: profileChanges, profile_before: Object.fromEntries(Object.keys(profileChanges).map((key) => [key, p.profile?.[key] ?? ""])) } : {}),
+  };
+  const dirty = Object.keys(patch).length > 0;
+  const save = () => run(api.dir.updatePerson(id, patch), "保存しました", () => (reload(), ov.reload()), " 入力は保持しています。競合の場合は、入力内容を控えてページを再読み込みし、最新の値を確認してから編集し直してください。");
   const others = (ov.data?.people ?? []).filter((x) => x.id !== id).sort((a, b) => a.name.localeCompare(b.name, "ja"));
   const merge = async () => {
     const from = others.find((x) => x.id === mergeFrom);
@@ -548,7 +573,7 @@ function PersonPage({ id }: { id: string }) {
             )}
           </label>
           <label className="field">
-            肩書き・部署
+            肩書き
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
           </label>
         </div>
@@ -557,6 +582,7 @@ function PersonPage({ id }: { id: string }) {
           <input className="input" value={emails} onChange={(e) => setEmails(e.target.value)} placeholder="yamada@abc.co.jp, taro@example.com" />
           <span className="muted small dir-hint">このメールアドレスが会議の参加者に出てくると、自動でこの人につながります。</span>
         </label>
+        <DirectoryProfile kind="person" data={p} draft={profile} onChange={setProfile} />
         <label className="field">
           メモ
           <textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} rows={2} />

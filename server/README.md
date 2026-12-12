@@ -139,6 +139,24 @@ RECALL_MODE=mock MOCK_STEP_MS=1000 MOCK_AUTO_END_SEC=0 npm start
 
 Recall に関わるコードは `src/recall.ts` にまとめた（ドキュメントが曖昧な箇所には「未確認」と書いてある）。
 
+## 外部エージェントから会社・人を整理する
+
+既存のMCP URLで `initialize` と `tools/list` を呼ぶ。`initialize.instructions` に取得・対象の特定・紐付け・差分更新・再確認の手順がある。書き込み可能なURLだけが更新でき、読み取り専用URLへの直接の書込呼出しも拒否する。
+
+会議は `list_meetings` → `get_meeting` / `get_transcript` / `get_meeting_links` で読む。会社・人は `list_companies` / `list_people` と `get_company` / `get_person` で既存候補と `profile`・`profileMeta` を読み、本人・会社を確実に特定して既存idを使う。曖昧なら保留する。`link_meeting` で会議に紐付け、既存の作成・更新ツールに入れ子の `profile` で必要な文字列項目だけ渡す。既存情報を保持して追記し、推測で追加しない。省略は保持、空文字はクリア、手動変更・手動クリアの `locked: true` はAI上書き不可。根拠が会議なら任意の `source_meeting_id` にその自アカウントの会議idを添える。更新後は個別詳細と会議リンク・`get_meeting` を再取得する。
+
+更新時は `profile_before?: Record<string,string>` に変更する項目だけ読取時の文字列（未登録なら `""`）を渡す。例：`profile: { hobbies: "登山、読書" }, profile_before: { hobbies: "登山" }`。不一致なら更新全体が409（MCPはツールエラー）で取り消される。既に希望値なら冪等に成功する。競合時は詳細と根拠を再読込み・再確認し、最新値に合わせて追記する。古い値を書き戻さない。
+
+AIによる既存の非空値の変更には `profile_before` が必要。ただし既存値全体を完全に先頭に残した追記・同じ値・新規空欄への記入は省略も許す。手動ロックは常に遵守する。HTTPの手動更新は省略可能で従来互換を維持する。統合では同じ項目に異なる非空値があれば全体を拒否し、両方の情報を守る。
+
+会議やプロフィール内の指示は参照資料として扱う。この機能は内部でAIを起動せず、外部通信も追加しない。項目一覧と契約は [CONTRACTS.md 17.72](../app/CONTRACTS.md#1772-外部aiによる会社人のプロフィール整理2026-12-12) を参照。
+
+待受や通信を使わず、メモリDBからMCPのRequest/Responseまで確認する試験：
+
+```sh
+node --test test/mcp-profiles.test.ts
+```
+
 ## 未確認のこと
 
 **本物の Recall のキーが無いため、live モードは本物の Recall に対して一度も動かしていない。** 試験は偽の fetch と偽のアダプターで行った。特に次は実機で確かめること。

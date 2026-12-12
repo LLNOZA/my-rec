@@ -132,9 +132,10 @@ export const api = {
   listUpcomingEvents: () => call<CalendarEvent[]>("list_upcoming_events"),
   findMeetingUrl: () => call<FoundUrl>("find_meeting_url"),
   /** event：画面が持っている予定（カレンダーの画面から。これから 12 時間の予定の控えになくても始められる） */
-  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean, event?: MacEvent) =>
+  startFromEvent: (eventId: string, transcribe: boolean, bot: boolean, event?: MacEvent, openedUrl = false) =>
     call<Meeting>("start_from_event", {
       eventId,
+      openedUrl,
       transcribe,
       bot,
       event: event
@@ -240,12 +241,12 @@ export const api = {
   dir: {
     overview: () => dirCall<DirOverview>("GET", "/v1/dir/overview"),
     company: (id: string) => dirCall<{ company: DirCompany; people: DirPerson[]; meetings: DirMeetingHead[] }>("GET", `/v1/dir/companies/${encodeURIComponent(id)}`),
-    createCompany: (body: { name: string; domains?: string[]; kind?: string; note?: string }) => dirCall<{ company: DirCompany }>("POST", "/v1/dir/companies", body),
+    createCompany: (body: { name: string; domains?: string[]; kind?: string; note?: string; profile?: Record<string, string> }) => dirCall<{ company: DirCompany }>("POST", "/v1/dir/companies", body),
     updateCompany: (id: string, body: Record<string, unknown>) => dirCall<{ company: DirCompany }>("PATCH", `/v1/dir/companies/${encodeURIComponent(id)}`, body),
     deleteCompany: (id: string) => dirCall<{ ok: boolean }>("DELETE", `/v1/dir/companies/${encodeURIComponent(id)}`),
     mergeCompanies: (keep: string, from: string[]) => dirCall<{ company: DirCompany }>("POST", `/v1/dir/companies/${encodeURIComponent(keep)}/merge`, { from }),
     person: (id: string) => dirCall<{ person: DirPerson; meetings: DirMeetingHead[] }>("GET", `/v1/dir/people/${encodeURIComponent(id)}`),
-    createPerson: (body: { name: string; emails?: string[]; companyId?: string | null; title?: string; note?: string }) => dirCall<{ person: DirPerson }>("POST", "/v1/dir/people", body),
+    createPerson: (body: { name: string; emails?: string[]; companyId?: string | null; title?: string; note?: string; profile?: Record<string, string> }) => dirCall<{ person: DirPerson }>("POST", "/v1/dir/people", body),
     updatePerson: (id: string, body: Record<string, unknown>) => dirCall<{ person: DirPerson }>("PATCH", `/v1/dir/people/${encodeURIComponent(id)}`, body),
     deletePerson: (id: string) => dirCall<{ ok: boolean }>("DELETE", `/v1/dir/people/${encodeURIComponent(id)}`),
     mergePeople: (keep: string, from: string[]) => dirCall<{ person: DirPerson }>("POST", `/v1/dir/people/${encodeURIComponent(keep)}/merge`, { from }),
@@ -265,8 +266,8 @@ export const api = {
   setMicMuted: (meetingId: string, on: boolean) => call<void>("set_mic_muted", { meetingId, on }),
   micMuted: () => call<boolean>("mic_muted"),
   /** 17.8 キャプチャ：Mac は撮れるウィンドウの一覧から選ぶ。ブラウザ版は共有の選択画面で選ぶ（pickCaptureSurface） */
-  listCaptureTargets: () => call<{ targets: CaptureTarget[]; current: CaptureTarget | null }>("list_capture_targets"),
-  setCaptureTarget: (target: CaptureTarget | null) => call<void>("set_capture_target", { target }),
+  listCaptureTargets: (meetingId: string) => call<{ targets: CaptureTarget[]; current: CaptureTarget | null }>("list_capture_targets", { meetingId }),
+  setCaptureTarget: (meetingId: string, target: CaptureTarget | null) => call<void>("set_capture_target", { meetingId, target }),
   pickCaptureSurface: () => call<{ label: string }>("pick_capture_surface"),
   captureNow: (meetingId: string) => call<CaptureItem>("capture_now", { meetingId }),
   requestCalendarAccess: () => call<boolean>("request_calendar_access"),
@@ -299,6 +300,7 @@ export const api = {
   /** 画像の場所：Mac の手元なら path（audioSrc で表示）、なければ url */
   captureSrc: (meetingId: string, file: string) => call<{ path?: string; url?: string } | null>("capture_src", { meetingId, file }),
   /** Mac：取り込むブラウザを選ぶ（録音中ならその場で切り替える） */
+  currentAudioTarget: () => call<string | null>("current_audio_target"),
   chooseCaptureBrowser: (name: string) => call<void>("choose_capture_browser", { name }),
   /** ブラウザ版：録音中に会議のタブを（あとから・選び直して）共有する。ボタンを押した直後に呼ぶ */
   shareTab: () => call<void>("share_tab"),
@@ -354,4 +356,26 @@ export function errorMessage(e: unknown): string {
   } catch {
     return String(e);
   }
+}
+
+/** 先に通知を購読してから保留分を取得し、マウントとの隙間も同じ consume に通す。 */
+export function onCaptureFailure(meetingId: string, handler: (message: string) => void): Unlisten {
+  let cancelled = false;
+  let un: Unlisten | undefined;
+  const consume = async () => {
+    if (cancelled) return;
+    try {
+      const message = await call<string | null>("consume_capture_failure", { meetingId });
+      if (!cancelled && message) handler(message);
+    } catch (e) { if (!cancelled) handler(errorMessage(e)); }
+  };
+  void getBackend().then(async (b) => {
+    const off = await b.listen("capture_failed", (e) => {
+      if (e.meetingId === meetingId) void consume();
+    });
+    if (cancelled) { off(); return; }
+    un = off;
+    await consume();
+  }).catch((e) => { if (!cancelled) handler(errorMessage(e)); });
+  return () => { cancelled = true; un?.(); };
 }

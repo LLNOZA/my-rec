@@ -1620,3 +1620,14 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .drive-list li.muted { padding: 10px 12px; }
 .drive-list button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 12px; font: inherit; color: inherit; cursor: pointer; }
 .drive-list button:hover, .drive-list button:focus-visible { background: var(--surface-sunken); }
+
+/* 会社・人のプロフィール */
+.dir-profile { width: 100%; min-width: 0; }
+.dir-profile-group { margin: 12px 0; padding: 12px; border: 1px solid var(--border, #ddd); border-radius: 8px; min-width: 0; }
+.dir-profile-group legend { padding: 0 6px; font-weight: 600; }
+.dir-profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
+.dir-profile-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dir-profile-source { display: flex; flex-wrap: wrap; gap: 6px; overflow-wrap: anywhere; }
+.dir-linked-profiles { margin-top: 12px; }
+.dir-linked-profiles summary { cursor: pointer; }
+.dir-linked-profiles > section { margin-top: 16px; }

@@ -328,15 +328,19 @@ final class BrowserTrack {
         let all = audioProcesses().filter { $0.pid != me && !$0.bundleID.isEmpty }
         var playing: [String: [String]] = [:]
         // 17.28 取り込み先には会議アプリも入っている。もう取り込んでいるブラウザは「別の所」に数えない
-        for c in candidates() where !Set(c.prefixes).isSubset(of: Set(prefixes)) {
-            let hit = all.contains { p in c.prefixes.contains { !$0.isEmpty && p.bundleID.hasPrefix($0) } && processIsRunningOutput(p.id) }
+        for c in candidates() where c.name != "Safari" && !Set(c.prefixes).isSubset(of: Set(prefixes)) {
+            let group = all.filter { p in c.prefixes.contains { !$0.isEmpty && p.bundleID.hasPrefix($0) } }
+            // 動画の再生だけで対象を変更しない。通話のマイク使用がある候補に限る。
+            let hit = group.contains { processIsRunningInput($0.id) }
+                && group.contains { processIsRunningOutput($0.id) }
             if hit { playing[c.name] = c.prefixes }
         }
         otherSince = otherSince.filter { playing[$0.key] != nil }
         for n in playing.keys where otherSince[n] == nil { otherSince[n] = now }
         let silentFrom = max(selectedLastPlayingNs, startedNs)
         let silent = now > silentFrom ? Double(now - silentFrom) / 1e9 : 0
-        guard silent >= BrowserTrack.elsewhereSeconds,
+        // 複数の通話候補があるときは自動で決めない。Safari の共有音声も推測に使わない。
+        guard playing.count == 1, silent >= BrowserTrack.elsewhereSeconds,
               let (name, since) = otherSince.min(by: { $0.value < $1.value }),
               Double(now - since) / 1e9 >= BrowserTrack.elsewhereSeconds,
               reportedElsewhere != name, let p = playing[name] else { return }

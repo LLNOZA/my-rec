@@ -1,6 +1,6 @@
 // キャプチャ（17.8）：会議中に、選んだウィンドウ（Mac）やタブ・ウィンドウ（ブラウザ版）を撮って、字幕の流れの中に挟む
 import { useEffect, useRef, useState } from "react";
-import { api, audioSrc, errorMessage, isWeb, on } from "../api";
+import { api, audioSrc, errorMessage, isWeb, on, onCaptureFailure } from "../api";
 import type { CaptureItem, CaptureTarget } from "../types";
 import { clock } from "../format";
 import { toast } from "./Toast";
@@ -13,15 +13,21 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
   const [busy, setBusy] = useState(false);
   const [perm, setPerm] = useState(false);
   const afterPick = useRef(false);
+  const currentMeeting = useRef(meetingId);
+  currentMeeting.current = meetingId;
 
   const shoot = async () => {
     setBusy(true);
     try {
-      await api.captureNow(meetingId);
-      toast("キャプチャを残しました");
+      const item = await api.captureNow(meetingId);
+      if (currentMeeting.current !== meetingId) return;
+      if (item.source) setTarget(item.source);
+      toast(item.source ? `キャプチャを残しました：${item.source}` : "キャプチャを残しました");
     } catch (e) {
+      if (currentMeeting.current !== meetingId) return;
       const m = errorMessage(e);
       if (m.startsWith("no_target")) {
+        setTarget(null);
         afterPick.current = true;
         void pick();
       } else if (m.startsWith("permission")) setPerm(true);
@@ -34,6 +40,7 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
     if (isWeb) {
       try {
         const r = await api.pickCaptureSurface();
+        if (currentMeeting.current !== meetingId) return;
         setTarget(r.label);
         if (afterPick.current) {
           afterPick.current = false;
@@ -45,19 +52,7 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
       }
     } else setPicking(true);
   };
-  // ⌃⌥S で撮れなかったとき（対象が未選択・許可がない）
-  useEffect(
-    () =>
-      on("capture_failed", (e) => {
-        if (e.meetingId !== meetingId) return;
-        if (e.message.startsWith("no_target")) {
-          afterPick.current = true;
-          void pick();
-        } else if (e.message.startsWith("permission")) setPerm(true);
-        else toast(`撮れませんでした：${e.message}`);
-      }),
-    [meetingId], // eslint-disable-line react-hooks/exhaustive-deps
-  );
+  // 会議初期化の後に購読する。通知とマウント時の取得は同じ consume-once。
   // ブラウザ版：このページを見ているときの ⌃⌥S
   useEffect(() => {
     if (!isWeb) return;
@@ -71,19 +66,46 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
     return () => window.removeEventListener("keydown", f);
   }, [meetingId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!isWeb) api.listCaptureTargets().then((r) => r.current && setTarget(label(r.current)), () => {});
-  }, []);
+    let alive = true;
+    setTarget(null);
+    setPicking(false);
+    setPerm(false);
+    afterPick.current = false;
+    if (!isWeb) api.listCaptureTargets(meetingId).then(
+      (r) => { if (alive) setTarget(r.current ? label(r.current) : null); },
+      (e) => { if (alive) toast(errorMessage(e)); },
+    );
+    return () => { alive = false; };
+  }, [meetingId]);
+  useEffect(() => {
+    if (isWeb) return;
+    return onCaptureFailure(meetingId, (message) => {
+      if (message.startsWith("no_target")) {
+        setTarget(null);
+        afterPick.current = true;
+        setPicking(true);
+      } else if (message.startsWith("permission")) setPerm(true);
+      else toast(`撮れませんでした：${message}`);
+    });
+  }, [meetingId]);
+  useEffect(() => on("captures_changed", (e) => {
+    if (e.meetingId !== meetingId) return;
+    const item = e.captures[e.captures.length - 1];
+    if (item?.source) setTarget(item.source);
+  }), [meetingId]);
 
   return (
     <span className="capture-ctl">
-      <button type="button" className="btn btn-sm" onClick={() => void shoot()} disabled={busy} title="選んだウィンドウ（タブ）を撮って、字幕の流れに残します（⌃⌥S）">
+      <button type="button" className="btn btn-sm" onClick={() => void shoot()} disabled={busy || picking || perm} title="選んだウィンドウ（タブ）を撮って、字幕の流れに残します（⌃⌥S）">
         📷 キャプチャ
       </button>
-      <button type="button" className="btn btn-sm capture-target" onClick={() => void pick()} title="撮る対象を選ぶ">
+      <button type="button" className="btn btn-sm capture-target" onClick={() => { afterPick.current = false; void pick(); }} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={target ? `撮る対象を選ぶ：${target}` : "撮る対象を選ぶ"}>
         {target ? `対象：${target}` : "対象を選ぶ"}
       </button>
       {picking && (
         <TargetPicker
+          key={meetingId}
+          meetingId={meetingId}
           onClose={() => ((afterPick.current = false), setPicking(false))}
           onPicked={(t) => {
             setTarget(label(t));
@@ -177,14 +199,14 @@ function PermissionDialog({ onClose, onGranted }: { onClose: () => void; onGrant
 const label = (t: CaptureTarget) => (t.kind === "display" ? t.title : `${t.app}${t.title ? `（${t.title}）` : ""}`);
 
 /** Mac：撮る対象（ウィンドウ・画面）を選ぶ */
-function TargetPicker({ onClose, onPicked, onPermission }: { onClose: () => void; onPicked: (t: CaptureTarget) => void; onPermission: () => void }) {
+function TargetPicker({ meetingId, onClose, onPicked, onPermission }: { meetingId: string; onClose: () => void; onPicked: (t: CaptureTarget) => void; onPermission: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<CaptureTarget[] | null>(null);
   const [current, setCurrent] = useState<CaptureTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     ref.current?.showModal();
-    api.listCaptureTargets().then(
+    api.listCaptureTargets(meetingId).then(
       (r) => (setList(r.targets), setCurrent(r.current)),
       (e) => {
         const m = errorMessage(e);
@@ -194,8 +216,10 @@ function TargetPicker({ onClose, onPicked, onPermission }: { onClose: () => void
     );
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const choose = async (t: CaptureTarget) => {
-    await api.setCaptureTarget(t);
-    onPicked(t);
+    try {
+      await api.setCaptureTarget(meetingId, t);
+      onPicked(t);
+    } catch (e) { setError(errorMessage(e)); }
   };
   const windows = (list ?? []).filter((t) => t.kind === "window");
   const displays = (list ?? []).filter((t) => t.kind === "display");
@@ -203,7 +227,7 @@ function TargetPicker({ onClose, onPicked, onPermission }: { onClose: () => void
     <dialog ref={ref} className="confirm cap-picker" aria-labelledby="cap-pick-h" onCancel={(e) => (e.preventDefault(), onClose())}>
       <h2 id="cap-pick-h">撮る対象を選ぶ</h2>
       <p className="muted small" style={{ margin: 0 }}>
-        会議のアプリ（Zoom・Teams）、ブラウザ、資料（Keynote・PowerPoint）などのウィンドウ、または画面全体。ほかのウィンドウに隠れていても撮れます（最小化していると撮れません）。
+        会議のアプリ（Zoom・Teams）、ブラウザ、資料（Keynote・PowerPoint）などのウィンドウ、または画面全体。今回の会議の窓を表示して選んでください。最小化中や別のデスクトップの窓は選べません。
       </p>
       {error && <p className="error-text">{error}</p>}
       {!list && !error && <p className="muted small">読み込んでいます…</p>}
@@ -212,7 +236,7 @@ function TargetPicker({ onClose, onPicked, onPermission }: { onClose: () => void
           {windows.map((t) => (
             <button key={`w${t.id}`} type="button" role="option" aria-selected={current?.kind === "window" && current.id === t.id} className="cap-opt" onClick={() => void choose(t)}>
               <b>{t.app}</b>
-              <span className="muted">{t.title || "（名前のないウィンドウ）"}</span>
+              <span className="muted" title={t.title} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>{t.title || "（名前のないウィンドウ）"}</span>
               <span className="muted small mono">
                 {t.width}×{t.height}
                 {t.onScreen ? "" : " ・ 別のデスクトップ"}
@@ -241,12 +265,20 @@ function TargetPicker({ onClose, onPicked, onPermission }: { onClose: () => void
 export function CaptureImage({ meetingId, item, start, compact }: { meetingId: string; item: CaptureItem; start: Date; compact?: boolean }) {
   const [src, setSrc] = useState<string | null>(null);
   const [big, setBig] = useState(false);
+  const [failed, setFailed] = useState(false);
   const dlg = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     let alive = true;
+    setSrc(null);
+    setFailed(false);
     api.captureSrc(meetingId, item.file).then(
-      (r) => alive && setSrc(r?.path ? audioSrc(r.path) : (r?.url ?? null)),
-      () => {},
+      (r) => {
+        if (!alive) return;
+        const url = r?.path ? audioSrc(r.path) : (r?.url ?? null);
+        setSrc(url);
+        setFailed(!url);
+      },
+      () => { if (alive) setFailed(true); },
     );
     return () => {
       alive = false;
@@ -257,8 +289,8 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
   }, [big]);
   return (
     <figure className={`cap-fig${compact ? " compact" : ""}`}>
-      <button type="button" className="cap-thumb" onClick={() => setBig(true)} aria-label={`${clock(start, item.ms)} のキャプチャを大きく見る`}>
-        {src ? <img src={src} alt={`${clock(start, item.ms)} のキャプチャ${item.source ? `（${item.source}）` : ""}`} loading="lazy" /> : <span className="cap-ph">画像を読み込んでいます…</span>}
+      <button type="button" className="cap-thumb" onClick={() => setBig(true)} disabled={!src || failed} aria-label={`${clock(start, item.ms)} のキャプチャを大きく見る`}>
+        {src && !failed ? <img onError={() => setFailed(true)} src={src} alt={`${clock(start, item.ms)} のキャプチャ${item.source ? `（${item.source}）` : ""}`} loading="lazy" /> : <span className="cap-ph">{failed ? "画像を読み込めませんでした" : "画像を読み込んでいます…"}</span>}
       </button>
       <figcaption className="muted small">
         <span className="mono">{clock(start, item.ms)}</span> のキャプチャ{item.source ? ` ・ ${item.source}` : ""}

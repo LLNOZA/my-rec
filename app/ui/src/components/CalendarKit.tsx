@@ -675,7 +675,7 @@ export function EventPanel({
   anchor: DOMRect | null;
   onClose: () => void;
   onOpenMeeting: (id: string) => void;
-  onStart: (e: MacEvent, bot: boolean) => void;
+  onStart: (e: MacEvent, bot: boolean, openedUrl?: boolean) => void;
   /** 繰り返しの前・次の回へ移る */
   onStep?: (e: MacEvent) => void;
   /** 17.44 新しい予定を作ったら、そのカレンダーを次の既定（メイン）にする */
@@ -1049,8 +1049,11 @@ export function EventPanel({
       ) : (
         <>
           <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew} />
+          {!isNew && meetingId && (
+            <button type="button" className="btn btn-md" onClick={() => onOpenMeeting(meetingId)}>記録を開く</button>
+          )}
           {!isNew && join && (
-            <JoinChooser className="btn btn-md btn-primary cal-join" href={join} title={join} onRecord={!isWeb && !meetingId ? (bot) => onStart(e, bot) : undefined}>
+            <JoinChooser className="btn btn-md btn-primary cal-join" href={join} title={join} onRecord={!isWeb && !meetingId ? (bot) => onStart(e, bot, true) : undefined}>
               <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
               {joinAs && <span className="cal-join-sub">{joinAs} で入る</span>}
             </JoinChooser>

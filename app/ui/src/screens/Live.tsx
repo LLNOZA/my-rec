@@ -138,6 +138,13 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     }
   };
   const [run, setRun] = useState<TranscriptionRun | null>(initial.runs[initial.runs.length - 1] ?? null);
+  // Parent owns bounded reconciliation; preserve notes and other local state.
+  useEffect(() => {
+    setRun(initial.runs[initial.runs.length - 1] ?? null);
+  }, [initial]);
+  useEffect(() => on("run_state", (e) => {
+    if (e.meetingId === mid) setRun(e.run);
+  }), [mid]);
   const [bot, setBot] = useState<BotSession>(initial.bot);
   const [speaking, setSpeaking] = useState<Record<Speaker, boolean>>({ me: false, browser: false });
   const [pending, setPending] = useState(0);
@@ -217,7 +224,6 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       }),
       on("gap", (e) => e.meetingId === mid && setGaps((g) => [...g.filter((x) => x.startMs !== e.gap.startMs), e.gap].sort((a, b) => a.startMs - b.startMs))),
       on("speaking", (e) => e.meetingId === mid && setSpeaking((s) => ({ ...s, [e.speaker]: e.active }))),
-      on("run_state", (e) => e.meetingId === mid && setRun(e.run)),
       on("bot_state", (e) => e.meetingId === mid && setBot(e.bot)),
       on("queue", (e) => e.meetingId === mid && setPending(e.pending)),
       on("highlights_changed", (e) => {
@@ -232,10 +238,6 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
           if (st === "saved") setNotes(typeof e.value === "string" ? e.value : "");
           return st;
         });
-      }),
-      on("meeting_changed", (e) => {
-        if (e.meetingId !== mid) return;
-        api.getMeeting(mid).then((d) => d.meeting.status !== "active" && onEnded(), () => {});
       }),
     ];
     return () => uns.forEach((u) => u());

@@ -1,9 +1,11 @@
+import { matchEventMeetings } from "../eventMeetingMatch";
+import { meetingStart } from "../meetingStart";
 import { JoinChooser } from "./JoinChooser";
 import { useEffect, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
-import type { CalendarEvent } from "../types";
+import type { CalendarEvent, MacEvent } from "../types";
 import { hm, isMeet, joinAccount, joinUrl } from "../format";
-import { href } from "../router";
+import { href, openMeeting } from "../router";
 import { Sparkle } from "./Sparkle";
 import { EventPrep } from "./Prep";
 
@@ -21,6 +23,7 @@ function when(e: CalendarEvent): { text: string; live: boolean } | null {
 /** ホームの「今日の予定」。calendarEnabled が OFF なら設定への案内を1行だけ出す */
 export function TodayEvents({ enabled }: { enabled: boolean | null }) {
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
+  const [linked, setLinked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prepFor, setPrepFor] = useState<string | null>(null);
@@ -34,11 +37,22 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const load = () =>
-      api.listUpcomingEvents().then(
-        (l) => alive && setEvents([...l].sort((a, b) => (a.start < b.start ? -1 : 1))),
-        (e) => alive && setError(`予定を読み込めませんでした：${errorMessage(e)}`),
-      );
+    const load = async () => {
+      try {
+        const l = await api.listUpcomingEvents();
+        if (!alive) return;
+        setEvents([...l].sort((a, b) => a.start.localeCompare(b.start)));
+        if (!l.length) { setLinked({}); return; }
+        const from = Math.min(...l.map((e) => Date.parse(e.start))) - 600000;
+        const to = Math.max(...l.map((e) => Date.parse(e.end)));
+        const meetings = await api.listCalendar(new Date(from).toISOString(), new Date(to).toISOString());
+        const events: MacEvent[] = l.map((e) => ({ ...e, calendarId: e.calendarId ?? "", allDay: false, location: "", notes: "", attendees: e.attendees ?? [], organizerIsSelf: false, recurring: e.recurring ?? false, writable: false }));
+        const matches = matchEventMeetings(meetings, events);
+        if (alive) setLinked(Object.fromEntries([...matches].map(([e, m]) => [e.id, m.meetingId!])));
+      } catch (e) {
+        if (alive) setError(`予定を読み込めませんでした：${errorMessage(e)}`);
+      }
+    };
     void load();
     const t = window.setInterval(load, 60_000);
     const un = on("meeting_changed", () => void load());
@@ -58,12 +72,13 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
     );
   }
 
-  const start = async (e: CalendarEvent, bot: boolean) => {
+  const start = async (e: CalendarEvent, bot: boolean, openedUrl = false) => {
+    if (linked[e.id]) { openMeeting(linked[e.id]); return; }
     setBusy(`${e.id}:${bot ? "bot" : "tr"}`);
     setError(null);
     try {
       // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-      await api.startFromEvent(e.id, !bot, bot);
+      await meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, undefined, openedUrl));
     } catch (err) {
       setError(`${bot ? "録音ボットを呼べませんでした" : "文字起こしを開始できませんでした"}：${errorMessage(err)}`);
     } finally {
@@ -102,14 +117,16 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                   </span>
                   <span className="event-actions">
                     {e.url && (
-                      <JoinChooser className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} title={joinAs ? `${joinAs} で入る` : e.url} onRecord={isWeb ? undefined : (bot) => void start(e, bot)}>
+                      <JoinChooser className={`btn btn-sm${w?.live ? " btn-primary" : " btn-secondary"}`} href={joinUrl(e.url, joinAs)} title={joinAs ? `${joinAs} で入る` : e.url} onRecord={isWeb || linked[e.id] ? undefined : (bot) => void start(e, bot, true)}>
                         参加する
                       </JoinChooser>
                     )}
                     <button type="button" className="btn btn-sm" aria-expanded={prepFor === e.id} onClick={() => setPrepFor((x) => (x === e.id ? null : e.id))} title="会議の前に、議題と前提条件を書く">
                       議題・前提
                     </button>
-                    <button
+                    {linked[e.id] ? (
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => openMeeting(linked[e.id])}>記録を開く</button>
+                    ) : <button
                       type="button"
                       className="btn btn-sm btn-primary"
                       disabled={busy !== null}
@@ -117,9 +134,9 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                     >
                       <Sparkle size={12} />
                       {busy === `${e.id}:tr` ? "開始しています…" : "文字起こしを開始"}
-                    </button>
+                    </button>}
                     {/* 無効なボタンは title を出さない環境があるので外側にも付ける */}
-                    <span title={noUrl ? "この予定には会議URLがありません" : undefined}>
+                    {!linked[e.id] && <span title={noUrl ? "この予定には会議URLがありません" : undefined}>
                       <button
                         type="button"
                         className="btn btn-sm btn-secondary"
@@ -134,7 +151,7 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                           この予定には会議URLがありません
                         </span>
                       )}
-                    </span>
+                    </span>}
                   </span>
                   {prepFor === e.id && (
                     <div className="event-prep-wrap">

@@ -16,6 +16,27 @@ use tauri_plugin_updater::UpdaterExt;
 
 type R<T> = Result<T, String>;
 
+#[derive(Default)]
+struct CaptureFailure(std::sync::Mutex<Option<(String, String, std::time::Instant)>>);
+impl CaptureFailure {
+    fn clear(&self) { *self.0.lock().unwrap() = None; }
+    fn take(&self, meeting: &str) -> Option<String> {
+        let mut pending = self.0.lock().unwrap();
+        if pending.as_ref().is_some_and(|(_, _, at)| at.elapsed().as_secs() >= 30) {
+            *pending = None;
+        }
+        if pending.as_ref().is_some_and(|(id, _, _)| id == meeting) {
+            pending.take().map(|(_, message, _)| message)
+        } else { None }
+    }
+}
+#[tauri::command]
+fn consume_capture_failure(core: State<'_, Arc<Core>>, pending: State<'_, CaptureFailure>, meeting_id: String) -> Option<String> {
+    if core.active_meeting().as_deref() != Some(meeting_id.as_str()) { return None; }
+    pending.take(&meeting_id)
+}
+
+
 /// 17.43 データベースを読む・書くコマンドは、画面の列（メインスレッド）でなく別の列で動かす。
 /// 同期が大きな会議を書いている間などに、窓やメニューが固まらないように
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> R<T> {
@@ -194,8 +215,8 @@ async fn find_meeting_url(core: State<'_, Arc<Core>>) -> R<Value> {
     Ok(core.find_meeting_url().await)
 }
 #[tauri::command]
-async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>) -> R<Meeting> {
-    core.inner().clone().start_from_event_with(&event_id, transcribe, bot, event).await.map_err(e)
+async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>, opened_url: Option<bool>) -> R<Meeting> {
+    core.inner().clone().start_from_event_with_url(&event_id, transcribe, bot, event, opened_url.unwrap_or(false)).await.map_err(e)
 }
 
 #[tauri::command]
@@ -320,14 +341,8 @@ fn on_shortcut(app: &AppHandle, sc: &tauri_plugin_global_shortcut::Shortcut) {
                 let _ = app.emit("navigate", serde_json::json!({"route": format!("#/meeting/{m}")}));
             } else {
                 show_main(&app);
-                match core.create_meeting(None, None) {
-                    Ok(m) => {
-                        let _ = app.emit("navigate", serde_json::json!({"route": format!("#/meeting/{}", m.id)}));
-                        if let Err(err) = core.start_transcription(&m.id, None).await {
-                            core.notices.raise("start_failed", Some(&m.id), "文字起こしを開始できませんでした", &format!("{err:#}"), &[("dismiss", "閉じる")]);
-                        }
-                    }
-                    Err(err) => eprintln!("create meeting: {err}"),
+                if let Err(err) = core.start_quick_recording().await {
+                    core.notices.raise("start_failed", None, "文字起こしを開始できませんでした", &format!("{err:#}"), &[("dismiss", "閉じる")]);
                 }
             }
         });
@@ -335,9 +350,11 @@ fn on_shortcut(app: &AppHandle, sc: &tauri_plugin_global_shortcut::Shortcut) {
         // ⌃⌥S：記録中の会議で、選んだウィンドウを撮る（17.8）。対象が決まっていなければ画面を出して選ばせる
         tauri::async_runtime::spawn(async move {
             let Some(m) = core.active_meeting() else { return };
+            app.state::<CaptureFailure>().clear();
             if let Err(err) = core.capture_now(&m).await {
                 let msg = format!("{err:#}");
                 myrec_core::alog!("capture: {msg}");
+                *app.state::<CaptureFailure>().0.lock().unwrap() = Some((m.clone(), msg.clone(), std::time::Instant::now()));
                 show_main(&app);
                 let _ = app.emit("navigate", serde_json::json!({"route": format!("#/meeting/{m}")}));
                 let _ = app.emit("capture_failed", serde_json::json!({"meetingId": m, "message": msg}));
@@ -554,18 +571,18 @@ fn mic_muted(core: State<'_, Arc<Core>>) -> bool {
 }
 
 #[tauri::command]
-async fn list_capture_targets(core: State<'_, Arc<Core>>) -> R<Value> {
-    core.inner().list_capture_targets().await.map_err(e)
+async fn list_capture_targets(core: State<'_, Arc<Core>>, meeting_id: String) -> R<Value> {
+    core.inner().list_capture_targets(&meeting_id).await.map_err(e)
 }
 
 #[tauri::command]
-fn set_capture_target(core: State<'_, Arc<Core>>, target: Value) -> R<()> {
-    core.inner().set_capture_target(target);
-    Ok(())
+fn set_capture_target(core: State<'_, Arc<Core>>, meeting_id: String, target: Value) -> R<()> {
+    core.inner().set_capture_target(&meeting_id, target).map_err(e)
 }
 
 #[tauri::command]
-async fn capture_now(core: State<'_, Arc<Core>>, meeting_id: String) -> R<Value> {
+async fn capture_now(core: State<'_, Arc<Core>>, pending: State<'_, CaptureFailure>, meeting_id: String) -> R<Value> {
+    pending.clear();
     core.inner().capture_now(&meeting_id).await.map_err(e)
 }
 /// 17.16：カレンダーの許可は myrec 本体（このプロセス）から求める。補助プロセスは画面に許可の確認を出せないことがあるため。
@@ -739,7 +756,15 @@ async fn capture_src(core: State<'_, Arc<Core>>, meeting_id: String, file: Strin
 
 #[tauri::command]
 async fn choose_capture_browser(core: State<'_, Arc<Core>>, name: String) -> R<()> {
+    if core.active_meeting().is_none() || core.current_audio_target().map_or(true, |s| s.trim().is_empty()) {
+        return Err("録音対象が確定してから選んでください".into());
+    }
     core.inner().choose_capture_browser(&name).await.map_err(e)
+}
+
+#[tauri::command]
+fn current_audio_target(core: State<'_, Arc<Core>>) -> Option<String> {
+    core.current_audio_target()
 }
 
 #[tauri::command]
@@ -825,15 +850,16 @@ async fn call_prompt_action(app: AppHandle, core: State<'_, Arc<Core>>, id: Stri
         return core.inner().clone().call_prompt_action(&id, "dismiss").await.map_err(e);
     }
     // 17.21 参加：会議の URL をふだんのブラウザ（または Zoom・Teams のアプリ）で開く
+    let mut opened_url = false;
     if action == "join" || action == "join_record" || action == "join_bot" {
         let st = core.call_prompt_state();
         if st["id"] == id.as_str() {
             if let Some(u) = st["url"].as_str().filter(|u| u.starts_with("https://")) {
-                let _ = std::process::Command::new("open").arg(u).spawn();
+                opened_url = std::process::Command::new("open").arg(u).spawn().is_ok();
             }
         }
     }
-    core.inner().clone().call_prompt_action(&id, &action).await.map_err(e)
+    core.inner().clone().call_prompt_action_with_url(&id, &action, opened_url).await.map_err(e)
 }
 #[tauri::command]
 fn list_notices(core: State<'_, Arc<Core>>) -> Vec<Notice> {
@@ -943,6 +969,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Updates::default())
+        .manage(CaptureFailure::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, sc, event| {
@@ -1129,6 +1156,7 @@ fn main() {
             suggest_vocabulary,
             set_issue_mode,
             choose_capture_browser,
+            current_audio_target,
             list_capture_targets,
             set_mic_muted,
             share_link,
@@ -1138,6 +1166,7 @@ fn main() {
             mic_muted,
             set_capture_target,
             capture_now,
+            consume_capture_failure,
             add_capture_image,
             add_term_in_meeting,
             event_prep,
@@ -1312,5 +1341,30 @@ mod tests {
         assert!(!sub.is_finished(), "受け取りのタスクは動き続けている（panic していない）");
         sub.abort();
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod capture_failure_tests {
+    use super::CaptureFailure;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn failure_is_scoped_and_consumed_once() {
+        let pending = CaptureFailure::default();
+        *pending.0.lock().unwrap() = Some(("a".into(), "no_target".into(), Instant::now()));
+        assert_eq!(pending.take("b"), None);
+        assert_eq!(pending.take("a").as_deref(), Some("no_target"));
+        assert_eq!(pending.take("a"), None);
+    }
+
+    #[test]
+    fn expired_or_cleared_failure_is_not_delivered() {
+        let pending = CaptureFailure::default();
+        *pending.0.lock().unwrap() = Some(("a".into(), "permission".into(), Instant::now() - Duration::from_secs(31)));
+        assert_eq!(pending.take("a"), None);
+        *pending.0.lock().unwrap() = Some(("a".into(), "no_target".into(), Instant::now()));
+        pending.clear();
+        assert_eq!(pending.take("a"), None);
     }
 }

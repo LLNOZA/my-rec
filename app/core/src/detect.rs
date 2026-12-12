@@ -80,8 +80,9 @@ fn capture_prefixes_of(tier: Tier) -> Vec<String> {
 /// Zoom はホーム（Zoom Workplace）と会議（Zoom ミーティング）、Teams は本体（チャット | … | Microsoft Teams）と会議の窓が別にある
 pub fn meeting_window_score(app_key: &str, title: &str) -> i32 {
     let t = title.trim();
-    let has = |ws: &[&str]| ws.iter().any(|w| t.contains(w));
-    let starts = |ws: &[&str]| ws.iter().any(|w| t.starts_with(w));
+    let folded = t.to_lowercase();
+    let has = |ws: &[&str]| ws.iter().any(|w| folded.contains(&w.to_lowercase()));
+    let starts = |ws: &[&str]| ws.iter().any(|w| folded.starts_with(&w.to_lowercase()));
     // 本体・ホームの画面（会議ではない）
     let home = match app_key {
         "zoom" => t.is_empty() || t == "Zoom" || has(&["Workplace", "ホーム", "Home", "設定", "Settings", "チャット", "Team Chat", "Mail", "メール", "カレンダー", "Calendar"]),
@@ -489,6 +490,8 @@ mod tests {
         assert!(meeting_window_score("zoom", "Zoom") < 0);
         assert!(meeting_window_score("teams", "週次定例 | Microsoft Teams") > meeting_window_score("teams", "チャット | 山田 太郎 | Microsoft Teams"));
         assert!(meeting_window_score("teams", "Chat | Microsoft Teams") < 0);
+        assert!(meeting_window_score("teams", "chat | Microsoft Teams") < 0);
+        assert!(meeting_window_score("zoom", "zoom workplace") < 0);
         assert!(meeting_window_score("teams", "Calendar | Microsoft Teams") < 0);
         assert!(meeting_window_score("teams", "Meeting with Taro | Microsoft Teams") > 0);
         let all = meeting_app_capture_prefixes();
