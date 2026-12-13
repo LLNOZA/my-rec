@@ -1,8 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "./helpers.ts";
+import { hashPassword, verifyPassword } from "../src/users.ts";
 
 const doc = (id: string, title: string) => ({ id, baseSeq: 0, deleted: false, data: { v: 1, meeting: { id, title } } });
+
+test("hashPassword / verifyPassword：正しいパスワードだけを受け付け、同じパスワードでも別のハッシュを作る", () => {
+  const password = "test-pass";
+  const stored = hashPassword(password);
+  const other = hashPassword(password);
+  assert.equal(verifyPassword(password, stored), true);
+  assert.equal(verifyPassword("wrong-pass", stored), false);
+  assert.notEqual(other, stored);
+  assert.equal(verifyPassword(password, other), true);
+});
+
+test("ISSUE16_REGRESSION_MALFORMED_HASH：保存済みハッシュが壊れていても verifyPassword は false を返す", () => {
+  const malformed = [
+    "",
+    "bcrypt$100000$c2FsdA$aGFzaA",
+    "pbkdf2$abc$s$h",
+    "pbkdf2$0$s$h",
+    "pbkdf2$-1$s$h",
+    "pbkdf2$1.5$s$h",
+  ];
+  for (const stored of malformed) {
+    assert.equal(verifyPassword("test-pass", stored), false, `malformed stored hash: ${JSON.stringify(stored)}`);
+  }
+});
 
 test("ユーザー管理：以前のパスワードは管理者として入る。管理者がユーザーを作り、各自はメールで入る", async () => {
   const c = await setup({ env: { RECALL_MODE: "mock", LOGIN_PASSWORD: "test-pass" } });

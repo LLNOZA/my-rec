@@ -52,8 +52,10 @@ export function hashPassword(pw: string): string {
 export function verifyPassword(pw: string, stored: string): boolean {
   const [kind, iter, salt, hash] = stored.split("$");
   if (kind !== "pbkdf2" || !iter || !salt || !hash) return false;
+  const n = Number(iter);
+  if (!Number.isInteger(n) || n <= 0) return false;
   const want = Buffer.from(hash, "base64");
-  const got = pbkdf2Sync(pw, Buffer.from(salt, "base64"), Number(iter), want.length, "sha256");
+  const got = pbkdf2Sync(pw, Buffer.from(salt, "base64"), n, want.length, "sha256");
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
