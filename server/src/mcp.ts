@@ -194,7 +194,7 @@ function summaryOf(d: Doc) {
     utterances: visible(d).length,
     participants: people(d),
     hasNotes: !!d.notes?.trim(),
-    hasSummary: !!d.summary,
+    hasSummary: typeof d.summary === "string" && !!d.summary.trim(),
   };
 }
 
@@ -280,7 +280,7 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
         `- 発言: ${s.utterances}件`,
         ...out.companies.map((c) => profileText("会社", c)),
         ...out.people.map((p) => profileText("人", p)),
-        d.summary ? `\n## 要約\n${d.summary}` : "",
+        s.hasSummary ? `\n## 要約\n${d.summary}` : "",
         d.notes?.trim() ? `\n## メモ\n${d.notes.trim()}` : "",
         highlights.length ? `\n## 印（★）\n${highlights.map((h) => `- ${h.at} ${h.text ?? ""}`).join("\n")}` : "",
       ].filter(Boolean);

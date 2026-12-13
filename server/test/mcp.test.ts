@@ -27,7 +27,7 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
         { s: "mic", ms: 65000, t: "了解です、見積もりを送ります。" },
         { s: "mic", ms: 70000, t: "消した発言", hidden: "deleted" },
       ], { notes: "見積もりを金曜までに", highlights: [{ ms: 65000, text: "見積もり" }], participants: [{ name: "佐藤" }] }),
-      doc("m2", "顧客打ち合わせ", "2026-11-25T05:00:00Z", [{ s: "browser", ms: 0, t: "予算は三百万円です。", name: "田中" }]),
+      doc("m2", "顧客打ち合わせ", "2026-11-25T05:00:00Z", [{ s: "browser", ms: 0, t: "予算は三百万円です。", name: "田中" }], { summary: " \n\t" }),
     ] });
     const other = c.otherUserToken();
     await c.req("POST", "/v1/sync/push", { docs: [doc("x1", "ほかの人の会議", "2026-11-26T05:00:00Z", [{ s: "mic", ms: 0, t: "締め切り" }])] }, other);
@@ -54,6 +54,7 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     // 一覧：新しい順、ほかの人の会議は出ない
     const list = await call("list_meetings", {});
     assert.deepEqual(list.structuredContent.meetings.map((m: any) => m.id), ["m2", "m1"]);
+    assert.equal(list.structuredContent.meetings[0].hasSummary, false);
     assert.equal((await call("list_meetings", { query: "見積もり" })).structuredContent.meetings[0].id, "m1");
     assert.equal((await call("list_meetings", { from: "2026-11-21" })).structuredContent.total, 1);
     // 詳細
@@ -61,6 +62,9 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     assert.match(m1.content[0].text, /見積もりを金曜まで/);
     assert.equal(m1.structuredContent.highlights[0].at, "01:05");
     assert.deepEqual(m1.structuredContent.participants, ["佐藤"]);
+    const m2 = await call("get_meeting", { id: "m2" });
+    assert.equal(m2.structuredContent.hasSummary, false);
+    assert.doesNotMatch(m2.content[0].text, /## 要約/);
     // 字幕：消した発言は出ない。話者は自分・相手・名前
     const tr = await call("get_transcript", { id: "m1" });
     assert.match(tr.content[0].text, /\[00:01\] 相手: 来週の締め切りは金曜日です。/);
