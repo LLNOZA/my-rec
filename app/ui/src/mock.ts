@@ -959,10 +959,18 @@ export function createMockBackend(): Backend {
       if (p.startsWith("/v1/dir/events/")) {
         const { event, personIds, companyIds } = body as { event: MacEvent; personIds?: string[]; companyIds?: string[] };
         const key = JSON.stringify([event.uid || [event.calendarId, event.id], Date.parse(event.start)]);
-        const links = mockEventLinks.get(key) ?? new Set<string>();
+        // ?links=many で、長いメールアドレス・会社なし・別の会社の人を最初から紐づける（表示の確かめ用）
+        const many = location.search.includes("links=many");
+        const extra = many ? [
+          { ...person, id: "p_2", name: "長い名前の人がいる場合 佐々木 一郎", companyName: company.name },
+          { ...person, id: "p_3", name: "岩村", companyId: null, companyName: null },
+          { ...person, id: "p_4", name: "yamato.kaneda.long-address@abc-trading.example", companyName: company.name },
+          { ...person, id: "p_5", name: "鈴木 花子", companyId: "c_2", companyName: "別会社ホールディングス株式会社" },
+        ] : [];
+        const links = mockEventLinks.get(key) ?? new Set<string>(many ? [person.id, company.id, ...extra.map((x) => x.id)] : []);
         for (const id of [...(personIds ?? []), ...(companyIds ?? [])]) method === "DELETE" ? links.delete(id) : links.add(id);
         mockEventLinks.set(key, links);
-        return { people: links.has(person.id) ? [person] : [], companies: links.has(company.id) ? [company] : [] };
+        return { people: [person, ...extra].filter((x) => links.has(x.id)), companies: links.has(company.id) ? [company] : [] };
       }
       const q = new URLSearchParams(String(path).split("?")[1] ?? "").get("q")?.trim().toLowerCase() ?? "";
       const hit = (...v: string[]) => !q || q.split(/\s+/).every((w) => v.join("\n").toLowerCase().includes(w));
