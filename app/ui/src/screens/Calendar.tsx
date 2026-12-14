@@ -15,6 +15,7 @@ import { toast } from "../components/Toast";
 import { FreeSlotsDialog } from "../components/FreeSlots";
 import { askConfirm } from "../components/askConfirm";
 import { safeHref } from "../format";
+import { copyOfEvent } from "../eventCopy";
 
 type View = "list" | "day" | "week" | "month";
 /** 17.39 スマホの幅（この幅以下では「週」の代わりに「日」を出す） */
@@ -39,6 +40,7 @@ const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), 
 const weekStart = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
 const hm = (d: Date) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;
 const HOUR_PX = 48;
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** 読んだ期間の会議（記録）を覚えておく（週を移ったとき、すぐ出す） */
 const meetingsCache = rangeCache<CalendarItem>(
   (m) => {
@@ -166,11 +168,62 @@ export function CalendarScreen({ day }: { day?: string }) {
   // mac は描くたびに作り直されるので、入れ物から読む（キーの見張りを描くたびに付け直さない）
   const macRef = useRef(mac);
   macRef.current = mac;
+  // 予定のコピー・貼り付け：選んだ予定を ⌘C（Ctrl+C）、表の上の貼りたい時間にマウスを置いて ⌘V。写しは下書きで開き、「作る」で作る
+  const copied = useRef<MacEvent | null>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const move = (x: MouseEvent) => { pointer.current = { x: x.clientX, y: x.clientY }; };
+    window.addEventListener("mousemove", move, { passive: true });
+    return () => window.removeEventListener("mousemove", move);
+  }, []);
+  /** マウスの下の日と時刻（週・日の表の上だけ。15 分刻み） */
+  const pointerSlot = (): Date | null => {
+    const p = pointer.current;
+    if (!p) return null;
+    const col = document.elementFromPoint(p.x, p.y)?.closest<HTMLElement>("[data-day]");
+    if (!col?.dataset.day) return null;
+    const r = col.getBoundingClientRect();
+    const min = Math.max(0, Math.min(24 * 60 - SNAP_MIN, snap(((p.y - r.top) / HOUR_PX) * 60)));
+    const d = new Date(`${col.dataset.day}T00:00:00`);
+    return new Date(d.getTime() + min * 60000);
+  };
+  const openCopy = (ev: MacEvent, at: Date) => {
+    const mac = macRef.current;
+    const cals = mac.calendars;
+    const fallback = cals?.find((c) => c.id === mac.primary && c.writable) ?? cals?.find((c) => c.default && c.writable) ?? cals?.find((c) => c.writable && !mac.hidden.has(c.id));
+    const draft = copyOfEvent(ev, at, cals, fallback);
+    if (!draft) return toast("書き込めるカレンダーがありません");
+    setSelected({ event: draft, meetingId: null, anchor: null });
+  };
+  const openCopyRef = useRef(openCopy);
+  openCopyRef.current = openCopy;
+  const pointerSlotRef = useRef(pointerSlot);
+  pointerSlotRef.current = pointerSlot;
   useEffect(() => {
     const key = (x: KeyboardEvent) => {
-      if (x.key !== "Delete" && x.key !== "Backspace") return;
       const t = x.target instanceof Element ? x.target : null;
-      if ((t && t.closest("input, textarea, select, [contenteditable=true]")) || document.querySelector("dialog[open]")) return;
+      const typing = (t && t.closest("input, textarea, select, [contenteditable=true]")) || document.querySelector("dialog[open]");
+      if ((x.metaKey || x.ctrlKey) && !x.altKey && !x.shiftKey && (x.key === "c" || x.key === "v")) {
+        if (typing) return;
+        if (x.key === "c") {
+          // 文字を選んでいるときは、ふつうのコピー
+          if (window.getSelection()?.toString()) return;
+          const sel = selRef.current;
+          if (!sel || !sel.event.id) return;
+          copied.current = sel.event;
+          toast(`「${sel.event.title || "（題名なし）"}」をコピーしました。貼りたい時間にマウスを置いて ${isMac ? "⌘V" : "Ctrl+V"}`);
+          return;
+        }
+        const ev = copied.current;
+        if (!ev) return;
+        x.preventDefault();
+        const at = pointerSlotRef.current();
+        if (!at) return toast("週・日の表で、貼りたい時間にマウスを置いてから貼り付けてください");
+        openCopyRef.current(ev, at);
+        return;
+      }
+      if (x.key !== "Delete" && x.key !== "Backspace") return;
+      if (typing) return;
       const sel = selRef.current;
       if (!sel || !sel.event.id || !sel.event.writable) return;
       x.preventDefault();
@@ -386,6 +439,7 @@ export function CalendarScreen({ day }: { day?: string }) {
                 if (!(t >= startDay && t < addDays(startDay, span))) jump(t);
                 setSelected({ event: ev, meetingId: null, anchor: null });
               }}
+              onDuplicate={(ev) => openCopy(ev, new Date(ev.start))}
               onOpenMeeting={(id) => openMeeting(id, [id])}
               onStart={(e, bot, openedUrl) => {
                 // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
