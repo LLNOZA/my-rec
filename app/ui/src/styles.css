@@ -1701,11 +1701,17 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .cal-external .cal-join { margin: 4px 0 0; }
 .cal-private-hint { margin: 0 0 4px; line-height: 1.55; }
 .event-links { display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
-.event-link-row { align-items: center; }
-.event-link-row .people-chips { align-items: center; }
-.event-link-row .link-chip { background: var(--surface); flex-wrap: wrap; border-radius: 9px; }
-.event-link-row .person-name, .event-link-row .person-email { white-space: normal; overflow-wrap: anywhere; }
-.event-link-row .btn { flex: none; }
+.event-link-row { align-items: flex-start; }
+.event-link-row .cal-field-name { line-height: 28px; }
+.event-link-row .people-chips { align-items: center; gap: 6px; }
+.event-link-row .link-chip { height: 28px; box-sizing: border-box; padding: 0 2px 0 10px; gap: 5px; background: var(--surface); border-radius: 8px; min-width: 0; }
+.event-link-row .person-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-link-row .person-email { flex: 0 1 auto; min-width: 0; }
+.event-link-row .link-x { flex: none; }
+.link-add { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px dashed var(--line); background: none; color: var(--ink-muted); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.link-add:hover { color: var(--ink); background: var(--surface-sunken); }
+.link-add.on { border-style: solid; background: var(--surface-sunken); color: var(--ink); }
+.link-add:disabled { opacity: .5; cursor: default; }
 .event-picker { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; background: var(--surface); padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
 .event-candidates { max-height: 188px; overflow-y: auto; }
 .event-candidates button { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px; border-radius: 7px; background: transparent; text-align: left; overflow-wrap: anywhere; }

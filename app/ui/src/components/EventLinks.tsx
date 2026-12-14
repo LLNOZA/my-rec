@@ -58,23 +58,29 @@ function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: 
   const suggest = () => !guests.length ? Promise.resolve([]) : person
     ? api.dir.suggestPeople(guests).then(r => r.suggestions.map(x => personItem(x.person, x.reason)))
     : api.dir.suggestCompanies({ emails: guests }).then(r => r.suggestions.map(x => companyItem(x.company, x.reason)));
+  // 紐づけた会社と同じ会社名は、人のチップに繰り返さない
+  const linkedCompanies = new Set(links.companies.map(c => c.name));
   const row = (kind: Kind, title: string) => {
     const entries = kind === "person" ? links.people : links.companies;
+    const open = adding === kind;
     return (
       <div className="event-link-row">
         <span className="cal-field-name">{title}</span>
         <span className="people-chips">
-          {!entries.length && <span className="small muted">未設定</span>}
-          {entries.map(x => (
-            <span className="person link-chip" key={x.id}>
-              <a className="person-name" href={href({ name: "directory", kind, id: x.id })}>{x.name}</a>
-              {"companyName" in x && x.companyName && <span className="person-email">{x.companyName}</span>}
-              <button type="button" disabled={busy} className="link-x" aria-label={x.name + " をこの予定から外す"} onClick={() => void change(kind, x.id, true)}>×</button>
-            </span>
-          ))}
+          {entries.map(x => {
+            const company = "companyName" in x && x.companyName && !linkedCompanies.has(x.companyName) ? x.companyName : "";
+            return (
+              <span className="person link-chip" key={x.id} title={company ? `${x.name}（${company}）` : x.name}>
+                <a className="person-name" href={href({ name: "directory", kind, id: x.id })}>{x.name}</a>
+                {company && <span className="person-email">{company}</span>}
+                <button type="button" disabled={busy} className="link-x" aria-label={x.name + " をこの予定から外す"} onClick={() => void change(kind, x.id, true)}>×</button>
+              </span>
+            );
+          })}
+          <button type="button" className={"link-add" + (open ? " on" : "")} disabled={busy} aria-expanded={open}
+            aria-label={open ? title + "の検索を閉じる" : title + "を追加"}
+            onClick={() => edit(open ? undefined : kind)}>{open ? "閉じる" : entries.length ? "＋ 追加" : "＋ " + title + "を追加"}</button>
         </span>
-        <button type="button" className="btn btn-sm" disabled={busy} aria-expanded={adding === kind}
-          onClick={() => edit(adding === kind ? undefined : kind)}>{adding === kind ? "閉じる" : "＋ " + title + "を追加"}</button>
       </div>
     );
   };
