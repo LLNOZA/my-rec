@@ -663,6 +663,7 @@ export function EventPanel({
   onCreated,
   onPatched,
   onSaved,
+  onDuplicate,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -686,6 +687,8 @@ export function EventPanel({
   onPatched?: (id: string, next: Partial<MacEvent>) => void;
   /** 保存できた予定（作った・直した）。表に置いた区切りが、読み直すまで消えないように。gone は消えた元の予定 */
   onSaved?: (ev: MacEvent, gone?: string) => void;
+  /** 同じ中身の新しい予定（下書き）を開く */
+  onDuplicate?: (ev: MacEvent) => void;
 }) {
   const isNew = !event.id;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
@@ -1047,6 +1050,9 @@ export function EventPanel({
               <span style={{ flex: 1 }} />
               {!isNew && e.htmlLink && (
                 <a className="btn btn-sm btn-icon" href={safeHref(e.htmlLink)} target="_blank" rel="noreferrer" title="Google カレンダーで開く" aria-label="Google カレンダーで開く"><Ic n="open" /></a>
+              )}
+              {!isNew && onDuplicate && (!editing || !dirty) && (
+                <button type="button" className="btn btn-sm" title="同じ中身の予定を作る（⌘C で写して、表の上で ⌘V でも）" onClick={() => onDuplicate(event)}>複製</button>
               )}
               {!isNew && (writable || !isGoogle) && (!editing || !dirty) && (
                 <button type="button" className="btn btn-sm" onClick={() => setEditing(!editing)}>{editing ? "表示に戻る" : writable ? "予定を編集" : "色を変更"}</button>
