@@ -2,6 +2,8 @@
 //! 利用者は正しい言葉（「テアトル」）を登録するだけ。どこが聞き間違い（「手当る」）かはサーバーの Claude が探し、
 //! ここで字幕を書き換える。直した組（手当る→テアトル）は覚え、次からは字幕が出た時点で直す。
 //! 直した所は会議の追加情報 termFixes に残し、「元に戻す」で戻せる。
+//! 見直すのは、会議の中で単語を登録したときだけ、その言葉についてだけ（0.1.70。記録中・会議のあとの自動の見直しはやめた。
+//! 用語集の全部を何度も当てると、似ていない言葉や別の登録語まで登録語に書き換えたため）。
 use super::*;
 
 /// 覚える組の上限
@@ -56,12 +58,13 @@ impl Core {
             self.set_vocabulary(&terms);
             self.sink.emit("settings_changed", json!({}));
         }
-        let r = self.fix_meeting_terms(meeting_id, true).await?;
+        let r = self.fix_meeting_terms(meeting_id, true, Some(&term)).await?;
         Ok(json!({"term": term, "added": added, "fixed": r["fixed"], "batch": r["batch"]}))
     }
 
-    /// この会議の字幕を、単語登録の言葉で見直す。all なら全部、そうでなければ前回から増えた字幕（と少し前の流れ）だけ
-    pub async fn fix_meeting_terms(self: &Arc<Self>, meeting_id: &str, all: bool) -> Result<Value> {
+    /// この会議の字幕を、単語登録の言葉で見直す。all なら全部、そうでなければ前回から増えた字幕（と少し前の流れ）だけ。
+    /// only があれば、その言葉への直しだけを受け入れる
+    pub async fn fix_meeting_terms(self: &Arc<Self>, meeting_id: &str, all: bool, only: Option<&str>) -> Result<Value> {
         let (vocab, learned) = {
             let s = self.settings.read().unwrap();
             (s.vocabulary.clone(), s.learned_fixes.clone())
@@ -72,12 +75,12 @@ impl Core {
         if !self.term_fixing.lock().unwrap().insert(meeting_id.to_string()) {
             return Ok(json!({"fixed": 0, "batch": null, "busy": true}));
         }
-        let r = self.fix_meeting_terms_inner(meeting_id, all, &vocab, &learned).await;
+        let r = self.fix_meeting_terms_inner(meeting_id, all, only, &vocab, &learned).await;
         self.term_fixing.lock().unwrap().remove(meeting_id);
         r
     }
 
-    async fn fix_meeting_terms_inner(self: &Arc<Self>, meeting_id: &str, all: bool, vocab: &[String], learned: &[LearnedFix]) -> Result<Value> {
+    async fn fix_meeting_terms_inner(self: &Arc<Self>, meeting_id: &str, all: bool, only: Option<&str>, vocab: &[String], learned: &[LearnedFix]) -> Result<Value> {
         let c = self.bot_client()?;
         let utts: Vec<Utterance> = self.db.utterances(meeting_id)?.into_iter().filter(|u| !u.hidden && !u.text.trim().is_empty()).collect();
         let extra = self.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).unwrap_or_default();
@@ -105,7 +108,7 @@ impl Core {
         let mut pairs: Vec<LearnedFix> = vec![];
         for f in &fixes {
             let (Some(id), Some(from), Some(to)) = (f["id"].as_str(), f["from"].as_str(), f["to"].as_str()) else { continue };
-            if from.is_empty() || from == to || !vocab.iter().any(|v| v == to) {
+            if from.is_empty() || from == to || !vocab.iter().any(|v| v == to) || only.is_some_and(|o| o != to) {
                 continue;
             }
             let Ok(Some(u)) = self.db.utterance(id) else { continue };
@@ -197,17 +200,6 @@ impl Core {
             if std::fs::write(&tmp, b).is_ok() {
                 let _ = std::fs::rename(&tmp, self.data_dir.join("settings.json"));
             }
-        }
-    }
-
-    /// 記録中の会議を 1 分ごとに見直す（新しい字幕があり、単語登録があるとき）
-    pub(super) async fn term_fix_tick(self: &Arc<Self>) {
-        if self.settings.read().unwrap().vocabulary.is_empty() || self.bot_client().is_err() {
-            return;
-        }
-        let Some(id) = self.active_meeting() else { return };
-        if let Err(e) = self.fix_meeting_terms(&id, false).await {
-            crate::alog!("term fix tick: {e:#}");
         }
     }
 }
