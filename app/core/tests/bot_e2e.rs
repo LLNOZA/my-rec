@@ -352,7 +352,7 @@ async fn issues_and_minutes_against_mock_server() {
     assert!(c.get_meeting(&m.id).unwrap().extra.unwrap()["minutes"]["text"].as_str().unwrap().starts_with("# "));
 }
 
-/// 17.14：会議の中で単語を登録すると、サーバーの AI（模擬）が聞き間違いを探し、字幕を直す。覚えた組は次の字幕に効く。元に戻せる
+/// 17.14：会議の中で単語を登録すると、サーバーの AI（模擬）が聞き間違いを探し、その言葉についてだけ字幕を直す。覚えた組は次の字幕に効く。元に戻せる
 #[tokio::test(flavor = "multi_thread")]
 async fn term_fix_against_mock_server() {
     let d = tempfile::tempdir().unwrap();
@@ -383,10 +383,14 @@ async fn term_fix_against_mock_server() {
     };
     c.db.upsert_utterance(&mk("u1", 1000, "てあとるさんの件ですが"), None).unwrap();
     c.db.upsert_utterance(&mk("u2", 2000, "手当の話は別です"), None).unwrap();
+    // 前から登録してある言葉（ミライ）への直しは、テアトルを登録したときには受け入れない
+    c.db.upsert_utterance(&mk("u0", 500, "みらいの話"), None).unwrap();
+    c.set_vocabulary(&["ミライ".to_string()]);
     let r = c.add_term_in_meeting(&m.id, "テアトル").await.unwrap();
     assert_eq!(r["added"], true);
     assert_eq!(r["fixed"], 1, "{r}");
-    let utts = c.db.utterances(&m.id).unwrap();
+    let utts: Vec<Utterance> = c.db.utterances(&m.id).unwrap().into_iter().filter(|u| u.id != "u0").collect();
+    assert_eq!(c.db.utterance("u0").unwrap().unwrap().text, "みらいの話");
     assert_eq!(utts[0].text, "テアトルさんの件ですが");
     assert_eq!(utts[1].text, "手当の話は別です");
     assert!(c.get_settings().vocabulary.contains(&"テアトル".to_string()));
@@ -396,12 +400,12 @@ async fn term_fix_against_mock_server() {
     assert_eq!(myrec_core::core::apply_learned("てあとるで決まり", &c.get_settings().learned_fixes, &c.get_settings().vocabulary), "テアトルで決まり");
     // 増えた字幕だけ見直す（前の字幕は直さない・二重に数えない）
     c.db.upsert_utterance(&mk("u3", 3000, "てあとるの資料"), None).unwrap();
-    let r2 = c.fix_meeting_terms(&m.id, false).await.unwrap();
-    assert_eq!(r2["fixed"], 1, "{r2}");
+    let r2 = c.fix_meeting_terms(&m.id, false, None).await.unwrap();
+    assert_eq!(r2["fixed"], 2, "{r2}");
     // 元に戻す（その回だけ）
     let batch = r["batch"].as_str().unwrap().to_string();
     assert_eq!(c.undo_term_fixes(&m.id, Some(&batch)).unwrap(), 1);
-    let utts = c.db.utterances(&m.id).unwrap();
+    let utts: Vec<Utterance> = c.db.utterances(&m.id).unwrap().into_iter().filter(|u| u.id != "u0").collect();
     assert_eq!(utts[0].text, "てあとるさんの件ですが");
     assert_eq!(utts[2].text, "テアトルの資料");
     // 戻した組は覚えるのもやめる

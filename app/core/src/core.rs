@@ -810,21 +810,6 @@ impl Core {
         self.db.set_meeting_status(id, MeetingStatus::Ended, Some(&ended_at))?;
         // 17.32 ボットの録音がもう手元にあれば、字幕の抜けを埋める（まだなら、取り込んだときに）
         self.spawn_backfill(id);
-        // 17.14：残りの字幕が出そろったら、最後の見直し
-        if !self.settings.read().unwrap().vocabulary.is_empty() && self.bot_client().is_ok() {
-            let (me, mid) = (self.clone(), id.to_string());
-            crate::rt::spawn(async move {
-                for _ in 0..30 {
-                    if me.db.pending_count(&mid).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-                if let Err(e) = me.fix_meeting_terms(&mid, false).await {
-                    crate::alog!("term fix at end: {e:#}");
-                }
-            });
-        }
         self.sink.emit("status_changed", json!({"meetingId": id, "status": "ended", "endedAt": ended_at}));
         let (auto_title, auto_summary) = {
             let s = self.settings.read().unwrap();
@@ -2906,14 +2891,6 @@ impl Core {
                     me.check_upcoming(chrono::Utc::now()).await;
                 }
                 tokio::time::sleep(Duration::from_secs(30)).await;
-            }
-        });
-        // 17.14：記録中は 1 分ごとに、新しい字幕の聞き間違いを単語登録の言葉に直す
-        let me = self.clone();
-        crate::rt::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                me.term_fix_tick().await;
             }
         });
         // 会議の見張り（17.13）：1 秒ごとに、始まり・終わりを決める
