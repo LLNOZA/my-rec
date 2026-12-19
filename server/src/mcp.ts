@@ -10,8 +10,8 @@ import { norm, terms } from "./searchText.ts";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "myrec", title: "myrec（会議の文字起こし）", version: "0.1.0" };
-/** 1回の応答に入れる文字数の上限（大きな会議の字幕は分けて返す） */
-const MAX_TEXT = 60_000;
+/** 字幕は本文と structuredContent の両方に載せる。1 発言は途中で切らない。 */
+const TRANSCRIPT_PAGE_CHARS = 10_000;
 
 interface DocUtt {
   id: string;
@@ -93,7 +93,7 @@ const TOOLS = [
     name: "get_transcript",
     title: "会議の字幕",
     description:
-      "会議1件の字幕（文字起こし）を、時刻・話者つきの行で返す。話者は「自分」（その人のマイク）と「相手」（会議の相手）、または名前。長い会議は分けて返すので、続きは返された next_offset を offset に入れて取る。",
+      "会議1件の字幕（文字起こし）を、時刻・話者つきの行（lines）で返す。話者は「自分」（その人のマイク）と「相手」（会議の相手）、または名前。約1万字ごとに分ける。続きは同じ id で、前回の next_offset を offset に渡して取る。全文を読むには next_offset が null になるまで繰り返す。",
     inputSchema: {
       type: "object",
       properties: {
@@ -295,14 +295,16 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
       let size = 0, i = offset;
       for (; i < utts.length; i++) {
         const line = `[${clock(utts[i].startMs)}] ${speaker(utts[i])}: ${utts[i].text.trim()}`;
-        if (size + line.length > MAX_TEXT && lines.length) break;
+        if (size + line.length > TRANSCRIPT_PAGE_CHARS && lines.length) break;
         lines.push(line);
         size += line.length + 1;
       }
       const next = i < utts.length ? i : null;
+      const page = { total: utts.length, offset, next_offset: next, lines };
+      if (!lines.length) return text(utts.length ? "これ以降の字幕はありません。" : "この会議には字幕がありません。", page);
       const head = `# ${d.meeting.title}（${d.meeting.startedAt}）字幕 ${offset + 1}〜${i}行目 / 全${utts.length}行`;
       const tail = next !== null ? `\n\n（続きがあります。offset: ${next} で取ってください）` : "";
-      return text(utts.length ? `${head}\n${lines.join("\n")}${tail}` : "この会議には字幕がありません。", { total: utts.length, offset, next_offset: next });
+      return text(`${head}\n${lines.join("\n")}${tail}`, page);
     }
     case "search_transcripts": {
       const ts = terms(str("query"));
