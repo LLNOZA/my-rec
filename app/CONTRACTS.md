@@ -475,7 +475,8 @@ Worker の URL（リポジトリ直下の `.env.local` の `MYREC_SERVER_URL`。
 - **道具（tools）**：すべて読むだけ（`readOnlyHint`）。
   - `list_meetings {query?, from?, to?, limit?}`：新しい順。題名・メモ・要約・参加者で絞る。
   - `get_meeting {id}`：日時・長さ・参加者・メモ・印（★）・要約。
-  - `get_transcript {id, offset?}`：`[mm:ss] 話者: 本文` の行。話者は `speakerName`、なければ「自分」（mic）・「相手」（browser）。消した発言は出さない。約 6 万字ごとに分け、`next_offset` で続きを取る。
+  - `get_transcript {id, offset?}`：本文と `structuredContent.lines`（文字列配列）に同じ `[mm:ss] 話者: 本文` の行を返す。1 時間以上は `[h:mm:ss]`。話者は `speakerName`、なければ「自分」（mic）・「相手」（browser）。非表示の発言と空白だけの発言は除く。
+    - `structuredContent` の `total` は表示対象の総行数、`offset` はページの開始位置（0 始まり）。約 1 万字ごとに発言単位で分ける。続きは同じ `id` で、前回の `next_offset` を `offset` に渡す。最終ページは `next_offset: null`。表示できる行がなければ `lines: []`。
   - `search_transcripts {query, limit?}`：全会議の発言から探す。
 - **画面**：ブラウザ版の設定「AI 連携（MCP）」で発行・一覧・停止。発行したときに、Claude・ChatGPT・Claude Code・設定ファイルへの登録のしかたを出す。
 - **まだないこと**：OAuth（URL の代わりにログインでつなぐ方式）。Mac アプリの手元だけの会議（同期していないもの）は読めない。

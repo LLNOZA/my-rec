@@ -70,7 +70,13 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     assert.match(tr.content[0].text, /\[00:01\] 相手: 来週の締め切りは金曜日です。/);
     assert.match(tr.content[0].text, /\[01:05\] 自分: 了解です/);
     assert.ok(!tr.content[0].text.includes("消した発言"));
-    assert.match((await call("get_transcript", { id: "m2" })).content[0].text, /田中: 予算は三百万円/);
+    assert.deepEqual(tr.structuredContent, {
+      total: 2, offset: 0, next_offset: null,
+      lines: ["[00:01] 相手: 来週の締め切りは金曜日です。", "[01:05] 自分: 了解です、見積もりを送ります。"],
+    });
+    const named = await call("get_transcript", { id: "m2" });
+    assert.match(named.content[0].text, /田中: 予算は三百万円/);
+    assert.deepEqual(named.structuredContent.lines, ["[00:00] 田中: 予算は三百万円です。"]);
     // 検索
     const s = await call("search_transcripts", { query: "締め切り" });
     assert.deepEqual(s.structuredContent.hits.map((h: any) => h.meetingId), ["m1"]);
@@ -81,6 +87,9 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     assert.equal((await call("list_meetings", { query: "見積もり 存在しない" })).structuredContent.meetings.length, 0);
     // ほかの人の会議は id を知っていても読めない
     assert.equal((await call("get_meeting", { id: "x1" })).isError, true);
+    const denied = await call("get_transcript", { id: "x1" });
+    assert.equal(denied.isError, true);
+    assert.equal(denied.structuredContent, undefined);
 
     // ヘッダーでも使える。URL には MCP 用以外のトークンは使えない
     assert.equal((await rpc(c.base, "/mcp", { jsonrpc: "2.0", id: 9, method: "ping" }, { Authorization: `Bearer ${issued.json.token}` })).status, 200);
@@ -91,6 +100,48 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     assert.equal((await c.req("DELETE", `/v1/mcp-tokens/${issued.json.id}`)).status, 200);
     assert.equal((await rpc(c.base, path, { jsonrpc: "2.0", id: 9, method: "ping" })).status, 401);
     assert.equal((await c.req("GET", "/v1/mcp-tokens")).json.tokens.length, 0);
+  } finally { await c.close(); }
+});
+
+test("MCP get_transcript：全956行を next_offset でたどると、本文と同じ行を漏れ・重複なく読める", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    const startedAt = "2026-11-20T01:00:00Z";
+    const utts = Array.from({ length: 956 }, (_, i) => ({ s: "mic", ms: i * 1000, t: `発言${i}の内容です。` }));
+    await c.req("POST", "/v1/sync/push", { docs: [
+      doc("long", "長い会議", startedAt, utts),
+      doc("empty", "字幕なし", startedAt, [
+        { s: "mic", ms: 0, t: "削除済み", hidden: "deleted" },
+        { s: "browser", ms: 1000, t: "  " },
+      ]),
+    ] });
+    const issued = await c.req("POST", "/v1/mcp-tokens", { name: "字幕" });
+    const path = new URL(issued.json.url).pathname;
+    const read = async (id: string, offset: number) => (await rpc(c.base, path, {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_transcript", arguments: { id, offset } },
+    })).json.result;
+
+    const all: string[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await read("long", offset);
+      const { lines, total, next_offset } = page.structuredContent;
+      assert.equal(total, utts.length);
+      assert.equal(page.structuredContent.offset, offset);
+      assert.ok(lines.length > 0 && lines.join("\n").length <= 10_000);
+      assert.deepEqual(page.content[0].text.split("\n\n")[0].split("\n").slice(1), lines);
+      all.push(...lines);
+      if (next_offset === null) break;
+      assert.equal(next_offset, all.length);
+      assert.ok(next_offset < total);
+      offset = next_offset;
+    }
+    assert.ok(offset > 0);
+    assert.deepEqual(all, utts.map(u => `[${new Date(u.ms).toISOString().slice(14, 19)}] 自分: ${u.t}`));
+    assert.deepEqual((await read("long", utts.length)).structuredContent, { total: 956, offset: 956, next_offset: null, lines: [] });
+    const empty = await read("empty", 0);
+    assert.deepEqual(empty.structuredContent, { total: 0, offset: 0, next_offset: null, lines: [] });
+    assert.match(empty.content[0].text, /字幕がありません/);
   } finally { await c.close(); }
 });
 
