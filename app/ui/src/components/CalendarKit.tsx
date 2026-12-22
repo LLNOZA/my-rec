@@ -2,6 +2,7 @@
 // 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
 import { GuestInput } from "./GuestInput";
 import { JoinChooser } from "./JoinChooser";
+import { copyEventShare } from "./copyEventShare";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
@@ -1255,6 +1256,9 @@ export function EventPanel({
                 <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
                 {joinAs && <span className="cal-join-sub">{joinAs} で入る</span>}
               </JoinChooser>
+            )}
+            {!isNew && (
+              <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} title="題名・日時・会議 URL・場所を、相手に送れる文でコピーする" onClick={() => void copyEventShare(e)}>共有用にコピー</button>
             )}
             {!isNew && e.myResponse && !e.organizerIsSelf && (
               <div className="cal-rsvp-row">

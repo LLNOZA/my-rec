@@ -1,6 +1,7 @@
 import { matchEventMeetings } from "../eventMeetingMatch";
 import { meetingStart } from "../meetingStart";
 import { JoinChooser } from "./JoinChooser";
+import { copyEventShare } from "./copyEventShare";
 import { useEffect, useState } from "react";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarEvent, MacEvent } from "../types";
@@ -121,6 +122,9 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
                         参加する
                       </JoinChooser>
                     )}
+                    <button type="button" className="btn btn-sm" title="題名・日時・会議 URL を、相手に送れる文でコピーする" onClick={() => void copyEventShare(e)}>
+                      共有用にコピー
+                    </button>
                     <button type="button" className="btn btn-sm" aria-expanded={prepFor === e.id} onClick={() => setPrepFor((x) => (x === e.id ? null : e.id))} title="会議の前に、議題と前提条件を書く">
                       議題・前提
                     </button>
