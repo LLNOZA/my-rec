@@ -15,6 +15,8 @@ const AREA: Record<NoticeKind, string> = {
   upcoming: "カレンダー",
   silence_mic: "録音",
   silence_all: "録音",
+  browser_no_audio: "録音",
+  browser_silent_after_change: "録音",
   browser_switched: "録音",
   title_failed: "会議名",
   vocab_seeded: "単語登録",
@@ -35,9 +37,10 @@ export function NoticeStack({ notices, busy, onAction }: Props) {
   return (
     <section className="notices" aria-label="お知らせ" aria-live="polite">
       {notices.map((n) => {
-        const isErr = ERROR_KINDS.includes(n.kind);
+        const browserAudio = n.kind === "browser_no_audio" || n.kind === "browser_silent_after_change";
+        const isErr = browserAudio || ERROR_KINDS.includes(n.kind);
         return (
-          <article key={n.id} className="card notice" role={isErr ? "alert" : undefined} aria-labelledby={`notice-${n.id}`}>
+          <article key={n.id} className={browserAudio ? "card notice notice-browser-audio" : "card notice"} role={isErr ? "alert" : undefined} aria-labelledby={`notice-${n.id}`}>
             <div className="notice-head">
               <span className="badge badge-meta">{AREA[n.kind] ?? "アプリ"}</span>
               <button type="button" className="notice-close" aria-label="閉じる" disabled={busy === n.id} onClick={() => onAction(n, "dismiss")}>

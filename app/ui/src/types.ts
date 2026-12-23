@@ -421,6 +421,8 @@ export type NoticeKind =
   /** 17.1：録音中にマイクの音がまったく来ない／どの音も小さいまま */
   | "silence_mic"
   | "silence_all"
+  | "browser_no_audio"
+  | "browser_silent_after_change"
   /** 選んだブラウザが鳴らず、別のブラウザが鳴っていたので取り込み先を切り替えた（または切り替えられなかった） */
   | "browser_switched"
   /** AI の会議名を付けられなかった（17.5） */

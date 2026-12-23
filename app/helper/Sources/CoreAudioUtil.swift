@@ -53,17 +53,11 @@ func defaultDevice(_ sel: AudioObjectPropertySelector) -> AudioDeviceID {
     _ = AudioObjectGetPropertyData(systemObject, &a, 0, nil, &size, &dev); return dev
 }
 func defaultInputDevice() -> AudioDeviceID { defaultDevice(kAudioHardwarePropertyDefaultInputDevice) }
-func defaultOutputUID() -> String {
-    let d = defaultDevice(kAudioHardwarePropertyDefaultSystemOutputDevice)
-    return d == 0 ? "" : caString(d, kAudioDevicePropertyDeviceUID)
-}
-/// 既定の出力機器の名前と標本化周波数（Bluetooth が通話用の音質に切り替わると周波数が変わる）
-func defaultOutputInfo() -> (name: String, rate: Double) {
-    let d = defaultDevice(kAudioHardwarePropertyDefaultSystemOutputDevice)
-    guard d != 0 else { return ("", 0) }
-    var a = caAddr(kAudioDevicePropertyNominalSampleRate); var size = UInt32(MemoryLayout<Float64>.size); var r: Float64 = 0
-    _ = AudioObjectGetPropertyData(d, &a, 0, nil, &size, &r)
-    return (caString(d, kAudioObjectPropertyName), r)
+/// 通知音用の DefaultSystemOutputDevice とは別に、ブラウザなどの通常の出力先を追う。
+func defaultOutputInfo() -> (uid: String, name: String, rate: Double) {
+    let d = defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
+    guard d != 0 else { return ("", "", 0) }
+    return (deviceUID(d), deviceName(d), nominalSampleRate(d))
 }
 func nominalSampleRate(_ d: AudioObjectID) -> Double {
     var a = caAddr(kAudioDevicePropertyNominalSampleRate); var size = UInt32(MemoryLayout<Float64>.size); var r: Float64 = 0
@@ -83,7 +77,10 @@ func inputStreamFormat(_ d: AudioObjectID) -> AudioStreamBasicDescription? {
 }
 func audioDeviceCount() -> Int { objectIDs(systemObject, kAudioHardwarePropertyDevices).count }
 func audioDeviceNames() -> [String] {
-    objectIDs(systemObject, kAudioHardwarePropertyDevices).map(deviceName).filter { !$0.hasPrefix("myrec-") && !$0.hasPrefix("CADefaultDeviceAggregate") }
+    externalDeviceNames(objectIDs(systemObject, kAudioHardwarePropertyDevices).map(deviceName))
+}
+func externalDeviceNames(_ names: [String]) -> [String] {
+    names.filter { !$0.isEmpty && !$0.hasPrefix("myrec-") && !$0.hasPrefix("CADefaultDeviceAggregate") }.sorted()
 }
 
 func deviceName(_ d: AudioDeviceID) -> String { caString(d, kAudioObjectPropertyName) }

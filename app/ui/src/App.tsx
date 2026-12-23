@@ -112,6 +112,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       } else {
         await api.noticeAction(n.id, actionId);
       }
+      if (actionId === "reconnect_browser") {
+        toast("ブラウザ音声が戻ると警告が消えます。");
+        return;
+      }
       setNotices((list) => list.filter((x) => x.id !== n.id));
       const nav = NAV_ACTIONS[actionId];
       if (nav === "settings") navigate({ name: "settings" });

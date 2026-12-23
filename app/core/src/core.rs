@@ -552,6 +552,10 @@ impl Core {
             }
             Some("calendar_changed") => self.sink.emit("calendar_changed", json!({})),
             Some("helper_exited") => {
+                // 旧ヘルパーの監視は終了し、復旧イベントはもう届かない。
+                if let Some(mid) = self.active_meeting() {
+                    self.clear_browser_audio_notices(&mid);
+                }
                 self.call_apps.lock().unwrap().clear();
                 *self.helper.write().unwrap() = None;
                 self.queue.set_engine(EngineId::Mac, None);
@@ -559,21 +563,29 @@ impl Core {
                 crate::rt::spawn(async move { me.restart_helper().await });
             }
             Some("browser_audio") => {
-                // 録音中にブラウザの音が来なくなった（ok=false）／戻った（ok=true）
-                let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                // バッファー停止と、出力先変更後に無音が続く場合は別々に復旧を待つ。
+                let Some(ok) = v.get("ok").and_then(Value::as_bool) else { return };
+                let kind = match v.get("reason").and_then(Value::as_str) {
+                    Some("silent_after_change") => "browser_silent_after_change",
+                    _ => "browser_no_audio",
+                };
                 let detail = v.get("detail").and_then(Value::as_str).unwrap_or("");
-                crate::alog!("browser audio ok={ok} {detail}");
-                let Some(mid) = self.active.lock().unwrap().as_ref().map(|a| a.meeting_id.clone()) else { return };
+                crate::alog!("browser audio {kind} ok={ok} {detail}");
+                // 停止時の通知削除と順序が逆転しないよう、通知を出すまで録音先を確定しておく。
+                let active = self.active.lock().unwrap();
+                let Some(a) = active.as_ref().filter(|a| a.source == Source::Helper) else { return };
+                let mid = Some(a.meeting_id.as_str());
                 if ok {
-                    self.notices.clear("browser_no_audio", Some(&mid));
+                    self.notices.clear(kind, mid);
                 } else {
-                    self.notices.raise(
-                        "browser_no_audio",
-                        Some(&mid),
-                        "相手の音が取れていません",
-                        "ブラウザは音を出していますが、myrec に届いていません。つなぎ直しを試しています。続くときは、録音を止めてもう一度始めるか、ヘッドセットをつなぎ直してください。",
-                        &[("retry", "再試行"), ("dismiss", "閉じる")],
-                    );
+                    let (title, body) = if kind == "browser_silent_after_change" {
+                        ("出力先の切り替え後、無音が続いています",
+                         "相手が話しているときに声が聞こえなければ、会議アプリの出力先を確認してください。声が聞こえても「ブラウザ」の音量計が動かないときは、「今回の音声対象」を確認し、音声をつなぎ直してください。")
+                    } else {
+                        ("相手の音が取れていません",
+                         "ブラウザは音を出していますが、myrec に届いていません。自動で再接続を試しています。続く場合は、ブラウザ音声をつなぎ直すか、ヘッドセットをつなぎ直してください。")
+                    };
+                    self.notices.raise(kind, mid, title, body, &[("reconnect_browser", "ブラウザ音声をつなぎ直す"), ("dismiss", "閉じる")]);
                 }
             }
             Some("browser_elsewhere") => {
@@ -987,6 +999,11 @@ impl Core {
         (fallback.to_string(), browser_prefixes(fallback))
     }
 
+    fn clear_browser_audio_notices(&self, meeting_id: &str) {
+        self.notices.clear("browser_silent_after_change", Some(meeting_id));
+        self.notices.clear("browser_no_audio", Some(meeting_id));
+    }
+
     /// 録音を続けたまま今回の対象だけを替える。次回の設定は変えない。
     async fn switch_capture_browser(self: &Arc<Self>, name: &str, prefixes: Vec<String>, watch_elsewhere: bool) -> Result<()> {
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していません"))?;
@@ -999,6 +1016,9 @@ impl Core {
             a["browser"]["bundle_prefixes"] = json!(prefixes);
             a["browser"]["watch_elsewhere"] = json!(watch_elsewhere);
             a["audio_target"] = json!(name);
+        }
+        if let Some(mid) = self.active_meeting() {
+            self.clear_browser_audio_notices(&mid);
         }
         self.sink.emit("audio_target_changed", json!({"target": name}));
         crate::alog!("capture browser switched to {name} {prefixes:?} watch_elsewhere={watch_elsewhere}");
@@ -1175,6 +1195,7 @@ impl Core {
         self.capture_override.lock().unwrap().take();
         self.browser_switched_from.lock().unwrap().take();
         self.notices.clear("browser_switched", Some(meeting_id));
+        self.clear_browser_audio_notices(meeting_id);
         self.sink.emit("audio_target_changed", json!({"target": null}));
         self.capture_target.lock().unwrap().clear();
         let _ = self.db.set_run_state(&a.run_id, RunState::Stopping, None);
@@ -2338,6 +2359,23 @@ impl Core {
                     *a.engine.write().unwrap() = EngineId::Openai;
                 }
                 self.queue.notify.notify_one();
+            }
+            "reconnect_browser" => {
+                // 「再試行」は録音全体を止める。ここでは今回の対象と自動切替設定を保ち、ブラウザ音声だけを再接続。
+                let Some(mid) = meeting else { return Ok(()) };
+                let session = self.active.lock().unwrap().as_ref()
+                    .filter(|a| a.source == Source::Helper && a.meeting_id == mid).map(|a| a.run_id.clone());
+                let _guard = self.recording_lock.lock().await;
+                if session.is_none() || self.active.lock().unwrap().as_ref().map(|a| a.run_id.clone()) != session
+                    || !self.notices.get(notice_id).is_some_and(|n| matches!(n.kind.as_str(), "browser_no_audio" | "browser_silent_after_change")) {
+                    return Ok(());
+                }
+                let args = self.capture_args.lock().unwrap().as_ref().map(|a| a["browser"].clone())
+                    .context("録音中の音声対象を確認できません")?;
+                let helper = self.helper().context("音声ヘルパーが起動していません")?;
+                helper.call("switch_browser", args, Duration::from_secs(20)).await.map_err(|e| anyhow!("{}", e.message))?;
+                // 命令の受付だけでは音が戻ったとは限らない。復旧通知まで残す。
+                return Ok(());
             }
             "retry" => {
                 if let Some(m) = &meeting {
@@ -3505,6 +3543,10 @@ for line in sys.stdin:
     resp = {'t': 'ack', 'id': req['id']}
     if cmd == 'list_browsers':
         resp['name'] = 'Google Chrome'
+    if cmd == 'switch_browser':
+        (root / 'switch_args').write_text(json.dumps(req))
+        if (root / 'fail_switch').exists():
+            resp.update(t='error', kind='test', message='synthetic switch failure')
     if cmd == 'start_capture' and (root / 'fail').exists():
         resp.update(t='error', kind='test', message='synthetic failure')
     if cmd == 'start_capture' and (root / 'block_start').exists():
@@ -3527,6 +3569,81 @@ for line in sys.stdin:
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn browser_audio_notices_recover_independently_and_clear_on_switch_and_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let mid = core.create_meeting(None, None).unwrap().id;
+        let silent = |ok: bool| core.on_helper_event(json!({"t":"browser_audio", "reason":"silent_after_change", "ok":ok}));
+        let stalled = |ok: bool| core.on_helper_event(json!({"t":"browser_audio", "ok":ok}));
+        let silence_id = format!("browser_silent_after_change:{mid}");
+        let stall_id = format!("browser_no_audio:{mid}");
+        silent(false);
+        assert!(core.notices.list().is_empty());
+        core.start_transcription(&mid, None).await.unwrap();
+        silent(false);
+        silent(false);
+        stalled(false);
+        assert_eq!(core.notices.list().len(), 2);
+        stalled(true);
+        assert!(core.notices.get(&stall_id).is_none());
+        assert!(core.notices.get(&silence_id).is_some());
+        stalled(false);
+        silent(true);
+        assert!(core.notices.get(&silence_id).is_none());
+        assert!(core.notices.get(&stall_id).is_some());
+        silent(false);
+        core.choose_capture_browser("Microsoft Edge").await.unwrap();
+        assert!(core.notices.list().is_empty());
+        silent(false);
+        stalled(false);
+        core.stop_transcription(&mid).await.unwrap();
+        silent(false);
+        assert!(core.notices.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_audio_reconnect_preserves_capture_and_waits_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = isolated_core(dir.path(), Arc::new(RecordingSink::default()));
+        *core.helper.write().unwrap() = Some(helper(dir.path()).await);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let mid = core.create_meeting(None, None).unwrap().id;
+        core.start_transcription(&mid, None).await.unwrap();
+        core.set_mic_muted(&mid, true).unwrap();
+        let args = core.capture_args.lock().unwrap().clone().unwrap();
+        core.on_helper_event(json!({"t":"browser_audio", "reason":"silent_after_change", "ok":false}));
+        let n = core.notices.get(&format!("browser_silent_after_change:{mid}")).unwrap();
+        let action = &n.actions[0].id;
+        assert_eq!(action, "reconnect_browser");
+        std::fs::write(dir.path().join("fail_switch"), "").unwrap();
+        assert!(core.notice_action(&n.id, action).await.is_err());
+        assert!(core.notices.get(&n.id).is_some());
+        std::fs::remove_file(dir.path().join("fail_switch")).unwrap();
+        core.notice_action(&n.id, action).await.unwrap();
+        assert!(core.notices.get(&n.id).is_some());
+        assert!(core.mic_muted());
+        let mut sent: Value = serde_json::from_slice(&std::fs::read(dir.path().join("switch_args")).unwrap()).unwrap();
+        sent.as_object_mut().unwrap().remove("cmd");
+        sent.as_object_mut().unwrap().remove("id");
+        assert_eq!(sent, args["browser"]);
+        assert_eq!(core.capture_args.lock().unwrap().as_ref(), Some(&args));
+        // 録音操作を待っている間に復旧した場合、古い警告から再接続しない。
+        let guard = core.recording_lock.lock().await;
+        let mut delayed = Box::pin(core.notice_action(&n.id, action));
+        assert!(tokio::time::timeout(Duration::from_millis(5), &mut delayed).await.is_err());
+        core.on_helper_event(json!({"t":"browser_audio", "reason":"silent_after_change", "ok":true}));
+        drop(guard);
+        delayed.await.unwrap();
+        assert!(core.notices.get(&n.id).is_none());
+        core.stop_transcription(&mid).await.unwrap();
+        core.notice_action(&n.id, action).await.unwrap();
+        let commands = std::fs::read_to_string(dir.path().join("commands")).unwrap();
+        assert_eq!(commands.lines().collect::<Vec<_>>(), vec!["list_browsers", "start_capture", "switch_browser", "switch_browser", "stop_capture"]);
     }
 
     #[tokio::test]

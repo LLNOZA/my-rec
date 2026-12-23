@@ -22,8 +22,11 @@ final class ProcessTap {
     private var firstBufferNs: UInt64 = 0   // ioQueue でだけ触る
     /// 実際に届いている形式の周波数
     private(set) var sampleRate: Double = 0
-    /// 届いたフレーム数と、最初のバッファーの時刻
-    var delivery: (frames: Int, firstNs: UInt64) { ioQueue.sync { (frames, firstBufferNs) } }
+    private let chunker: PCMChunker
+    /// IOProc と同じキューで、実際に録音用に送った PCM の量・有音判定も取得する
+    var delivery: (frames: Int, firstNs: UInt64, chunks: Int, hasSignal: Bool) {
+        ioQueue.sync { (frames, firstBufferNs, chunker.chunksEmitted, chunker.browserSignal.confirmed) }
+    }
     /// 最後に音のバッファーが来てから（まだ来ていなければ作ってから）の秒数
     var secondsSinceLastBuffer: Double {
         let last = ioQueue.sync { lastBufferNs }
@@ -36,11 +39,12 @@ final class ProcessTap {
     private(set) var clockFromOutput = false
 
     /// tapOnly: 出力機器を入れず、タップだけで集約機器を作る（時計もタップ）
-    init(targets: [AudioObjectID], outputUID: String, outputRate: Double, tapOnly: Bool, onBuffer: @escaping (AVAudioPCMBuffer, UInt64) -> Void) throws {
+    init(targets: [AudioObjectID], outputUID: String, outputRate: Double, tapOnly: Bool, mono: Bool, chunker: PCMChunker) throws {
+        self.chunker = chunker
         var ok = false
         defer { if !ok { destroy() } }
 
-        let desc = CATapDescription(stereoMixdownOfProcesses: targets)
+        let desc = mono ? CATapDescription(monoMixdownOfProcesses: targets) : CATapDescription(stereoMixdownOfProcesses: targets)
         desc.uuid = UUID(); desc.name = "myrec-tap"; desc.isPrivate = true; desc.muteBehavior = .unmuted
         var st = AudioHardwareCreateProcessTap(desc, &tapID)
         guard st == noErr else { tapID = AudioObjectID(kAudioObjectUnknown); throw caFail("AudioHardwareCreateProcessTap", st) }
@@ -104,7 +108,7 @@ final class ProcessTap {
             let ts = inTime.pointee
             let ns = ts.mFlags.contains(.hostTimeValid) ? hostTimeToNs(ts.mHostTime) : nowNs()
             guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, bufferListNoCopy: inData, deallocator: nil) else { return }
-            onBuffer(buf, ns)
+            chunker.push(buf, hostNs: ns)
         }
         guard st == noErr else { procID = nil; throw caFail("AudioDeviceCreateIOProcIDWithBlock", st) }
         stderrLog("tap: starting aggregate device")
@@ -135,6 +139,9 @@ final class BrowserTrack {
     private var outRate: Double = 0
     private var deviceListener: AudioObjectPropertyListenerBlock?
     private var deviceNames: [String] = []
+    private var deviceChangePending = false
+    private var silence = BrowserSilenceWatch()
+    private var preferMono = false
     // 録音中の見張り：ブラウザが音を出しているのにバッファーが来ない状態
     private var stallRebuilds = 0
     private var lastStallRebuildNs: UInt64 = 0
@@ -162,6 +169,11 @@ final class BrowserTrack {
 
     func start(prefixes: [String], callPrefixes: [String] = [], watchElsewhere: Bool = true) {
         q.sync {
+            // 同じ対象への手動再接続では、実信号が戻るまで警告を残す。
+            if active, self.prefixes == prefixes, self.callPrefixes == callPrefixes, self.watchElsewhere == watchElsewhere {
+                rebuildLocked()
+                return
+            }
             stopLocked(emit: false)
             self.prefixes = prefixes
             self.callPrefixes = callPrefixes
@@ -170,6 +182,8 @@ final class BrowserTrack {
             active = true
             last = nil; targets = []; outUID = ""; outRate = 0; everRan = false
             stallRebuilds = 0; lastStallRebuildNs = 0; warnedNoAudio = false; preferTapOnly = false
+            preferMono = false
+            deviceChangePending = false
             deviceNames = audioDeviceNames()
             let info = defaultOutputInfo()
             logEvent("info", "browser: start prefixes=\(prefixes) output=\(info.name) \(Int(info.rate)) Hz devices=\(deviceNames)")
@@ -192,6 +206,7 @@ final class BrowserTrack {
         tap?.destroy(); tap = nil
         active = false
         if warnedNoAudio { warnedNoAudio = false; Out.emit(["t": "browser_audio", "ok": true, "detail": "stopped"]) }
+        if let event = silence.stop()?.event { Out.emit(event) }
         if emit { setState("stopped", nil) }
     }
 
@@ -220,7 +235,8 @@ final class BrowserTrack {
             let added = names.filter { !self.deviceNames.contains($0) }, removed = self.deviceNames.filter { !names.contains($0) }
             self.deviceNames = names
             logEvent("info", "audio devices changed: +\(added) -\(removed); rebuilding browser tap")
-            self.rebuildLocked()
+            // Bluetooth の接続・通話モード移行で続けて届く通知は、次の2秒ごとの確認でまとめる。
+            self.deviceChangePending = true
         }
         var a = caAddr(kAudioHardwarePropertyDevices)
         let st = AudioObjectAddPropertyListenerBlock(systemObject, &a, q, block)
@@ -254,8 +270,24 @@ final class BrowserTrack {
         guard let t = tap else { return }
         let now = nowNs()
         let age = t.secondsSinceLastBuffer
+        let d = t.delivery
         // Chrome が何も鳴らしていないときはバッファーが来なくても異常としない。音を出しているときだけ見る
         let playing = { procs.filter { processIsRunningOutput($0.id) } }
+
+        if silence.checking, let action = silence.observe(chunks: d.chunks, hasSignal: d.hasSignal, playing: age < 2 && !playing().isEmpty) {
+            if action == .retry {
+                // 周波数の異なる Bluetooth では時計を切り替えられないため、タップのミックス方法も変える。
+                preferTapOnly = t.clockFromOutput
+                preferMono.toggle()
+                logEvent("warn", "browser: no signal after audio device change; retrying tap (mono=\(preferMono))")
+                rebuildLocked()
+                return
+            }
+            if let event = action.event {
+                logEvent(action == .warn ? "warn" : "info", "browser: silence after audio device change: \(action)")
+                Out.emit(event)
+            }
+        }
 
         if age >= BrowserTrack.stallSeconds {
             rateMark = nil
@@ -267,7 +299,6 @@ final class BrowserTrack {
         guard age < 2 else { return }
 
         // 来ている量が、経った時間に見合うか（作り直したあと、形式がずれて少ししか来ないことがあった）
-        let d = t.delivery
         let id = ObjectIdentifier(t)
         guard d.firstNs != 0, t.sampleRate > 0 else { return }
         guard let m = rateMark, m.tap == id else {
@@ -361,11 +392,12 @@ final class BrowserTrack {
         }
         watchElsewhereLocked(procs)
         let found = procs.map(\.id).sorted()
-        let ou = defaultOutputUID()
         let info = defaultOutputInfo()
+        let ou = info.uid
         let targetsChanged = found != targets
-        let rateChanged = outRate != 0 && info.rate != 0 && info.rate != outRate && ou == outUID
-        guard targetsChanged || ou != outUID || rateChanged || (tap == nil && !found.isEmpty) else {
+        let rateChanged = info.rate != 0 && info.rate != outRate && ou == outUID
+        let routeChanged = deviceChangePending || ou != outUID || rateChanged
+        guard targetsChanged || routeChanged || (tap == nil && !found.isEmpty) else {
             watchLocked(procs)
             return
         }
@@ -380,6 +412,13 @@ final class BrowserTrack {
             logEvent("info", "output sample rate changed \(Int(outRate)) → \(Int(info.rate)) Hz (\(info.name)); rebuilding browser tap")
         }
         tap?.destroy(); tap = nil
+        rateMark = nil
+        silence.tapReplaced()
+        if routeChanged && everRan {
+            silence.routeChanged()
+            preferMono = false
+        }
+        deviceChangePending = false
         targets = found; outUID = ou; outRate = info.rate
 
         if found.isEmpty {
@@ -389,7 +428,7 @@ final class BrowserTrack {
         stderrLog("browser targets: " + procs.map { "\($0.bundleID)[\($0.pid)]" }.joined(separator: ", "))
         do {
             let chunker = PCMChunker(track: "browser", warnSilenceAfterSeconds: everRan ? nil : 5)
-            tap = try ProcessTap(targets: found, outputUID: ou, outputRate: info.rate, tapOnly: preferTapOnly) { buf, ns in chunker.push(buf, hostNs: ns) }
+            tap = try ProcessTap(targets: found, outputUID: ou, outputRate: info.rate, tapOnly: preferTapOnly, mono: preferMono, chunker: chunker)
             everRan = true
             let t = tap
             q.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -405,6 +444,8 @@ final class BrowserTrack {
             let names = Array(Set(procs.map(\.bundleID))).sorted().joined(separator: ", ")
             setState("running", "\(names) (\(found.count) processes)")
         } catch {
+            // モノのタップを作れない場合も元の方法で再開できるようにする
+            if preferMono { preferMono = false; preferTapOnly = true }
             // 次の見直し（2秒後）でもう一度試す
             setState("failed", "\(error)")
         }
