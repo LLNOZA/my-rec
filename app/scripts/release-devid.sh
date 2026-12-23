@@ -43,10 +43,22 @@ xcrun notarytool submit "$OUT" --keychain-profile "$PROFILE" --wait
 xcrun stapler staple "$OUT"
 
 # 3.5) 自動更新用の入れ物（.app.tar.gz）。公証の結果をアプリにも貼ってから固める。
-#      署名（更新用の鍵）と配布は ビルド用アカウント 側の scripts/publish-update.sh が行う
+#      このアカウントで release-publish.sh に引き継ぐ
 xcrun stapler staple "$A" || echo "アプリへの貼り付けはできませんでした（オンラインなら確認は通ります）"
 COPYFILE_DISABLE=1 tar -czf "$OUTDIR/myrec-$VER.app.tar.gz" -C "$WORK" myrec.app
 echo "更新用: $OUTDIR/myrec-$VER.app.tar.gz"
+
+# Installer 証明書があれば、公証済みアプリから DMG も作る。
+if [[ "$OUT" == *.pkg ]]; then
+  mkdir "$WORK/dmg"; cp -R "$A" "$WORK/dmg/"; ln -s /Applications "$WORK/dmg/Applications"
+  DMG="$OUTDIR/myrec-$VER.dmg"
+  hdiutil create -volname myrec -srcfolder "$WORK/dmg" -ov -format ULMO "$DMG"
+  codesign --force --timestamp -s "$APPID" "$DMG"
+  xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
+  xcrun stapler staple "$DMG"
+  spctl -a -vvv -t open --context context:primary-signature "$DMG"
+  shasum -a 256 "$DMG"
+fi
 
 # 4) 確認
 if [[ "$OUT" == *.pkg ]]; then spctl -a -vvv -t install "$OUT"; else spctl -a -vvv -t open --context context:primary-signature "$OUT"; fi

@@ -8,7 +8,8 @@ preview_urls = false
 # デプロイの前に、Mac アプリの自動更新のファイル（server/updates/）を、配る場所（public/updates/）へ写す。
 # public/ はブラウザ版を作り直すと空になるので、毎回ここで写す（CONTRACTS.md 16章）
 [build]
-command = "rm -rf public/updates && mkdir -p public/updates updates && cp -f updates/* public/updates/ 2>/dev/null || true"
+# 本番の版と照合し、署名とファイルを検証できなければデプロイを止める。
+command = "node scripts/stage-updates.mjs"
 
 [vars]
 RECALL_MODE = "live"
