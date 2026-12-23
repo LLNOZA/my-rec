@@ -16,6 +16,7 @@ import { FreeSlotsDialog } from "../components/FreeSlots";
 import { askConfirm } from "../components/askConfirm";
 import { safeHref } from "../format";
 import { copyOfEvent } from "../eventCopy";
+import { newDraftJob, type DraftJob } from "../eventDraft";
 
 type View = "list" | "day" | "week" | "month";
 /** 17.39 スマホの幅（この幅以下では「週」の代わりに「日」を出す） */
@@ -125,7 +126,11 @@ export function CalendarScreen({ day }: { day?: string }) {
     }
   };
   const [freeOpen, setFreeOpen] = useState(false);
-  const [selected, setSelected] = useState<{ event: MacEvent; meetingId: string | null; anchor: DOMRect | null } | null>(null);
+  // key：開くたびに変わる番号（下書きから作って id が付いても同じ）。job：下書きから作る動きの記録（17.82）
+  const [selected, setSelected] = useState<{ key: number; event: MacEvent; meetingId: string | null; anchor: DOMRect | null; job?: DraftJob } | null>(null);
+  const selSeq = useRef(0);
+  const select = (event: MacEvent, meetingId: string | null, anchor: DOMRect | null) =>
+    setSelected({ key: ++selSeq.current, event, meetingId, anchor, job: event.id ? undefined : newDraftJob() });
   useEffect(() => {
     if (isWeb) return;
     api.getSettings().then((s) => setCalEnabled(!!s.calendarEnabled), () => {});
@@ -168,7 +173,7 @@ export function CalendarScreen({ day }: { day?: string }) {
   // mac は描くたびに作り直されるので、入れ物から読む（キーの見張りを描くたびに付け直さない）
   const macRef = useRef(mac);
   macRef.current = mac;
-  // 予定のコピー・貼り付け：選んだ予定を ⌘C（Ctrl+C）、表の上の貼りたい時間にマウスを置いて ⌘V。写しは下書きで開き、「作る」で作る
+  // 予定のコピー・貼り付け：選んだ予定を ⌘C（Ctrl+C）、表の上の貼りたい時間にマウスを置いて ⌘V。写しは下書きで開き、少し待つと作る（17.82）
   const copied = useRef<MacEvent | null>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -187,16 +192,51 @@ export function CalendarScreen({ day }: { day?: string }) {
     const d = new Date(`${col.dataset.day}T00:00:00`);
     return new Date(d.getTime() + min * 60000);
   };
-  const openCopy = (ev: MacEvent, at: Date) => {
+  /** 開いている詳細を、保存してから閉じる（EventPanel が入れる） */
+  const panelCloser = useRef<(() => Promise<boolean>) | null>(null);
+  const openCopy = async (ev: MacEvent, at: Date) => {
     const mac = macRef.current;
     const cals = mac.calendars;
     const fallback = cals?.find((c) => c.id === mac.primary && c.writable) ?? cals?.find((c) => c.default && c.writable) ?? cals?.find((c) => c.writable && !mac.hidden.has(c.id));
     const draft = copyOfEvent(ev, at, cals, fallback);
     if (!draft) return toast("書き込めるカレンダーがありません");
-    setSelected({ event: draft, meetingId: null, anchor: null });
+    // 前の下書き・直しかけがあれば、先に保存して閉じる（続けて貼り付けても失わない）。閉じなければ開かない
+    if (panelCloser.current && !(await panelCloser.current())) return;
+    select(draft, null, null);
   };
   const openCopyRef = useRef(openCopy);
   openCopyRef.current = openCopy;
+  /** 選んでいる予定を消す（Backspace・詳細の「削除」）。先に画面から消し、失敗したら読み直す */
+  const removing = useRef(false);
+  const removed = useRef(new Set<string>());
+  const removeSelected = async () => {
+    if (removing.current) return;
+    removing.current = true;
+    try {
+      // 作っている途中なら、id が付くまで待つ
+      await selRef.current?.job?.run;
+      const sel = selRef.current;
+      if (!sel || !sel.event.id || !sel.event.writable) return;
+      const ev = sel.event;
+      const plan = await planDelete(ev, macRef.current.calendars?.find((c) => c.id === ev.calendarId)?.account);
+      if (!plan) return;
+      removed.current.add(ev.id);
+      macRef.current.patchEvent(ev.id, null);
+      setSelected((cur) => (cur?.key === sel.key ? null : cur));
+      api.deleteEvent(ev.id, plan.send, plan.scope).then(
+        () => toast("予定を消しました"),
+        (err) => {
+          removed.current.delete(ev.id);
+          toast(`消せませんでした：${errorMessage(err)}`);
+          macRef.current.reload();
+        },
+      );
+    } finally {
+      removing.current = false;
+    }
+  };
+  const removeRef = useRef(removeSelected);
+  removeRef.current = removeSelected;
   const pointerSlotRef = useRef(pointerSlot);
   pointerSlotRef.current = pointerSlot;
   useEffect(() => {
@@ -219,31 +259,16 @@ export function CalendarScreen({ day }: { day?: string }) {
         x.preventDefault();
         const at = pointerSlotRef.current();
         if (!at) return toast("週・日の表で、貼りたい時間にマウスを置いてから貼り付けてください");
-        openCopyRef.current(ev, at);
+        void openCopyRef.current(ev, at);
         return;
       }
       if (x.key !== "Delete" && x.key !== "Backspace") return;
       if (typing) return;
       const sel = selRef.current;
-      if (!sel || !sel.event.id || !sel.event.writable) return;
+      if (!sel || !sel.event.writable || (!sel.event.id && !sel.job?.run)) return;
       x.preventDefault();
-      const ev = sel.event;
-      const mac = macRef.current;
-      void (async () => {
-        const plan = await planDelete(ev, mac.calendars?.find((c) => c.id === ev.calendarId)?.account);
-        if (!plan) return;
-        mac.patchEvent(ev.id, null);
-        setSelected(null);
-        api.deleteEvent(ev.id, plan.send, plan.scope).then(
-          () => {
-            toast("予定を消しました");
-          },
-          (err) => {
-            toast(`消せませんでした：${errorMessage(err)}`);
-            mac.reload();
-          },
-        );
-      })();
+      // 押しっぱなしで確認の画面を重ねない
+      if (!x.repeat) void removeRef.current();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -326,7 +351,11 @@ export function CalendarScreen({ day }: { day?: string }) {
   const open = (it: CalendarItem, list?: CalendarItem[], anchor?: DOMRect | null) => {
     if (blocked(it.event?.id)) return;
     if (it.event) {
-      setSelected({ event: it.event, meetingId: it.meetingId, anchor: anchor ?? null });
+      // 検索などの欄にフォーカスが残っていると Backspace で消せない（表の mousedown は既定の動きを止めている）
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused.matches("input, textarea, select, [contenteditable=true]")) focused.blur();
+      // もう開いている予定なら、直しかけの中身を残す
+      if (selRef.current?.event.id !== it.event.id) select(it.event, it.meetingId, anchor ?? null);
       return;
     }
     if (!it.meetingId) return;
@@ -403,7 +432,7 @@ export function CalendarScreen({ day }: { day?: string }) {
                 items={shown}
                 open={open}
                 mac={mac}
-                onCreate={(ev, anchor) => setSelected({ event: ev, meetingId: null, anchor })}
+                onCreate={(ev, anchor) => select(ev, null, anchor)}
                 blocked={blocked}
                 onShift={shiftDays}
                 selectedId={selected?.event.id || null}
@@ -415,18 +444,25 @@ export function CalendarScreen({ day }: { day?: string }) {
           </div>
           {selected && mac.calendars && (
             <EventPanel
+              key={selected.key}
               event={selected.event}
+              job={selected.job}
+              closer={panelCloser}
               calendars={mac.calendars}
               accountOrder={mac.accountOrder}
               meetingId={selected.meetingId}
               meetings={(items ?? []).filter((x) => x.source === "myrec")}
               onLinked={() => (meetingsCache.weeks.clear(), setTick((t) => t + 1))}
               anchor={selected.anchor}
-              onClose={() => setSelected(null)}
+              onClose={() => setSelected((cur) => (cur?.key === selected.key ? null : cur))}
               onPatched={(id, next) => mac.patchEvent(id, next)}
               onSaved={(ev, gone) => {
                 if (gone) mac.patchEvent(gone, null);
+                // 消したあとに保存が返っても、表に戻さない
+                if (removed.current.has(ev.id)) return;
                 mac.upsertEvent(ev);
+                // 選んでいる予定も保存した中身にする（下書きには id が付く。閉じていれば開き直さない）
+                setSelected((cur) => (cur?.key === selected.key && cur.event.id === selected.event.id ? { ...cur, event: ev, job: undefined } : cur));
               }}
               onCreated={(id) => {
                 // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
@@ -437,9 +473,10 @@ export function CalendarScreen({ day }: { day?: string }) {
                 // その回が今の表に見えていれば動かさない
                 const t = new Date(ev.start);
                 if (!(t >= startDay && t < addDays(startDay, span))) jump(t);
-                setSelected({ event: ev, meetingId: null, anchor: null });
+                setSelected({ key: selected.key, event: ev, meetingId: null, anchor: null });
               }}
-              onDuplicate={(ev) => openCopy(ev, new Date(ev.start))}
+              onDuplicate={(ev) => void openCopy(ev, new Date(ev.start))}
+              onDelete={() => void removeSelected()}
               onOpenMeeting={(id) => openMeeting(id, [id])}
               onStart={(e, bot, openedUrl) => {
                 // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
@@ -786,7 +823,7 @@ function WeekView({
   onShift?: (n: number) => void;
   /** 17.20 選んでいる予定（詳細を開いている予定）。枠で分かるようにする */
   selectedId?: string | null;
-  /** 17.20 作っている途中の予定（ドラッグで選んだ枠）。「作る」か閉じるまで残す */
+  /** 17.20 作っている途中の予定（ドラッグで選んだ枠）。作るか閉じるまで残す */
   draft?: MacEvent | null;
   /** 17.39 見せる日数（週 7・日 1） */
   span?: number;
@@ -1318,10 +1355,13 @@ function MonthView({ anchor, from, items, open, selected }: { anchor: Date; from
               );
               return (
                 <li key={it.id}>
-                  {it.meetingId ? (
-                    <button type="button" className="cal-peek-row" onClick={() => open(it, list)}>
-                      {body}
-                    </button>
+                  {it.meetingId || it.event ? (
+                    <>
+                      <button type="button" className="cal-peek-row" onClick={() => open(it, list)}>
+                        {body}
+                      </button>
+                      {!it.meetingId && <JoinCell it={it} />}
+                    </>
                   ) : (
                     <div className="cal-peek-row static">
                       {body}

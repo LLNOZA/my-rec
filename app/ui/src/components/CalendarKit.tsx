@@ -3,13 +3,16 @@
 import { GuestInput } from "./GuestInput";
 import { JoinChooser } from "./JoinChooser";
 import { copyEventShare } from "./copyEventShare";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
 import { EventLinks } from "./EventLinks";
 import { EventPrep } from "./Prep";
 import { toast } from "./Toast";
+import { draftPlan, mergeSaved, type DraftJob } from "../eventDraft";
 import { isMeet, joinAccount, joinUrl, safeHref } from "../format";
+import { isImeEnter } from "../ime";
 import { askConfirm } from "./askConfirm";
 import { Pop } from "./usePopup";
 import { notesToHtml, notesToPlain, RichNotes } from "./RichNotes";
@@ -648,7 +651,30 @@ const toLocalInput = (iso: string) => {
 };
 const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "00:00"}:00`).toISOString();
 
-/** 予定の詳細（右）。新しい予定（id が空）もここで作る */
+/** 保存で送る中身。新しい予定（id が空）はすべて送り、説明・予定あり・リマインダー・色は直したときだけ送る */
+const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
+  const isNew = !e.id;
+  const google = e.calendarId.startsWith("g:");
+  // Google の終日は日付（この Mac の日付）で送る。時刻つきの UTC だと、日本では前の日になる
+  const day = (iso: string) => dayKey(new Date(iso));
+  return {
+    id: e.id || undefined,
+    calendarId: e.calendarId,
+    title: e.title,
+    ...(google && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end }),
+    allDay: e.allDay,
+    location: e.location,
+    ...(isNew || e.notes !== base.notes ? { notes: notesOut(e.notes, google) } : {}),
+    // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）。新しい予定は、写しで入っている分も送る
+    ...((isNew || e.busy !== base.busy) && e.busy !== undefined ? { busy: e.busy } : {}),
+    ...((isNew || e.reminder !== base.reminder) && e.reminder !== undefined ? { reminder: e.reminder } : {}),
+    // 17.53 Google の予定の色は一緒に送る（Mac の予定は保存のあとにこの Mac に置く）
+    ...(google && ((e.color ?? null) !== (base.color ?? null) || (isNew && e.color)) ? { color: e.color ?? null } : {}),
+    ...(google ? { attendees: e.attendees, addMeet: e.addMeet } : { url: e.url ?? "" }),
+  };
+};
+
+/** 予定の詳細（右）。新しい予定（id が空）もここで作る（17.82 題名を打つだけで作る） */
 export function EventPanel({
   event,
   calendars,
@@ -665,6 +691,9 @@ export function EventPanel({
   onPatched,
   onSaved,
   onDuplicate,
+  onDelete,
+  job: draftJob,
+  closer,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -690,15 +719,23 @@ export function EventPanel({
   onSaved?: (ev: MacEvent, gone?: string) => void;
   /** 同じ中身の新しい予定（下書き）を開く */
   onDuplicate?: (ev: MacEvent) => void;
+  /** 開いている予定を消す（Backspace と同じ動き） */
+  onDelete?: () => void;
+  /** 17.82 新しい予定のとき：この下書きから作る動きの記録（二重に作らない） */
+  job?: DraftJob;
+  /** 外から閉じるときに呼ぶもの（直した所・下書きを保存してから閉じる。閉じたら true） */
+  closer?: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const isNew = !event.id;
+  const ownJob = useRef<DraftJob>({ run: null, failed: false, made: null });
+  const job = draftJob ?? ownJob.current;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
   // 17.57 説明は HTML で編集する（Google はそのまま置く・Mac は文にして置く）。URL はリンクにして出す
   const notesText = useMemo(() => notesToHtml(event.notes), [event.notes]);
   const [e, setE] = useState<MacEvent>({ ...event, notes: notesText });
   // 17.58 最後に保存した中身（自動で保存したら、ここを進める。直したかどうかは、これと比べる）
   const [base, setBase] = useState<MacEvent>({ ...event, notes: notesText });
-  const [autoSaved, setAutoSaved] = useState(false);
+  const [autoSaved, setAutoSaved] = useState<"" | "made" | "saved">("");
   const box = useRef<HTMLElement>(null);
   // 押した予定の右（入らなければ左）に置き、画面からはみ出さないようにする
   useLayoutEffect(() => {
@@ -734,8 +771,8 @@ export function EventPanel({
       if (box.current?.contains(t) || t.closest("dialog")) return;
       void closeRef.current();
     };
-    // 確かめる画面が出ているときの Esc は、その画面を閉じるだけ
-    const key = (x: KeyboardEvent) => x.key === "Escape" && !document.querySelector("dialog[open]") && void closeRef.current();
+    // 確かめる画面が出ているときの Esc は、その画面を閉じるだけ。変換中の Esc は、変換をやめるだけ
+    const key = (x: KeyboardEvent) => x.key === "Escape" && !x.isComposing && x.keyCode !== 229 && !document.querySelector("dialog[open]") && void closeRef.current();
     const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     return () => {
@@ -744,14 +781,24 @@ export function EventPanel({
       document.removeEventListener("keydown", key);
     };
   }, [onClose]);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(!!draftJob?.run);
+  // 作っている途中に画面が作り直されたとき：終わるのを待つ
+  useEffect(() => {
+    if (draftJob?.run) void draftJob.run.then(() => setBusy(false));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // 日本語入力の変換中（途中の文字では作らない・保存しない）
+  const [composing, setComposing] = useState(false);
   const [editing, setEditing] = useState(isNew);
   const [tab, setTab] = useState<"event" | "prep">("event");
+  // この画面で保存した予定。selected に戻ってきても、打っている途中の中身・フォーカスを初めに戻さない
+  const adopted = useRef(new WeakSet<MacEvent>());
   useEffect(() => {
+    if (adopted.current.has(event)) return;
     const n = { ...event, notes: notesToHtml(event.notes) };
     setE(n);
     setBase(n);
-    setAutoSaved(false);
+    setAutoSaved("");
+    setComposing(false);
     setEditing(isNew);
     setTab("event");
     box.current?.scrollTo(0, 0);
@@ -811,7 +858,7 @@ export function EventPanel({
         await saveColor(e.id, isGoogle);
         onPatched?.(e.id, { color: e.color ?? null });
         setBase(snap);
-        if (quiet) setAutoSaved(true);
+        if (quiet) setAutoSaved("saved");
         else {
           toast(e.color ? "予定の色を変えました" : "予定の色をカレンダーの色に戻しました");
           onClose();
@@ -824,7 +871,7 @@ export function EventPanel({
         setBusy(false);
       }
     }
-    if (!e.title.trim() && !isNew) {
+    if (!e.title.trim()) {
       toast("題名を入れてください");
       return false;
     }
@@ -856,23 +903,7 @@ export function EventPanel({
     } else if (!isNew && others && moved && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return false;
     setBusy(true);
     try {
-      // Google の終日は日付（この Mac の日付）で送る。時刻つきの UTC だと、日本では前の日になる
-      const day = (iso: string) => dayKey(new Date(iso));
-      const gTimes = isGoogle && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end };
-      const body = {
-        id: e.id || undefined,
-        calendarId: e.calendarId,
-        title: e.title,
-        ...gTimes,
-        allDay: e.allDay,
-        location: e.location,
-        ...(isNew || e.notes !== base.notes ? { notes: notesOut(e.notes, isGoogle) } : {}),
-        // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）
-        ...(e.busy !== base.busy && e.busy !== undefined ? { busy: e.busy } : {}),
-        ...(e.reminder !== base.reminder && e.reminder !== undefined ? { reminder: e.reminder } : {}),
-        // 17.53 Google の予定の色は一緒に送る（Mac の予定は保存のあとにこの Mac に置く）
-        ...(isGoogle && (colorChanged || (isNew && e.color)) ? { color: e.color ?? null } : {}),
-      };
+      const body = saveBody(e, base);
       if (crossAccount) {
         // 新しいアカウントに作り直す（中身はすべて写す）→ 元の予定を消す
         const copy: Partial<MacEvent> = {
@@ -899,28 +930,34 @@ export function EventPanel({
         onClose();
         return true;
       }
-      const saved = await api.saveEvent(isGoogle ? { ...body, attendees: e.attendees, addMeet: e.addMeet } : { ...body, url: e.url ?? "" }, send, scope);
-      if (!isGoogle && (colorChanged || (isNew && e.color))) {
-        const id = saved?.id || e.id;
-        if (id) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
-      }
-      // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
+      const saved = await api.saveEvent(body, send, scope);
       const id = saved?.id || e.id;
-      if (id) onSaved?.({ ...e, ...saved, id, color: e.color ?? null }, id !== e.id && e.id ? e.id : undefined);
-      if (quiet) {
-        // 自動で保存：開いたまま。保存した中身を、次に比べる元にする
-        const next = id && id !== snap.id ? { ...snap, id } : snap;
-        if (next !== snap) setE((cur) => ({ ...cur, id: next.id }));
-        setBase(next);
-        setAutoSaved(true);
-        return true;
+      if (!id) throw new Error("作った予定を確かめられませんでした");
+      if (isNew) {
+        job.made = { sent: snap, saved };
+        job.failed = false;
       }
-      toast(isNew ? "予定を作りました" : switched ? "カレンダーを移しました" : "予定を直しました");
-      if (isNew) onCreated?.(e.calendarId);
+      if (!isGoogle && (colorChanged || (isNew && e.color))) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
+      const shown: MacEvent = { ...e, ...saved, id, color: e.color ?? null, addMeet: undefined };
+      adopted.current.add(shown);
+      // 表・選んでいる予定・この画面を、ひとまとめに新しい中身にする（途中の描画で、もう一度作る・初めに戻すことがないように）
+      flushSync(() => {
+        // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
+        onSaved?.(shown, id !== e.id && e.id ? e.id : undefined);
+        if (isNew) onCreated?.(e.calendarId);
+        if (!quiet) return;
+        // 開いたまま。保存した中身を次に比べる元にし、保存しているあいだに直した所は画面に残す
+        setE((cur) => mergeSaved(cur, snap, { ...saved, id }));
+        setBase(mergeSaved(snap, snap, { ...saved, id }));
+        setAutoSaved(isNew ? "made" : "saved");
+      });
+      if (quiet) return true;
+      toast(switched ? "カレンダーを移しました" : "予定を直しました");
       onClose();
       return true;
     } catch (err) {
-      toast(`保存できませんでした：${errorMessage(err)}`);
+      if (isNew) job.failed = true;
+      toast(`${isNew ? "予定に入れられませんでした" : "保存できませんでした"}：${errorMessage(err)}`);
       return false;
     } finally {
       setBusy(false);
@@ -929,61 +966,80 @@ export function EventPanel({
   // 17.58 自動で保存：直してから少し待って保存する（打っている間は待つ）。うまくいかなかった中身は、また直すまで繰り返さない
   const eKey = JSON.stringify(e);
   const failedKey = useRef<string | null>(null);
-  const inflight = useRef<Promise<boolean> | null>(null);
-  const runSave = (quiet: boolean) => {
+  const inflight = useRef<Promise<boolean> | null>(draftJob?.run ?? null);
+  // 17.82 新しい予定：いつ作るか
+  const plan = isNew ? draftPlan(e, { composing, failed: job.failed }) : null;
+  /** 保存する・作る。1 つの下書きからは 1 回だけ作る（作っている途中なら、それを待つ） */
+  const runSave = (quiet: boolean): Promise<boolean> => {
+    if (isNew && job.run) return job.run;
+    if (isNew && job.made) return Promise.resolve(true);
     const key = eKey;
     const p = save(quiet).then((ok) => {
       if (!ok && quiet) failedKey.current = key;
       return ok;
     });
     inflight.current = p;
-    void p.finally(() => inflight.current === p && (inflight.current = null));
+    if (isNew) job.run = p;
+    void p.finally(() => {
+      if (inflight.current === p) inflight.current = null;
+      if (job.run === p) job.run = null;
+    });
     return p;
   };
+  const canAuto = !busy && !composing && (isNew ? plan === "auto" : dirty && quietOK && failedKey.current !== eKey && !!e.title.trim() && new Date(e.end) > new Date(e.start));
   useEffect(() => {
-    if (!dirty || busy || !quietOK || failedKey.current === eKey || !e.title.trim() || new Date(e.end) <= new Date(e.start)) return;
-    const t = window.setTimeout(() => void runSave(true), 800);
+    if (!canAuto) return;
+    const t = window.setTimeout(() => void runSave(true), isNew ? 1000 : 800);
     return () => clearTimeout(t);
-  }, [eKey, busy, quietOK, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [eKey, canAuto]); // eslint-disable-line react-hooks/exhaustive-deps
   // 閉じるとき：直した所があれば保存してから閉じる（聞くことがあれば、ここで聞く）。保存しなかったら、捨ててよいか聞く
-  const latest = useRef({ dirty: false, quiet: false, runSave });
-  latest.current = { dirty: dirty && !isNew, quiet: quietOK, runSave };
-  const closing = useRef(false);
-  const requestClose = async () => {
-    if (closing.current) return;
-    closing.current = true;
-    try {
-      if (inflight.current) await inflight.current;
-      // 保存が終わったあとの中身で決める（state は次の描画で入るので、少し待つ）
-      await new Promise((r) => setTimeout(r, 0));
-      const L = latest.current;
-      if (!L.dirty) return onClose();
-      const ok = await L.runSave(L.quiet);
-      if (ok) {
-        if (L.quiet) onClose();
-        return;
+  const latest = useRef({ e, isNew, dirty: false, quiet: false, runSave });
+  latest.current = { e, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
+  const closing = useRef<Promise<boolean> | null>(null);
+  const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));
+  /** 閉じたら true */
+  const closeNow = async (): Promise<boolean> => {
+    const shut = () => (onClose(), true);
+    // 変換中の文字・ゲスト欄に打ちかけた宛先を確定させる
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && box.current?.contains(focused)) focused.blur();
+    if (inflight.current) await inflight.current;
+    // 保存が終わったあとの中身で決める（state は次の描画で入るので、少し待つ）
+    await new Promise((r) => setTimeout(r, 0));
+    let L = latest.current;
+    if (L.isNew && !job.made) {
+      // 17.82 まだ作っていない：題名があれば作ってから閉じる（ゲストがいれば、招待を送るか聞く）
+      const p = draftPlan(L.e, { composing: false, failed: job.failed });
+      if (p === "empty") return shut();
+      if ((p === "auto" || p === "ask") && (await L.runSave(true))) toast("予定を作りました");
+      else {
+        const why = p === "time" ? "終わりが始まりより後でないため、予定を作れません。" : job.failed ? "予定に入れられませんでした。" : "";
+        return (await askConfirm(`${why}予定を作らずに閉じますか？`, { ok: "閉じる" })) ? shut() : false;
       }
-      if (await askConfirm("直した所を保存せずに閉じますか？", { ok: "閉じる" })) onClose();
-    } finally {
-      closing.current = false;
+      L = latest.current;
     }
+    if (L.isNew && job.made) {
+      // 作っているあいだに画面が先になくなった：そのあいだに直した所だけを保存する（ゲストを足していれば、勝手に知らせないので保存しない）
+      const { sent, saved } = job.made;
+      const now = mergeSaved(L.e, sent, saved);
+      const was = mergeSaved(sent, sent, saved);
+      if (JSON.stringify(now) !== JSON.stringify(was) && now.calendarId === was.calendarId && draftPlan(now, { composing: false, failed: false }) === "auto")
+        await api.saveEvent(saveBody(now, was), "none", "this").catch((err) => toast(`保存できませんでした：${errorMessage(err)}`));
+      return shut();
+    }
+    if (!L.dirty) return shut();
+    if (await L.runSave(L.quiet)) return L.quiet ? shut() : true;
+    return (await askConfirm("直した所を保存せずに閉じますか？", { ok: "閉じる" })) ? shut() : false;
   };
   const closeRef = useRef(requestClose);
   closeRef.current = requestClose;
-  const remove = async () => {
-    const plan = await planDelete(e, cal?.account);
-    if (!plan) return;
-    setBusy(true);
-    try {
-      await api.deleteEvent(e.id, plan.send, plan.scope);
-      toast("予定を消しました");
-      onClose();
-    } catch (err) {
-      toast(`消せませんでした：${errorMessage(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => {
+    if (!closer) return;
+    closer.current = () => closeRef.current();
+    return () => {
+      closer.current = null;
+    };
+  }, [closer]);
   const live = Date.now() > new Date(e.start).getTime() - 15 * 60000 && Date.now() < new Date(e.end).getTime();
   // 17.40 参加：Meet ならこの予定のアカウントで入る
   const rawJoin = e.meet || e.url || null;
@@ -1023,7 +1079,7 @@ export function EventPanel({
     </button>
   );
   return (
-    <aside ref={box} className={`cal-panel card${tab === "prep" ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
+    <aside ref={box} className={`cal-panel card${tab === "prep" ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}>
       <div className="cal-panel-head">
         {tab === "prep" ? (
           <button type="button" className="btn btn-sm" onClick={() => setTab("event")}>‹ 予定の詳細に戻る</button>
@@ -1048,16 +1104,20 @@ export function EventPanel({
             <div className="cal-section-heading">
               <Ic n="calendar" /><strong>{isGoogle ? "Google カレンダー" : "Mac のカレンダー"}</strong>
               {!writable && <span className="cal-readonly">読み取り専用</span>}
-              <span style={{ flex: 1 }} />
-              {!isNew && e.htmlLink && (
-                <a className="btn btn-sm btn-icon" href={safeHref(e.htmlLink)} target="_blank" rel="noreferrer" title="Google カレンダーで開く" aria-label="Google カレンダーで開く"><Ic n="open" /></a>
-              )}
-              {!isNew && onDuplicate && (!editing || !dirty) && (
-                <button type="button" className="btn btn-sm" title="同じ中身の予定を作る（⌘C で写して、表の上で ⌘V でも）" onClick={() => onDuplicate(event)}>複製</button>
-              )}
-              {!isNew && (writable || !isGoogle) && (!editing || !dirty) && (
-                <button type="button" className="btn btn-sm" onClick={() => setEditing(!editing)}>{editing ? "表示に戻る" : writable ? "予定を編集" : "色を変更"}</button>
-              )}
+              <span className="cal-heading-actions">
+                {!isNew && e.htmlLink && (
+                  <a className="btn btn-sm btn-icon" href={safeHref(e.htmlLink)} target="_blank" rel="noreferrer" title="Google カレンダーで開く" aria-label="Google カレンダーで開く"><Ic n="open" /></a>
+                )}
+                {!isNew && onDuplicate && (!editing || !dirty) && (
+                  <button type="button" className="btn btn-sm" title="同じ中身の予定を作る（⌘C で写して、表の上で ⌘V でも）" onClick={() => onDuplicate(event)}>複製</button>
+                )}
+                {!isNew && (writable || !isGoogle) && (!editing || !dirty) && (
+                  <button type="button" className="btn btn-sm" onClick={() => setEditing(!editing)}>{editing ? "表示に戻る" : writable ? "予定を編集" : "色を変更"}</button>
+                )}
+                {!isNew && writable && (
+                  <button type="button" className="btn btn-sm btn-danger" title="この予定を消す（Backspace でも）" onClick={() => onDelete?.()}>削除</button>
+                )}
+              </span>
             </div>
             {!editing ? (
               <div className="cal-summary">
@@ -1087,7 +1147,15 @@ export function EventPanel({
               </div>
             ) : (
               <>
-                <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew} />
+                <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew}
+                  onKeyDown={(x) => {
+                    // Enter：すぐ作る・保存する。フォーカスを外し、続けて Backspace で消せるようにする（変換を確定する Enter は除く）
+                    if (x.key !== "Enter" || isImeEnter(x.nativeEvent)) return;
+                    x.preventDefault();
+                    if (plan === "empty") return;
+                    x.currentTarget.blur();
+                    if (canAuto) void runSave(true);
+                  }} />
                 <div className="cal-rows">
                   <Row icon="clock" label="日時">
                     <div className="cal-when">
@@ -1279,21 +1347,31 @@ export function EventPanel({
             )}
             {editing && (writable || onlyColor) && (
               <div className="cal-panel-actions">
-                {isNew || (dirty && !quietOK) ? (
-                  <button type="button" className="btn btn-sm btn-primary" disabled={busy || (!dirty && !isNew) || !e.title.trim()} onClick={() => void runSave(false)}>
-                    {busy ? "保存しています…" : isNew ? "作る" : "保存"}
+                {isNew ? (
+                  <>
+                    {(plan === "ask" || plan === "failed") && (
+                      <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void runSave(true)}>
+                        {plan === "failed" ? "もう一度作る" : "作る"}
+                      </button>
+                    )}
+                    <span className="muted small cal-save-state" role="status" aria-live="polite">
+                      {busy || plan === "auto" || plan === "wait" ? "予定に入れています…"
+                        : plan === "ask" ? "ゲストに招待メールを送るか聞いてから作ります"
+                        : plan === "failed" ? "予定に入ったか確かめられませんでした。カレンダーを確かめてから、もう一度作ってください"
+                        : plan === "time" ? "終わりを始まりより後にすると予定に入ります"
+                        : "題名を入れると予定に入ります"}
+                    </span>
+                  </>
+                ) : dirty && !quietOK ? (
+                  <button type="button" className="btn btn-sm btn-primary" disabled={busy || !e.title.trim()} onClick={() => void runSave(false)}>
+                    {busy ? "保存しています…" : "保存"}
                   </button>
                 ) : (
                   <span className="muted small cal-save-state" role="status" aria-live="polite">
-                    {busy || dirty ? "保存しています…" : autoSaved ? "保存しました" : askOnSave ? "直したら、閉じるときに保存します" : "直すと自動で保存します"}
+                    {busy || dirty ? "保存しています…" : autoSaved === "made" ? "予定に入れました" : autoSaved ? "保存しました" : askOnSave ? "直したら、閉じるときに保存します" : "直すと自動で保存します"}
                   </span>
                 )}
                 {!isNew && dirty && !quietOK && <span className="muted small cal-save-state">閉じるときにも保存します</span>}
-                {!isNew && writable && (
-                  <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void remove()}>
-                    消す
-                  </button>
-                )}
               </div>
             )}
           </section>
