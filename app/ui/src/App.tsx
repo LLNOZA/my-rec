@@ -92,7 +92,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       if (location.hash !== hash) location.hash = hash;
       if (focus === "bot" || focus === "url") setFocusUrl(Date.now());
     });
+    // 会議を最小化している間も、自動で元のエンジンに戻ったことを知らせる。
+    const unSpeech = !isWeb && on("speechmatics_state", (e) => {
+      if (!e.active && e.error) toast(e.error);
+    });
     return () => {
+      if (unSpeech) unSpeech();
       un1();
       un2();
       un3();

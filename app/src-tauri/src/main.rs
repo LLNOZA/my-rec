@@ -141,6 +141,22 @@ fn create_meeting(core: State<'_, Arc<Core>>, title: Option<String>, meeting_url
     core.create_meeting(title.as_deref(), meeting_url.as_deref()).map_err(e)
 }
 #[tauri::command]
+async fn speechmatics_status(core: State<'_, Arc<Core>>) -> R<Value> {
+    core.inner().speechmatics_status().await.map_err(e)
+}
+
+#[tauri::command]
+async fn set_speechmatics_key(core: State<'_, Arc<Core>>, key: Option<String>) -> R<()> {
+    let core = core.inner().clone();
+    blocking(move || core.set_speechmatics_key(key.as_deref())).await
+}
+
+#[tauri::command]
+async fn switch_speechmatics(core: State<'_, Arc<Core>>, meeting_id: String, enabled: bool, use_existing: bool) -> R<()> {
+    core.inner().switch_speechmatics(&meeting_id, enabled, use_existing).await.map_err(e)
+}
+
+#[tauri::command]
 async fn start_transcription(core: State<'_, Arc<Core>>, meeting_id: String, engine: Option<EngineId>) -> R<TranscriptionRun> {
     core.inner().clone().start_transcription(&meeting_id, engine).await.map_err(e)
 }
@@ -1136,6 +1152,9 @@ fn main() {
             screen_access,
             relaunch_app,
             create_meeting,
+            speechmatics_status,
+            set_speechmatics_key,
+            switch_speechmatics,
             start_transcription,
             stop_transcription,
             call_bot,

@@ -522,11 +522,22 @@ export function createMockBackend(): Backend {
     scriptIdx: number;
   }
   const sims = new Map<string, Sim>();
+  // ?speechmatics=configured / fail / fallback / remote で切り替え動作を確認。キーの内容は保持しない。
+  const speechMode = params.get("speechmatics");
+  let speechConfigured = ["configured", "fail", "fallback"].includes(speechMode ?? "");
+  let localMeeting: string | null = speechMode === "remote" ? null : "m-live";
+  let speechSession: { meetingId: string } | null = null;
+  function stopSpeechmatics(meetingId: string, error?: string) {
+    if (speechSession?.meetingId !== meetingId) return;
+    speechSession = null;
+    emit("speechmatics_state", { meetingId, active: false, error });
+  }
   const t0 = (r: MeetingRec) => new Date(r.meeting.startedAt).getTime();
   const nowMs = (r: MeetingRec) => Date.now() - t0(r);
 
   function startSim(r: MeetingRec, engine: EngineId) {
     stopSim(r.meeting.id);
+    if (speechMode !== "remote") localMeeting = r.meeting.id;
     const sim: Sim = { timers: [], stopped: false, speaking: null, scriptIdx: 0 };
     sims.set(r.meeting.id, sim);
     const mid = r.meeting.id;
@@ -548,11 +559,24 @@ export function createMockBackend(): Backend {
         const startMs = nowMs(r);
         sim.speaking = speaker;
         emit("speaking", { meetingId: mid, speaker, active: true });
-        await sleep(dur);
+        const session = speechSession?.meetingId === mid ? speechSession : null;
+        const speakerName = session && speaker === "browser" ? "話者 1" : null;
+        if (session) {
+          for (let i = 1; i <= 4; i++) {
+            if (sim.stopped) break;
+            if (session === speechSession) {
+              emit("speechmatics_partial", { meetingId: mid, speaker, speakerName, text: text.slice(0, Math.ceil(text.length * i / 4)) });
+            }
+            await sleep(dur / 4);
+          }
+          if (session === speechSession) emit("speechmatics_partial", { meetingId: mid, speaker, text: "" });
+        } else {
+          await sleep(dur);
+        }
         if (sim.stopped) break;
         sim.speaking = null;
         emit("speaking", { meetingId: mid, speaker, active: false });
-        if (engine === "openai") {
+        if (!session && engine === "openai") {
           emit("queue", { meetingId: mid, pending: 1 });
           await sleep(rand(500, 900));
           if (sim.stopped) break;
@@ -567,13 +591,14 @@ export function createMockBackend(): Backend {
           startMs,
           endMs: startMs + dur,
           text,
-          engine: engine === "openai" ? "openai" : "mac-legacy",
+          engine: session ? "speechmatics" : engine === "openai" ? "openai" : "mac-legacy",
           finalizedAt: iso(new Date()),
           revision: 1,
           hidden: false,
         };
+        if (speakerName) mockNames[u.id] = speakerName;
         r.utterances.push(u);
-        emit("utterance", u);
+        emit("utterance", { ...u, speakerName });
         await sleep(rand(900, 2400));
       }
     };
@@ -592,6 +617,8 @@ export function createMockBackend(): Backend {
   }
 
   function stopSim(id: string) {
+    stopSpeechmatics(id);
+    if (localMeeting === id) localMeeting = null;
     const sim = sims.get(id);
     if (!sim) return;
     sim.stopped = true;
@@ -940,7 +967,22 @@ export function createMockBackend(): Backend {
     },
     export_meeting: ({ meetingId, format }) => exportText(get(String(meetingId)), format as ExportFormat),
     get_settings: () => ({ ...settings }),
-    web_live_meeting: () => "m-live",
+    web_live_meeting: () => localMeeting,
+    speechmatics_status: () => ({ meetingId: localMeeting, active: !!speechSession, configured: speechConfigured, hasExisting: true }),
+    set_speechmatics_key: ({ key }) => { speechConfigured = !!key; },
+    switch_speechmatics: async ({ meetingId, enabled, useExisting }) => {
+      await sleep(450);
+      if (typeof meetingId !== "string" || meetingId !== localMeeting) throw new Error("この Mac で文字起こし中の会議ではありません。");
+      if (!enabled) return stopSpeechmatics(meetingId);
+      if (!useExisting && !speechConfigured) throw new Error("キーを登録してください。");
+      if (speechMode === "fail") throw new Error("Speechmatics に接続できませんでした。元のエンジンで続けています。");
+      const session = { meetingId };
+      speechSession = session;
+      emit("speechmatics_state", { meetingId, active: true });
+      if (speechMode === "fallback") window.setTimeout(() => {
+        if (speechSession === session) stopSpeechmatics(meetingId, "Speechmatics との接続が切れたため、元のエンジンに戻しました。");
+      }, 8000);
+    },
     share_link: async ({ meetingId, op }) => {
       await sleep(300);
       const id = String(meetingId);

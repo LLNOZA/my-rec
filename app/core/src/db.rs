@@ -712,17 +712,33 @@ impl Db {
     // ---- 発言 ----
     /// ID で追加または更新（再送・復旧で同じ区間が来ても1行のまま）
     pub fn upsert_utterance(&self, u: &Utterance, hidden_reason: Option<&str>) -> Result<Utterance> {
-        let c = self.c();
-        c.execute(
-            "INSERT INTO utterances(id,meeting_id,speaker,start_ms,end_ms,text,engine,finalized_at,revision,hidden_reason)
-             VALUES(?,?,?,?,?,?,?,?,?,?)
+        self.upsert_utterance_with_speaker(u, hidden_reason, None)
+    }
+
+    /// 新規発言には話者名も一緒に保存する。再送時は手直し済みの話者名や他の extra を保つ。
+    pub(crate) fn upsert_utterance_with_speaker(&self, u: &Utterance, hidden_reason: Option<&str>, speaker_name: Option<&str>) -> Result<Utterance> {
+        let extra = speaker_name.map(|name| serde_json::json!({"speakerName": name}).to_string());
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO utterances(id,meeting_id,speaker,start_ms,end_ms,text,engine,finalized_at,revision,hidden_reason,extra)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, engine=excluded.engine, finalized_at=excluded.finalized_at,
                start_ms=excluded.start_ms, end_ms=excluded.end_ms, hidden_reason=excluded.hidden_reason
              WHERE utterances.revision=0",
-            params![u.id, u.meeting_id, u.speaker.as_str(), u.start_ms, u.end_ms, u.text, u.engine, u.finalized_at, u.revision, hidden_reason],
+            params![u.id, u.meeting_id, u.speaker.as_str(), u.start_ms, u.end_ms, u.text, u.engine, u.finalized_at, u.revision, hidden_reason, extra],
         )?;
-        fts_put(&c, &u.id)?;
-        Ok(c.query_row(&format!("SELECT {UTT_COLS} FROM utterances WHERE id=?"), [&u.id], utterance_from)?)
+        fts_put(&tx, &u.id)?;
+        let saved = tx.query_row(&format!("SELECT {UTT_COLS} FROM utterances WHERE id=?"), [&u.id], utterance_from)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub(crate) fn utterance_speaker_name(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.c().query_row(
+            "SELECT json_extract(extra, '$.speakerName') FROM utterances WHERE id=?",
+            [id], |r| r.get(0),
+        ).optional()?.flatten())
     }
 
     pub fn utterance(&self, id: &str) -> Result<Option<Utterance>> {

@@ -42,6 +42,7 @@ export interface Utterance {
   id: string;
   meetingId: string;
   speaker: Speaker;
+  speakerName?: string | null;
   startMs: number;
   endMs: number;
   text: string;
@@ -456,10 +457,19 @@ export interface BrowserApp {
 }
 
 // 3.3 事件
+export interface SpeechmaticsStatus {
+  hasExisting: boolean;
+  meetingId: string | null;
+  active: boolean;
+  configured: boolean;
+}
+
 export interface EventMap {
   /** 起動直後にキーチェーンを読み終えたときなど、設定の一部が変わった */
   settings_changed: Record<string, never>;
   utterance: Utterance;
+  speechmatics_state: { meetingId: string; active: boolean; error?: string | null };
+  speechmatics_partial: Pick<Utterance, "meetingId" | "speaker" | "speakerName" | "text">;
   speaking: { meetingId: string; speaker: Speaker; active: boolean };
   levels: { meetingId: string; mic: number; browser: number };
   run_state: { meetingId: string; run: TranscriptionRun };

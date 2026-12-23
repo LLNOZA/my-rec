@@ -42,7 +42,8 @@ export function vttTime(ms: number): string {
 }
 
 export const speakerLabel = (s: Speaker) => (s === "me" ? "自分" : "ブラウザ音声");
-export const engineLabel = (e: EngineId | string) => (e === "openai" || e.startsWith("openai") ? "OpenAI" : "Mac 内蔵");
+export const engineLabel = (e: EngineId | string) =>
+  e === "speechmatics" ? "Speechmatics Enhanced" : e.startsWith("openai") ? "OpenAI" : "Mac 内蔵";
 
 export const runStateLabel: Record<RunState, string> = {
   starting: "開始中",

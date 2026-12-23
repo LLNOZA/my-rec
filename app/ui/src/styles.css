@@ -1759,3 +1759,17 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .person-suggest { position: relative; flex: 1; min-width: 0; }
 .people-pick { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; }
 .people-pick .picker { flex: 1 1 220px; }
+
+/* 記録中のエンジン切り替え。会議を小さく開いたときも操作が隠れないようにする。 */
+.strip.strip-switchable, .strip.strip-switchable > section { flex-wrap: wrap; }
+.strip-switchable .browser-picker { min-width: 0; }
+.strip-switchable .browser-picker select { max-width: 100%; }
+.strip .speech-switch { gap: 6px; }
+.speech-switch.on { background: var(--mint-soft); color: var(--mint-ink); border-color: var(--mint-ink); }
+.speech-dialog .field + .field { margin-top: 12px; }
+.speech-dialog .hint, .speech-dialog .error-text { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+.speech-dialog .dialog-actions { margin-top: 20px; flex-wrap: wrap; }
+.speech-key-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+.speech-key-row .field { flex: 1 1 200px; }
+.cap-partial { padding-left: 8px; border-left: 2px dotted currentColor; }
+.cap-partial .cap-time { padding: 1px 4px; border-radius: var(--r-sm); background: var(--surface-sunken); }

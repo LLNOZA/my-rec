@@ -25,6 +25,7 @@ const TITLE_MIN_CHARS: usize = 120;
 use tokio::sync::mpsc;
 
 mod calls;
+mod enhanced;
 mod still_capture;
 mod termfix;
 mod prep;
@@ -97,6 +98,7 @@ pub struct Core {
     active: Mutex<Option<Active>>,
     /// 会議作成・音声開始・停止だけを直列化する。議題取得は含めない。
     recording_lock: tokio::sync::Mutex<()>,
+    speechmatics_lock: tokio::sync::Mutex<()>,
     /// 同じ開催回の再クリックは、停止後も既存の会議へ戻す。
     event_recordings: Mutex<std::collections::HashMap<String, String>>,
     bot: RwLock<Option<BotClient>>,
@@ -260,6 +262,7 @@ impl Core {
             account_write: std::sync::atomic::AtomicBool::new(false),
             active: Mutex::new(None),
             recording_lock: tokio::sync::Mutex::new(()),
+            speechmatics_lock: tokio::sync::Mutex::new(()),
             event_recordings: Mutex::new(std::collections::HashMap::new()),
             bot: RwLock::new(None),
             bot_task: Mutex::new(None),
@@ -1710,8 +1713,14 @@ impl Core {
                     return;
                 }
                 if let Ok(u) = serde_json::from_value::<Utterance>(data.clone()) {
-                    if let Ok(saved) = self.db.upsert_utterance(&u, None) {
-                        self.sink.emit("utterance", remote(serde_json::to_value(&saved).unwrap_or_default()));
+                    if u.meeting_id != mid { return; }
+                    let name = data["speakerName"].as_str().filter(|s| s.chars().count() <= 60);
+                    if let Ok(saved) = self.db.upsert_utterance_with_speaker(&u, None, name) {
+                        let mut payload = serde_json::to_value(&saved).unwrap_or_default();
+                        if let Ok(Some(n)) = self.db.utterance_speaker_name(&saved.id) {
+                            payload["speakerName"] = json!(n);
+                        }
+                        self.sink.emit("utterance", remote(payload));
                     }
                 }
             }
@@ -3433,6 +3442,7 @@ mod meeting_start_tests {
             account_write: std::sync::atomic::AtomicBool::new(false),
             active: Mutex::new(None),
             recording_lock: tokio::sync::Mutex::new(()),
+            speechmatics_lock: tokio::sync::Mutex::new(()),
             event_recordings: Mutex::new(std::collections::HashMap::new()),
             bot: RwLock::new(None),
             bot_task: Mutex::new(None),

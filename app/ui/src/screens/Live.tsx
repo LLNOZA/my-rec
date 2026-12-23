@@ -9,6 +9,7 @@ import { Sparkle } from "../components/Sparkle";
 import { toast } from "../components/Toast";
 import { copyConsent, useConsent } from "../components/Consent";
 import { AskClaude } from "../components/AskClaude";
+import { SpeechmaticsSwitch, useSpeechmaticsPartials } from "../components/Speechmatics";
 import { BrowserPicker } from "../components/BrowserPicker";
 import { CaptureControls, CaptureImage, imageFromTransfer, pasteCapture, useCaptures } from "../components/Capture";
 import { IssuesPanel } from "../components/Issues";
@@ -45,18 +46,19 @@ type CaptionBuckets = { byUtterance: Map<string, { gaps: Gap[]; captures: Captur
  * 字幕の行。メモを打つ・だれかが話し始める・待ちの数が変わるたびに、全部の行を描き直していたので分けた
  * （字幕・空白・画像が変わったときだけ描き直す）
  */
-const LiveLog = memo(function LiveLog({ visible, buckets, startMs, mid }: { visible: Utterance[]; buckets: CaptionBuckets; startMs: number; mid: string }) {
+const LiveLog = memo(function LiveLog({ visible, buckets, startMs, mid, names }: { visible: Utterance[]; names?: MeetingDetail["speakerNames"]; buckets: CaptionBuckets; startMs: number; mid: string }) {
   const start = useMemo(() => new Date(startMs), [startMs]);
   return (
     <div role="log" aria-live="polite" aria-relevant="additions text">
       {visible.map((u) => {
         const bucket = buckets.byUtterance.get(u.id);
+        const name = names?.[u.id] || u.speakerName;
         return (
           <Fragment key={u.id}>
             {(bucket?.gaps ?? []).map((g) => <GapRow key={`gap-${g.startMs}`} gap={g} start={start} />)}
             {(bucket?.captures ?? []).map((c) => <CaptureImage key={c.id} meetingId={mid} item={c} start={start} compact />)}
-            <p className={`cap-line ${speakerTextClass(u.speaker)}`}>
-              <span className="cap-time">{clock(start, u.startMs).slice(0, 5)}</span> <b className="cap-who">{speakerLabel(u.speaker)}</b> {u.text}
+            <p className={`cap-line ${speakerTextClass(u.speaker, name)}`}>
+              <span className="cap-time">{clock(start, u.startMs).slice(0, 5)}</span> <b className="cap-who">{name || speakerLabel(u.speaker)}</b> {u.text}
             </p>
           </Fragment>
         );
@@ -244,6 +246,9 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     return () => uns.forEach((u) => u());
   }, [mid, onEnded]);
 
+  const canSwitch = !isWeb && !remote && !!run && ["running", "degraded", "reconnecting"].includes(run.state);
+  const partials = useSpeechmaticsPartials(mid, canSwitch ? run.id : undefined);
+
   // ---- 自動スクロール ----
   const scrollRef = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
@@ -266,7 +271,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     if (!el) return;
     if (stick) el.scrollTop = el.scrollHeight;
     else if (added > 0) setUnseen((n) => n + added);
-  }, [visible, speaking, stick]);
+  }, [visible, speaking, stick, partials, capsOpen]);
 
   const toLatest = () => {
     const el = scrollRef.current;
@@ -347,7 +352,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         ? "badge badge-err"
         : "badge";
 
-  const speakers = (["me", "browser"] as Speaker[]).filter((s) => speaking[s]);
+  const speakers = (["me", "browser"] as Speaker[]).filter((s) => speaking[s] || (canSwitch && partials[s]));
   // ブラウザ版：会議のタブの音を取り込めているか（選ばなかった・共有が止まったときは、会議中にあとから選べる）
   const tabLive = !!run?.tracks.some((t) => t.kind === "browser" && t.state === "running");
   const captures = useCaptures(mid, initial.extra?.captures);
@@ -519,13 +524,18 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             body: (
               <div className="captions captions-side">
                 <div className="captions-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} aria-label="字幕の一覧">
-                  <LiveLog visible={visible} buckets={captionBuckets} startMs={start.getTime()} mid={mid} />
+                  <LiveLog visible={visible} buckets={captionBuckets} startMs={start.getTime()} mid={mid} names={initial.speakerNames} />
                   {transcribing &&
-                    speakers.map((s) => (
-                      <p className="cap-line muted" key={`sp-${s}`} aria-hidden="true">
-                        {speakerLabel(s)}が話しています…
-                      </p>
-                    ))}
+                    speakers.map((s) => {
+                      const line = canSwitch && partials[s];
+                      return line ? (
+                        <p className={`cap-line cap-partial ${speakerTextClass(s, line.speakerName)}`} key={`sp-${s}`}>
+                          <span className="cap-time">未確定</span> <b className="cap-who">{line.speakerName || speakerLabel(s)}</b> {line.text}
+                        </p>
+                      ) : (
+                        <p className="cap-line muted" key={`sp-${s}`} aria-hidden="true">{speakerLabel(s)}が話しています…</p>
+                      );
+                    })}
                   {!transcribing && <p className="cap-note">文字起こしは停止中です。再開すると、ここに続きが表示されます。</p>}
                   {transcribing && visible.length === 0 && speakers.length === 0 && <p className="cap-note">話し始めると、ここに字幕が表示されます。</p>}
                 </div>
@@ -619,11 +629,13 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         )}
       </header>
 
-      <div className="strip">
+      <div className={canSwitch ? "strip strip-switchable" : "strip"}>
         <section aria-label="文字起こし">
           <span className="strip-label">文字起こし</span>
           <span className={runBadgeClass}>{run ? runStateLabel[run.state] : "停止中"}</span>
-          {run && <span className="strip-meta engine">{engineLabel(run.engine)}</span>}
+          {canSwitch
+            ? <SpeechmaticsSwitch key={run.id} meetingId={mid} original={engineLabel(run.engine)} disabled={busy === "tr" || busy === "end"} />
+            : run && <span className="strip-meta engine">{engineLabel(run.engine)}</span>}
           {transcribing && run && !remote && <Levels meetingId={mid} run={run} />}
           {remote && <span className="strip-meta">ほかの端末で記録しています。字幕・メモ・論点はすぐ届きます</span>}
           {pending > 0 && <span className="queue">送信待ち {pending}件</span>}
