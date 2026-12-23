@@ -1,4 +1,5 @@
 // 表の定義と端末トークン。Node でも Cloudflare でも使う（node:sqlite や node:fs には頼らない）。
+import { LIVE_SCHEMA } from "./liveCache.ts";
 import type { SqlDb } from "./sql.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { migrateUsers } from "./users.ts";
@@ -28,6 +29,7 @@ export interface BotRow {
 
 /** 表の定義。Node（node:sqlite）と Cloudflare（Durable Object の SQLite）で共通。 */
 export const SCHEMA = `
+    ${LIVE_SCHEMA}
     CREATE TABLE IF NOT EXISTS tokens (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,

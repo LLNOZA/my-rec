@@ -30,6 +30,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: myrec-live (synthetic meetings)
+        working-directory: .
+        run: python3 -B -m unittest discover -s skills/tests
 
   ui:
     name: ui (typecheck + build)

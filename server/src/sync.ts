@@ -3,6 +3,7 @@
 // 書き込みは「この版を元に直した」という baseSeq つきで受け、元の版が古ければ衝突として返す。
 // アプリは取り直して手元で合わせ、もう一度送る。
 import type { SqlDb } from "./sql.ts";
+import { clearLive } from "./liveCache.ts";
 import { HttpError } from "./service.ts";
 
 /** Durable Object の1行は 2MB まで。余裕を見て 1.9MB で断る。 */
@@ -13,7 +14,7 @@ export const MAX_PULL_DOCS = 200;
 export const MAX_PULL_BYTES = 4_000_000;
 
 /** 17.43 一覧・検索用の小さな目録（文書を書くたびに作る）。会議の一覧のために、全部の文書を読まずに済む */
-export type DocMeta = { title: string; startedAt: string; endedAt: string | null; people: string[]; utterances: number; hasNotes: boolean; hasSummary: boolean; find: string };
+export type DocMeta = { status?: string; recording?: boolean; title: string; startedAt: string; endedAt: string | null; people: string[]; utterances: number; hasNotes: boolean; hasSummary: boolean; find: string };
 export function docMeta(doc: any): DocMeta {
   const m = doc?.meeting ?? {};
   const people = [...(doc?.organizer?.name ? [doc.organizer.name] : []), ...((Array.isArray(doc?.participants) ? doc.participants : []) as any[]).map((p) => p?.name)].filter((x): x is string => typeof x === "string" && !!x);
@@ -21,6 +22,11 @@ export function docMeta(doc: any): DocMeta {
   const notes = typeof doc?.notes === "string" ? doc.notes : "";
   const summary = typeof doc?.summary === "string" ? doc.summary : "";
   return {
+    ...(typeof m.status === "string" ? {
+      status: m.status,
+      recording: !m.endedAt && (doc?.bot?.status === "recording" ||
+        (Array.isArray(doc?.runs) && ["running", "reconnecting", "degraded"].includes(doc.runs.at(-1)?.status) && doc.runs.at(-1)?.stoppedMs == null)),
+    } : {}),
     title: typeof m.title === "string" ? m.title : "",
     startedAt: typeof m.startedAt === "string" ? m.startedAt : "",
     endedAt: typeof m.endedAt === "string" ? m.endedAt : null,
@@ -128,7 +134,9 @@ export class SyncStore {
            updated_at = excluded.updated_at, token_id = excluded.token_id, user_id = excluded.user_id,
            meta = excluded.meta, started_at = excluded.started_at, bytes = excluded.bytes`,
       ).run(d.id, seq, d.deleted ? 1 : 0, data, now, tokenId, userId, meta && JSON.stringify(meta), meta?.startedAt ?? null, data?.length ?? null);
-      if (d.deleted) deletedIds.push(d.id);
+      // 保存版が更新されたら、古い保存版への非表示指定を解除する。
+      this.db.prepare("DELETE FROM live_hidden WHERE user_id = ? AND meeting_id = ?").run(userId, d.id);
+      if (d.deleted) { clearLive(this.db, userId, d.id); deletedIds.push(d.id); }
       results.push({ id: d.id, ok: true, seq });
     }
     return { results, deletedIds };

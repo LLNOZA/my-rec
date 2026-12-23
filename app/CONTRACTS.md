@@ -641,7 +641,7 @@ Worker の URL（リポジトリ直下の `.env.local` の `MYREC_SERVER_URL`。
 ## 17.11 会議中の同期（0.1.11、2026-11-30）
 
 - **ねらい**：同じアカウントの端末（Mac・ブラウザ版・スマホのブラウザ）の間で、会議中の変化を 1〜2 秒で届ける。これまでの同期（会議まるごと、Mac は記録中 60 秒に 1 回）はそのまま続け、取りこぼしはそれで追いつく。
-- **サーバー**：`POST /v1/live/:meetingId { kind, data, device }` を、そのユーザーのつながっている WebSocket（`/v1/events`）すべてに `{ type:"live", meetingId, kind, data, device, at }` で配る（保存しない）。kind は `utterance`・`extra`（`{key, value}`）・`title`・`status`・`run`・`speaking`・`gap`。256KB まで。ブラウザの WebSocket はヘッダーを付けられないので、サブプロトコル `["myrec", <トークン>]` でも受け、`myrec` を返す。
+- **サーバー**：`POST /v1/live/:meetingId { kind, data, device }` を、そのユーザーのつながっている WebSocket（`/v1/events`）すべてに `{ type:"live", meetingId, kind, data, device, at }` で配る（17.80 の確定字幕と会議情報だけ一時保存）。kind は `utterance`・`extra`（`{key, value}`）・`title`・`status`・`run`・`speaking`・`gap`。256KB まで。ブラウザの WebSocket はヘッダーを付けられないので、サブプロトコル `["myrec", <トークン>]` でも受け、`myrec` を返す。
 - **流すもの**：字幕 1 行（確定したとき）、追加情報（notes・highlights・participants・issues・issueMode・minutes・qa・captures・titleSource・summary・summaryData）、会議名、終了、記録の状態、話している表示、中断。
   - Mac：画面への事件の前に `LiveSink` を挟み、`utterance`・`extra_changed`（`put_extra` で追加情報を書くたびに出す）・`issues_changed`・`captures_changed`・`highlights_changed`・`title_changed`・`status_changed`・`run_state`・`speaking`・`gap` を流す。ログインしていてクラウド同期がオンのときだけ。
   - ブラウザ版：画面への事件（utterance・issues_changed・captures_changed・run_state・speaking・gap）と、保存（mutate）の前後で変わった追加情報・会議名・終了を流す。
@@ -1335,3 +1335,12 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 - `speechmatics_status` は会議 ID、利用中か、専用キーの有無、既存キー候補の有無を返す。`set_speechmatics_key` は専用キーをキーチェーンに保存・解除する。`switch_speechmatics` は記録中の会議 ID を照合する。既存キーの値は利用者がそのキーでの切り替えを選んだときだけ読む。
 - `speechmatics_partial` は一時表示用。確定した字幕だけを従来の会議の時刻で保存し、会議音声には話者名を付ける。`speechmatics_state` で切り替えと自動復帰を知らせる。
 - 元に戻すときと記録終了時は送信済みの字幕の確定を待つ。通信障害時は元のエンジンに戻し、未確定の音声を直近 30 秒まで再処理する。
+
+## 17.80 会議を選んで確定字幕を読む（MCP・Mac、2026-12-23）
+
+- 発行済みを含む有効な myrec MCP キーで、持ち主の同期済み全会議と同期中の確定字幕を読める。書き込みの可否は従来どおり。MCP のキーで端末用 API は呼べない。
+- 進行中は `list_live_meetings`、過去を含めるなら `list_meetings`。会議名、開始日時、会社・参加者、録音状態、ID 末尾6文字で区別する。候補が複数なら選択を求め、完全な ID に固定する。同期前は会議名や時刻がまだない場合がある。
+- `get_live_transcript` は全文、`get_recent_transcript` は最後の確定字幕から指定分数（既定3分）。続きは `next_offset` を渡す。従来の `get_transcript` にも確定分を含める。
+- 監視を明示された場合のみ、先頭ページの `cursor` から `get_new_utterances` で差分を読む。発言 ID で置換し `removed` を除く。`resync_required` は通常同期や差分失効時の再読指示。会議の終了・削除または停止指示で終了する。常駐処理は追加しない。MCP で5〜10秒ごとに確認する場合は監視1時間あたり約360〜720回、Mac の手元だけで確認する場合はサーバーへの追加要求なし。
+- 17.11 の確定字幕・会議名・会議状態・録音状態のみ15分間参照可能。1ユーザー16会議、1会議512発言、1発言8192文字までの一時保存。期限切れ行は次の対象アクセス時に掃除し、会議削除の同期時は直ちに消す。非表示にした保存済み発言の ID だけは通常同期で保存版が変わるまで保持する。通常同期した全文の保存期間・取得件数は変えない。
+- Mac の `skills/myrec-live` はローカル DB を読み取り専用で開く。確認間隔は既定3秒。監視停止は watch_id ごとに行い、会議の録音を変更しない。

@@ -15,6 +15,7 @@ import { SyncStore } from "./sync.ts";
 import { changeOwnPassword, checkLogin, checkLoginById, createUser, ensureAdmin, getUser, listUsers, updateUser, userOfToken, type User } from "./users.ts";
 import { getAnthropicKey, getGoogleCreds, getOpenaiKey, testOpenaiKey, transcribeWithOpenai, type ConfigInput, type ConfigView } from "./appconfig.ts";
 import { verifyWebhook, webhookHeadersFromWeb } from "./webhook.ts";
+import { cacheLive } from "./liveCache.ts";
 import { handleMcp, mcpPreflight } from "./mcp.ts";
 import { listWrites, type WriteCtx } from "./mcpwrite.ts";
 import { askAllWithClaude, loadDetails, loadIndex, parseAskAllInput, type AskAllFn } from "./askall.ts";
@@ -381,7 +382,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const w: WriteCtx | null = canWrite
       ? { db: d.db, userId: u.id, tokenId: tid, nowIso, editDoc: (id, fn) => d.sync.serverEdit(u.id, id, tid, fn), publish: (msg) => d.publish?.(u.id, msg) }
       : null;
-    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso));
+    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso), d.service.now());
   }
 
   // 17.17 Google から戻ってくるところ（ブラウザで開く。トークンなし。state で誰の手続きかを確かめる）
@@ -646,6 +647,8 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const kind = typeof body.kind === "string" ? body.kind : "";
     if (!LIVE_KINDS.includes(kind)) throw new HttpError(400, "bad_request", "kind が正しくありません");
     const device = typeof body.device === "string" ? body.device.slice(0, 64) : "";
+    // 書き込み元は認証済みの会議クライアントのみ。MCP のキーはこの経路に入れない。
+    cacheLive(d.db, uid, lv[1], kind, body.data, d.service.now());
     d.publish?.(uid, { type: "live", meetingId: lv[1], kind, data: body.data ?? null, device, at: new Date(d.service.now()).toISOString() });
     return json(200, { ok: true });
   }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "myrec 会議の文字起こし"
+  short_description: "会議名と開始時刻で選び、確定字幕の取得や商談中の回答案作成を行う"
+  default_prompt: "$myrec-live で、進行中の会議を開始日時と会議名、末尾番号つきで見せてください。"
