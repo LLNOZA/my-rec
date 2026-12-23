@@ -273,7 +273,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   const hiddenCount = sorted.filter((u) => u.hidden).length;
   // ---- 話者（17.2）：同じ話者・同じ名前の発言をまとめる。名前を押すと、まとめて直せる ----
   const names = useMemo(() => initial.speakerNames ?? {}, [initial.speakerNames]);
-  const nameOf = (u: Utterance) => names[u.id] || null;
+  const nameOf = (u: Utterance) => names[u.id] || u.speakerName || null;
   const keyOf = (u: Utterance) => `${u.speaker}|${nameOf(u) ?? ""}`;
   const labelOf = (u: Utterance) => nameOf(u) ?? speakerLabel(u.speaker);
   const groups = useMemo(() => {
@@ -632,7 +632,12 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   };
 
   const durMin = meeting.endedAt ? Math.round((new Date(meeting.endedAt).getTime() - start.getTime()) / 60000) : null;
-  const engines = [...new Set(runs.map((r) => engineLabel(r.engine)))].join("・");
+  const engines = useMemo(() => {
+    const labels = new Set(runs.map((r) => engineLabel(r.engine)));
+    // 会議中に切り替えても、録音の回には最初のエンジンが残る。
+    if (utts.some((u) => u.engine === "speechmatics")) labels.add(engineLabel("speechmatics"));
+    return [...labels].join("・");
+  }, [runs, utts]);
   const recMin = Math.round((player.duration || estimateSec) / 60);
   const [dockReset, setDockReset] = useState(0);
   // ---- 会議中と同じ欄の並び（17.10）：メモ・議事メモ（要約）・AI に聞く・字幕。配置は会議中と共通で覚える ----

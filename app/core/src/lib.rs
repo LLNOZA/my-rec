@@ -21,6 +21,7 @@ pub mod search;
 pub mod secrets;
 pub mod session;
 pub mod silence;
+mod speechmatics;
 pub mod sync;
 pub mod vad;
 

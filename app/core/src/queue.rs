@@ -23,6 +23,11 @@ pub const MAX_INFLIGHT: usize = 6;
 /// 17.32 Mac の音声認識が固まったときに呼ぶ（補助プロセスを起動し直す）
 pub type StallHook = Arc<dyn Fn() + Send + Sync>;
 
+enum CaptionSource<'a> {
+    Segment(&'a SegmentRow, &'a str),
+    Speechmatics { speaker_name: Option<&'a str> },
+}
+
 pub struct Queue {
     pub db: Db,
     pub sink: Sink,
@@ -192,6 +197,31 @@ impl Queue {
 
     /// 文字になった区間を発言として確定する。回り込みの判定もここで行う
     pub fn complete(&self, seg: &SegmentRow, text: &str, engine: &str) -> anyhow::Result<()> {
+        self.save_final(&seg.meeting_id, seg.track, seg.start_ms, seg.end_ms, text, CaptionSource::Segment(seg, engine))
+    }
+
+    /// ライブ認識の確定字幕。時刻は会議開始からの ms。送信区間や WAV ファイルは作らない。
+    pub(crate) fn save_speechmatics(
+        &self, meeting_id: &str, track: TrackKind, start_ms: i64, end_ms: i64, text: &str, speaker_name: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let speaker_name = speaker_name.map(str::trim).filter(|s| !s.is_empty());
+        self.save_final(meeting_id, track, start_ms, end_ms, text, CaptionSource::Speechmatics { speaker_name })
+    }
+
+    fn save_final(
+        &self, meeting_id: &str, track: TrackKind, start_ms: i64, end_ms: i64, text: &str, source: CaptionSource<'_>,
+    ) -> anyhow::Result<()> {
+        let (id, engine, speaker_name, segment) = match source {
+            CaptionSource::Segment(seg, engine) => (seg.id.clone(), engine, None, Some(seg)),
+            CaptionSource::Speechmatics { speaker_name } => (clock::new_id(), "speechmatics", speaker_name, None),
+        };
+        let finish_segment = || -> anyhow::Result<()> {
+            if let Some(seg) = segment {
+                self.db.segment_done(&seg.id)?;
+                let _ = std::fs::remove_file(&seg.wav_path);
+            }
+            Ok(())
+        };
         // 17.14：前に AI が見つけた聞き間違いは、ここで直してから出す
         let fixed = {
             let s = self.settings.read().unwrap();
@@ -201,18 +231,16 @@ impl Queue {
         // 句読点だけ（「。」など）は、雑音や小さな声を認識しただけなので発言にしない
         if text.is_empty() || !text.chars().any(char::is_alphanumeric) {
             // 雑音だけの区間：発言は作らない
-            self.db.segment_done(&seg.id)?;
-            let _ = std::fs::remove_file(&seg.wav_path);
-            return Ok(());
+            return finish_segment();
         }
-        let speaker = seg.track.speaker();
+        let speaker = track.speaker();
         let mut hidden = None;
         let mut also_hide: Vec<(String, &str)> = vec![];
-        let from_bot = crate::core::is_bot_segment(&seg.id);
+        let from_bot = crate::core::is_bot_segment(&id);
         if from_bot {
             // 17.34 ボットの録音から文字になった発言：時間が重なるライブの字幕（自分・相手とも）を置き換えとして隠す
             for sp in [Speaker::Me, Speaker::Browser] {
-                for u in self.db.overlapping(&seg.meeting_id, sp, seg.start_ms, seg.end_ms, BOT_REPLACE_MARGIN_MS)? {
+                for u in self.db.overlapping(meeting_id, sp, start_ms, end_ms, BOT_REPLACE_MARGIN_MS)? {
                     if !u.hidden && !crate::core::is_bot_segment(&u.id) {
                         also_hide.push((u.id, "bot"));
                     }
@@ -220,7 +248,7 @@ impl Queue {
             }
         } else { match speaker {
             Speaker::Me => {
-                for b in self.db.overlapping(&seg.meeting_id, Speaker::Browser, seg.start_ms, seg.end_ms, echo::MARGIN_MS)? {
+                for b in self.db.overlapping(meeting_id, Speaker::Browser, start_ms, end_ms, echo::MARGIN_MS)? {
                     if echo::is_echo(text, &b.text) {
                         hidden = Some("echo");
                         break;
@@ -228,7 +256,7 @@ impl Queue {
                 }
             }
             Speaker::Browser => {
-                for m in self.db.overlapping(&seg.meeting_id, Speaker::Me, seg.start_ms, seg.end_ms, echo::MARGIN_MS)? {
+                for m in self.db.overlapping(meeting_id, Speaker::Me, start_ms, end_ms, echo::MARGIN_MS)? {
                     if !m.hidden && m.revision == 0 && echo::is_echo(&m.text, text) {
                         also_hide.push((m.id, "echo"));
                     }
@@ -236,36 +264,106 @@ impl Queue {
             }
         } }
         let u = Utterance {
-            id: seg.id.clone(),
-            meeting_id: seg.meeting_id.clone(),
+            id,
+            meeting_id: meeting_id.to_owned(),
             speaker,
-            start_ms: seg.start_ms,
-            end_ms: seg.end_ms,
+            start_ms,
+            end_ms,
             text: text.to_string(),
             engine: engine.to_string(),
             finalized_at: clock::utc_now(),
             revision: 0,
             hidden: hidden.is_some(),
         };
-        let saved = self.db.upsert_utterance(&u, hidden)?;
-        self.db.segment_done(&seg.id)?;
-        let _ = std::fs::remove_file(&seg.wav_path);
-        self.sink.emit("utterance", serde_json::to_value(&saved)?);
+        let saved = self.db.upsert_utterance_with_speaker(&u, hidden, speaker_name)?;
+        finish_segment()?;
+        self.emit_utterance(&saved, speaker_name)?;
         for (id, reason) in also_hide {
             if let Some(h) = self.db.set_hidden(&id, Some(reason))? {
-                self.sink.emit("utterance", serde_json::to_value(&h)?);
+                self.emit_utterance(&h, self.db.utterance_speaker_name(&id)?.as_deref())?;
             }
         }
         // 回り込みが1会議で3回以上 → イヤホンを案内する
-        if self.db.echo_count(&seg.meeting_id)? >= 3 {
+        if self.db.echo_count(meeting_id)? >= 3 {
             self.notices.raise(
                 "echo",
-                Some(&seg.meeting_id),
+                Some(meeting_id),
                 "相手の声がマイクに入っています",
                 "スピーカーの音がマイクに回り込んでいる可能性があります。イヤホンを使うと字幕の重複を防げます。",
                 &[("dismiss", "閉じる")],
             );
         }
+        Ok(())
+    }
+
+    fn emit_utterance(&self, u: &Utterance, speaker_name: Option<&str>) -> anyhow::Result<()> {
+        let mut payload = serde_json::to_value(u)?;
+        if let Some(name) = speaker_name {
+            payload["speakerName"] = json!(name);
+        }
+        self.sink.emit("utterance", payload);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::RecordingSink;
+
+    fn setup() -> anyhow::Result<(Arc<Queue>, Arc<RecordingSink>)> {
+        let db = Db::open_in_memory()?;
+        db.create_meeting("m", "定例", None, &clock::utc_now(), 0)?;
+        let sink = Arc::new(RecordingSink::default());
+        let q = Queue::new(db, sink.clone(), Notices::new(sink.clone()), Default::default());
+        Ok((q, sink))
+    }
+
+    #[test]
+    fn speechmatics_saves_named_caption_without_segment() -> anyhow::Result<()> {
+        let (q, sink) = setup()?;
+        q.save_speechmatics("m", TrackKind::Browser, 12000, 12500, "。", None)?;
+        q.save_speechmatics("m", TrackKind::Browser, 13000, 15000, " 来期の予算です。 ", Some("話者1"))?;
+        let rows = q.db.utterances("m")?;
+        assert_eq!(rows.len(), 1);
+        let u = &rows[0];
+        assert_eq!(u.engine, "speechmatics");
+        assert_eq!(u.speaker, Speaker::Browser);
+        assert_eq!((u.start_ms, u.end_ms), (13000, 15000));
+        assert_eq!(u.text, "来期の予算です。");
+        assert!(q.db.segment_spans("m")?.is_empty());
+        assert_eq!(q.db.meeting_extra("m")?.1[&u.id], "話者1");
+        let mut expected = serde_json::to_value(u)?;
+        expected["speakerName"] = json!("話者1");
+        assert_eq!(sink.named("utterance"), vec![expected]);
+        assert_eq!(q.db.list_meetings(Some("話者1 来期の予算"))?.len(), 1);
+
+        q.db.rename_speaker("m", "browser", Some("話者1"), "佐藤")?;
+        q.db.edit_utterance(&u.id, "今期の計画です。", &clock::utc_now())?;
+        q.db.upsert_utterance_with_speaker(u, None, Some("話者1"))?;
+        assert_eq!(q.db.list_meetings(Some("佐藤 今期の計画"))?.len(), 1);
+        assert!(q.db.list_meetings(Some("来期の予算"))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn speechmatics_hides_mic_echo_in_both_arrival_orders() -> anyhow::Result<()> {
+        let (q, sink) = setup()?;
+        let text = "今週の進捗をお願いします";
+        q.save_speechmatics("m", TrackKind::Mic, 1000, 2000, text, Some("自分"))?;
+        q.save_speechmatics("m", TrackKind::Browser, 1000, 2000, text, None)?;
+        q.save_speechmatics("m", TrackKind::Browser, 9000, 10000, text, None)?;
+        q.save_speechmatics("m", TrackKind::Mic, 9000, 10000, text, None)?;
+        assert_eq!(q.db.utterance_count("m")?, 4);
+        assert_eq!(q.db.echo_count("m")?, 2);
+        let events = sink.named("utterance");
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0]["hidden"], false);
+        assert_eq!(events[2]["id"], events[0]["id"]);
+        assert_eq!(events[2]["hidden"], true);
+        assert_eq!(events[2]["speakerName"], "自分");
+        assert_eq!(events[4]["hidden"], true);
+        assert!(events[4].get("speakerName").is_none());
         Ok(())
     }
 }

@@ -5,6 +5,7 @@ English | [日本語](./README.ja.md)
 myrec is a self-hostable meeting transcription app. It records and transcribes your meetings, can send a recording bot to calls, and writes summaries — all synced through a server you run on your own Cloudflare account.
 
 - **Mac app** — transcribes your microphone and your browser's meeting audio (Meet, Zoom, …) as separate tracks. Use Apple's on-device speech recognition (free, nothing leaves your Mac) or OpenAI `gpt-transcribe`, per meeting.
+  - During a meeting, click the engine name to switch to Speechmatics Enhanced for live Japanese captions. The app streams microphone and meeting audio separately from that point on. Both streams count toward usage on your own Speechmatics account. Confirmed lines stay in the same meeting. Switch back at any time. Your default engine stays unchanged.
 - **Recording bot** — give it a meeting URL and a bot joins and records the call (via [Recall.ai](https://www.recall.ai/)).
 - **Summaries and "Ask AI"** — decisions, open issues and next steps from each meeting, plus questions across all your meetings (Claude).
 - **Web version and iPhone app** — browse, search and edit meetings, run live transcription, and call the bot from any device.

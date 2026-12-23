@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Notify;
+mod enhanced;
+pub use enhanced::Switch;
 
 #[derive(Debug, Clone)]
 pub struct AudioChunk {
@@ -22,6 +24,7 @@ pub struct AudioChunk {
 
 pub enum SessionMsg {
     Chunk(AudioChunk),
+    Speechmatics(Switch),
     /// 自分のマイクをミュートする（true）・戻す（false）。ミュート中のマイクの音は無音として扱う（字幕にも録音にも入れない）
     MicMuted(bool),
     Stop(tokio::sync::oneshot::Sender<Vec<(TrackKind, Vec<PathBuf>)>>),
@@ -65,12 +68,14 @@ pub struct Session {
     last_levels_ns: i64,
     silence: SilenceWatch,
     mic_muted: bool,
+    enhanced: Option<enhanced::Live>,
+    switch_count: u64,
     notices: Option<Notices>,
 }
 
 impl Session {
     pub fn new(cfg: SessionConfig, db: Db, sink: Sink, queue: Arc<Notify>) -> Self {
-        Session { cfg, db, sink, queue, tracks: HashMap::new(), last_levels_ns: 0, silence: SilenceWatch::new(), mic_muted: false, notices: None }
+        Session { cfg, db, sink, queue, tracks: HashMap::new(), last_levels_ns: 0, silence: SilenceWatch::new(), mic_muted: false, enhanced: None, switch_count: 0, notices: None }
     }
 
     /// 録音中の無音を知らせる先（17.1）。なければ知らせない
@@ -106,6 +111,8 @@ impl Session {
             c.pcm.iter_mut().for_each(|x| *x = 0);
         }
         let meeting_ms = clock::meeting_ms(self.cfg.t0_mono_ns, c.mono_ns);
+        // 録音に使うのと同じ、ミュート適用後の音声だけを流す。
+        self.feed_enhanced(&c, meeting_ms);
         let dur_ns = (c.pcm.len() as i64) * 1_000_000_000 / 16_000;
         if !self.tracks.contains_key(&c.track) {
             let writer = match ChunkWriter::new(&self.tmp_dir(), &format!("{}-{}", c.track.as_str(), self.cfg.run_id)) {
@@ -176,6 +183,7 @@ impl Session {
                 self.sink.emit("speaking", json!({"meetingId": self.cfg.meeting_id, "speaker": track.speaker(), "active": false}));
             }
             VadEvent::Segment { start_ms, end_ms, samples } => {
+                if self.enhanced.is_some() { return; }
                 let id = clock::new_id();
                 let path = self.tmp_dir().join(format!("seg-{id}.wav"));
                 // 区間の音声を先にディスクへ書いてからキューに入れる（落ちても失わない）
@@ -210,6 +218,7 @@ impl Session {
 
     /// 停止：話し中の区間を閉じ、5分ごとの WAV のパスを返す
     pub fn stop(&mut self) -> Vec<(TrackKind, Vec<PathBuf>)> {
+        self.end_enhanced(None);
         self.silence_notice(SilenceAlert::MicZero, false);
         self.silence_notice(SilenceAlert::AllQuiet, false);
         let mut out = vec![];
@@ -245,6 +254,7 @@ pub fn spawn(mut s: Session) -> std::sync::mpsc::Sender<SessionMsg> {
             while let Ok(m) = rx.recv() {
                 match m {
                     SessionMsg::Chunk(c) => s.handle(c),
+                    SessionMsg::Speechmatics(command) => s.switch_enhanced(command),
                     SessionMsg::MicMuted(on) => {
                         s.mic_muted = on;
                         if on {
@@ -262,3 +272,6 @@ pub fn spawn(mut s: Session) -> std::sync::mpsc::Sender<SessionMsg> {
         .expect("spawn session thread");
     tx
 }
+
+#[cfg(test)]
+mod enhanced_tests;

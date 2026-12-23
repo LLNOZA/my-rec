@@ -10,6 +10,7 @@ import { ThemeSection } from "../components/ThemeSection";
 import { VocabularySection } from "../components/VocabularySection";
 import { UpdateSection } from "../components/UpdateSection";
 import { DetectSection } from "../components/DetectSection";
+import { SpeechmaticsSettings } from "../components/Speechmatics";
 import { StorageSection } from "../components/StorageSection";
 
 const RETENTION: { value: string; label: string }[] = [
@@ -269,7 +270,7 @@ export function SettingsScreen() {
           文字起こし
         </h2>
         <fieldset className="engines">
-          <legend>文字起こしのエンジン（ここで選んだもので文字起こしします）</legend>
+          <legend>文字起こしのエンジン（開始時に使います）</legend>
           <div className={`engine-opt${s.defaultEngine === "mac" ? " selected" : ""}`}>
             <label className="radio">
               <input type="radio" name="engine" checked={s.defaultEngine === "mac"} onChange={() => set("defaultEngine", "mac")} />
@@ -337,6 +338,7 @@ export function SettingsScreen() {
             <option value="en-US">英語</option>
           </select>
         </label>
+        <SpeechmaticsSettings />
       </section>
 
       <DetectSection s={s} set={set} />

@@ -18,6 +18,7 @@ import type { AskAllAnswer, StorageStatus, BookingLink, BookingSettings, DirComp
   Notice,
   ServerConfig,
   Settings,
+  SpeechmaticsStatus,
   SyncStatus,
   TranscriptionRun,
   Usage,
@@ -108,6 +109,10 @@ export const api = {
   startTranscription: (meetingId: string, engine?: EngineId) =>
     call<TranscriptionRun>("start_transcription", { meetingId, engine }),
   stopTranscription: (meetingId: string) => call<void>("stop_transcription", { meetingId }),
+  speechmaticsStatus: () => call<SpeechmaticsStatus>("speechmatics_status"),
+  setSpeechmaticsKey: (key: string | null) => call<void>("set_speechmatics_key", { key }),
+  switchSpeechmatics: (meetingId: string, enabled: boolean, useExisting: boolean) =>
+    call<void>("switch_speechmatics", { meetingId, enabled, useExisting }),
   callBot: (meetingId: string, meetingUrl: string) => call<BotSession>("call_bot", { meetingId, meetingUrl }),
   leaveBot: (meetingId: string) => call<void>("leave_bot", { meetingId }),
   /** 17.33 ボットの録音を全部文字にし直す（Mac） */
