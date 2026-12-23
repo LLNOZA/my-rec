@@ -25,6 +25,7 @@ final class PCMChunker {
     var chunksEmitted = 0
     /// これまでの最大振幅（録り始めが完全な無音かを確かめるため）
     private(set) var peakAbs: Int = 0
+    private(set) var browserSignal = BrowserSignal()
     /// 3チャンネル以上の入力では、いちばん音の大きいチャンネルだけを使う
     /// （エコー除去をオンにすると、処理済みの声は1チャンネルにしか入らず、残りは 0 になるため。
     ///   全チャンネルを混ぜる変換は、チャンネル配置が分からないと無音を返すことがある）
@@ -126,9 +127,12 @@ final class PCMChunker {
     }
 
     private func checkSilence(_ chunk: ArraySlice<Int16>) {
-        for v in chunk { let a = abs(Int(v)); if a > peakAbs { peakAbs = a } }
+        var peak = 0
+        for v in chunk { let a = abs(Int(v)); if a > peak { peak = a } }
+        peakAbs = max(peakAbs, peak)
+        if track == "browser" { browserSignal.observe(peak: peak, elapsedChunks: chunksEmitted + 1) }
         guard let limit = silenceWarnAfter, !everNonZero, !silenceWarned else { return }
-        if chunk.contains(where: { $0 != 0 }) { everNonZero = true; return }
+        if peak > 0 { everNonZero = true; return }
         silentChunks += 1
         if silentChunks >= limit {
             silenceWarned = true
