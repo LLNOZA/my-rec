@@ -34,6 +34,22 @@ final class CalendarSwipeTests: XCTestCase {
         add(shot)
     }
 
+    /// 17.78 URL のない予定の詳細にも「共有用にコピー」があり、押すと「コピーしました」に変わる
+    func testCopyShareText() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MYREC_DEMO_CALENDAR"] = "1"
+        app.launchEnvironment["MYREC_TAB"] = "calendar"
+        app.launch()
+        let lunch = app.staticTexts["昼食"].firstMatch
+        XCTAssertTrue(lunch.waitForExistence(timeout: 10))
+        lunch.tap()
+        let copy = app.buttons["共有用にコピー"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        // 2 秒で戻るので、すぐに見始める（waitForExistence は 1 秒後から）
+        XCTAssertTrue(wait { app.buttons["コピーしました"].exists })
+    }
+
     private func drag(_ app: XCUIApplication, from: CGFloat, to: CGFloat, y: CGFloat) {
         let a = app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: y))
         let b = app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: y))

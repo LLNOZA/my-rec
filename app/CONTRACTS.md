@@ -1328,6 +1328,7 @@ Mac を通す形（17.16）では、参加者の追加・招待を送るかの�
 - URL は予定が持つ元のもの（Meet は「Google Meet：」、ほかは「会議 URL：」）。Meet の `authuser`（自分のメール）は外す。ほかの URL は変えない。http(s) 以外は出さない。
 - 場所は、空のとき・会議 URL が入っているときは出さない。「今日の予定」は場所のデータを持たないので、場所の行なし。
 - 参加者の名前・メール、議題・前提、myrec 専用の人・会社、予定の説明は入れない。
+- iPhone アプリは予定の詳細にある。文は同じ（`ios/myrec/CalendarTab.swift` の `eventShareText`。規則を変えるときは両方を直す）。
 
 ## 17.79 会議中の Speechmatics Enhanced への切り替え（Mac、0.1.72）
 

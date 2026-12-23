@@ -141,6 +141,80 @@ final class FeatureTests: XCTestCase {
     }
 }
 
+/// 17.78 共有用にコピーの文。app/ui/test/event-share.test.mjs と同じ結果になるか
+final class EventShareTests: XCTestCase {
+    private let meet = "https://meet.google.com/abc-defg-hij"
+
+    /// 手元の時刻で作る（どの時間帯・暦で流しても同じ結果になる）
+    private func at(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
+        Calendar(identifier: .gregorian).date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    }
+
+    private func share(_ fields: [String: JSON] = [:], start: Date? = nil, end: Date? = nil, allDay: Bool = false) throws -> String {
+        let s = start ?? at(2026, 12, 24, 14), en = end ?? at(2026, 12, 24, 15)
+        let base: [String: JSON] = ["id": .str("e"), "calendarId": .str("c"), "title": .str("週次定例"), "start": .str(nowIso(s)), "end": .str(nowIso(en))]
+        var e = try XCTUnwrap(GEvent(.obj(base.merging(fields) { $1 })))
+        // 終日の JSON は日付だけを読むので、23:59 で終わる形も試せるよう、日時は直に入れる
+        e.allDay = allDay
+        e.start = s
+        e.end = en
+        return eventShareText(e, now: at(2026, 12, 22, 12))
+    }
+
+    private func line(_ text: String, _ i: Int) -> String { text.components(separatedBy: "\n")[i] }
+
+    func testMeetHasFourLines() throws {
+        XCTAssertEqual(try share(["url": .str(meet), "location": .str("会議室A")]), "週次定例\n12/24（木）14:00〜15:00\nGoogle Meet：\(meet)\n場所：会議室A")
+    }
+
+    func testOtherURLIsUnchanged() throws {
+        let url = "https://zoom.example/j/123?pwd=a%20b.1&authuser=x"
+        XCTAssertEqual(try share(["url": .str(url)]), "週次定例\n12/24（木）14:00〜15:00\n会議 URL：\(url)")
+    }
+
+    func testMissingTitleURLAndLocation() throws {
+        XCTAssertEqual(try share(["title": .str("")]), "（題名なし）\n12/24（木）14:00〜15:00")
+        XCTAssertEqual(try share(["url": .str("javascript:alert(1)")]), try share())
+        XCTAssertEqual(try share(["title": .str("定例"), "url": .null]), "定例\n12/24（木）14:00〜15:00")
+    }
+
+    func testRemovesOnlyMeetAuthuser() throws {
+        XCTAssertEqual(line(try share(["url": .str("\(meet)?authuser=me@example.test")]), 2), "Google Meet：\(meet)")
+        XCTAssertEqual(line(try share(["url": .str("\(meet)?hs=1&authuser=me%40example.test&pli=1#x")]), 2), "Google Meet：\(meet)?hs=1&pli=1#x")
+    }
+
+    func testTimesAreTwoDigitsAndOvernightHasBothDates() throws {
+        XCTAssertEqual(line(try share(start: at(2026, 12, 24, 9, 30), end: at(2026, 12, 24, 10, 5)), 1), "12/24（木）09:30〜10:05")
+        XCTAssertEqual(line(try share(start: at(2026, 12, 24, 23), end: at(2026, 12, 25, 1)), 1), "12/24（木）23:00〜12/25（金）01:00")
+    }
+
+    func testAllDay() throws {
+        func day(_ end: Date) throws -> String { line(try share(start: at(2026, 12, 24), end: end, allDay: true), 1) }
+        XCTAssertEqual(try day(at(2026, 12, 25)), "12/24（木）終日")
+        XCTAssertEqual(try day(at(2026, 12, 24, 23, 59)), "12/24（木）終日")
+        XCTAssertEqual(try day(at(2026, 12, 24)), "12/24（木）終日")
+        XCTAssertEqual(try day(at(2026, 12, 27)), "12/24（木）〜12/26（土）終日")
+        XCTAssertEqual(try day(at(2026, 12, 26, 23, 59)), "12/24（木）〜12/26（土）終日")
+    }
+
+    func testOtherYearHasYear() throws {
+        XCTAssertEqual(line(try share(start: at(2027, 1, 5, 10), end: at(2027, 1, 5, 11)), 1), "2027/1/5（火）10:00〜11:00")
+        XCTAssertEqual(line(try share(start: at(2026, 12, 31, 23), end: at(2027, 1, 1, 1)), 1), "12/31（木）23:00〜2027/1/1（金）01:00")
+    }
+
+    func testLocationWithMeetingURLIsOmitted() throws {
+        for location in [meet, "会議室A / \(meet)", "\(meet)?authuser=me@example.test"] {
+            XCTAssertFalse(try share(["url": .str(meet), "location": .str(location)]).contains("場所"), location)
+        }
+        XCTAssertTrue(try share(["location": .str("会議室A")]).hasSuffix("\n場所：会議室A"))
+    }
+
+    func testAttendeesAndNotesAreNotShared() throws {
+        let text = try share(["url": .str(meet), "notes": .str("社外秘のメモ"), "attendees": .arr([.obj(["name": .str("山田"), "email": .str("guest@example.test")])])])
+        for s in ["山田", "@", "社外秘"] { XCTAssertFalse(text.contains(s), s) }
+    }
+}
+
 /// 重さの直し：速い JSON の読み方が、前の読み方と同じ中身になるか・どれだけ速いか
 final class SpeedTests: XCTestCase {
     private func bigDoc(_ n: Int) -> Data {
