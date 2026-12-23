@@ -71,9 +71,8 @@ for (const kind of ['company', 'person']) for (const scenario of ['clear', 'new'
     const editedName = scenario === 'unchanged' ? '新しい名前' : record.name;
     const states = [
       { [kind]: record, people: [], meetings: [] }, null, 0,
-      { companies: [], people: [] }, null, 0,
-      ...(kind === 'company' ? [editedName, 'example.test', record.note, draft, '', '']
-        : [editedName, 'person@example.test', record.title, record.note, draft, '', '']),
+      ...(kind === 'company' ? [editedName, 'example.test', record.note, draft, null, null]
+        : [editedName, 'person@example.test', record.title, record.note, draft, null, null]),
     ];
     let index = 0;
     const calls = [];
@@ -92,6 +91,7 @@ for (const kind of ['company', 'person']) for (const scenario of ['clear', 'new'
       } : name === '../api' ? { api: { dir: {
         updateCompany: update, updatePerson: update,
       } }, errorMessage: String }
+        : name === '../components/DirPicker' ? { DirPicker: () => null, companyItem: (c) => c }
         : name === '../components/DirectoryList' ? { DirectoryList: () => null }
         : name === '../components/DirectoryProfile' ? exports
         : name === '../components/Toast' ? { toast: (message) => messages.push(message) }
