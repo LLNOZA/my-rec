@@ -513,14 +513,14 @@ Worker の URL（リポジトリ直下の `.env.local` の `MYREC_SERVER_URL`。
 
 - Tauri の updater を使う。確かめる先は `<MYREC_SERVER_URL>/updates/latest.json`（Cloudflare の Worker の静的ファイルから配る。URL はビルド時に `.env.local` から入り、`tauri.conf.json` の endpoints は空）。
 - 更新の入れ物は、Developer ID で署名・公証したアプリを固めた `myrec-<版>.app.tar.gz`。これに更新用の鍵で署名し、アプリは入っている公開鍵（`tauri.conf.json` の `plugins.updater.pubkey`）で確かめてから入れ替える。
-  - 更新用の秘密鍵は、ビルド用アカウントの `~/.myrec/updater.key` にだけ置く。**なくすと、配った版を自動では更新できなくなる。**
+  - 更新用の秘密鍵は、署名・公開する本人の `~/.myrec/updater.key` に置く。共有領域には置かない。**なくすと、配った版を自動では更新できなくなる。**
 - 設定 `autoUpdateCheck`（既定 true）：起動 30 秒後と 6 時間ごとに確かめ、あれば知らせる。入れ替えるのは「更新して再起動」を押したときだけ。記録中は断る。
 - 命令：`get_update_state`・`check_update` → `UpdateState {state: idle|checking|available|downloading|error, current, version, notes, message, checkedAt}`、`install_update`。事件 `update_state`。
 - 入れ替えの前に、開いたままの会議を終わりにする（`Core::shutdown`）。
 - `myrec --install-update`：画面を使わずに、確かめて入れ替えて起動し直す。
 - **版の番号を上げないと更新は届かない。** 配るたびに `tauri.conf.json`・`src-tauri/Cargo.toml`・`core/Cargo.toml`・`package.json`・`ui/package.json` の版を上げる。
 - 更新のファイルの置き場は `server/updates/`（git には入れない）。`wrangler deploy` のたびに、`wrangler.toml` の `[build]` が `server/public/updates/` へ写す（`public/` はブラウザ版を作り直すと空になるため）。
-- 配る手順は [RELEASE.md](./RELEASE.md) の「自動更新で配る」。
+- 配る手順は [RELEASE.md](./RELEASE.md) の「自動更新で配る」。署名用アカウントで配信まで実行し、アプリ内更新と GitHub の配信ファイルを照合する。別アカウントの監視処理に依存しない。
 - **TLS の暗号の実装を、起動時に自分で決める**（`myrec_core::install_tls_provider`、aws-lc-rs）。自動更新の部品が rustls の `ring` を、reqwest が `aws-lc-rs` を有効にするため、決めないと WebSocket（録音ボットの状態の受け取り）をつなぐところで panic する。0.1.1 で起きた（Codex の報告）。依存の feature は他のクレートの都合で変わりうるので、揃えるのではなく明示する。アプリと同じ依存の組み合わせでの試験は `cargo test -p myrec`（本番の wss:// への TLS の握手と、ボットの状態が WebSocket で届くこと）。
 - **0.1.2（2026-11-29）**：⌘Q・「終了」・更新での再起動のとき、音声のまとめ（WAV → m4a）が終わるのを待ってから終わる。0.1.1 までは、まとめる前にアプリが終わり、録音が会議に付かないことがあった（Codex の報告）。付かなかった録音は、起動時にまとめ直す（`repair_unfinalized_audio`）。
 - **0.1.3（2026-11-29）**：文字起こしのときに録った音声を、会議の詳細で再生できるようにした。それまで再生できたのは、録音ボットの録音だけだった（Codex の報告「再生ボタンが表示されない」）。
