@@ -319,6 +319,8 @@ private struct EventSheet: View {
     var onChanged: () -> Void
     @State private var busy = false
     @State private var error: String?
+    @State private var copied = false
+    @State private var copiedReset: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -350,6 +352,10 @@ private struct EventSheet: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                         Button { run { openURL(url); _ = try await model.callBot(url: u, title: e.title, extra: model.eventExtra(e)) ; model.toast = "ボットを呼びました" } } label: { Label("参加してボットを呼ぶ", systemImage: "video.badge.plus") }
                     } footer: { Text("iPhone ではほかのアプリの音を録れないので、オンライン会議はボットで録音します。") }
+                }
+                // 17.78 題名・日時・会議 URL・場所を、相手に送れる文でコピー
+                Section {
+                    Button { copyShareText() } label: { Label(copied ? "コピーしました" : "共有用にコピー", systemImage: copied ? "checkmark" : "doc.on.doc") }
                 }
                 Section {
                     Button { run { try await model.startRecording(title: e.title, extra: model.eventExtra(e)); model.toast = "録音を始めました（会議の画面の下から開けます）"; dismiss() } } label: { Label("この予定で録音を始める（対面）", systemImage: "mic") }
@@ -400,6 +406,17 @@ private struct EventSheet: View {
         f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "M月d日（E）"
         return e.allDay ? "\(f.string(from: e.start)) 終日" : "\(f.string(from: e.start)) \(hm(e.start))–\(hm(e.end))"
+    }
+
+    /// 17.78 押したことが分かるよう、ラベルを 2 秒だけ変える（続けて押したら、最後に押したときから 2 秒）
+    private func copyShareText() {
+        UIPasteboard.general.string = eventShareText(e)
+        copiedReset?.cancel()
+        copied = true
+        copiedReset = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
     }
 
     private func run(_ f: @escaping () async throws -> Void) {
@@ -677,4 +694,61 @@ func joinURL(_ u: String, _ email: String?) -> String {
     q.append(URLQueryItem(name: "authuser", value: email))
     c.queryItems = q
     return c.string ?? u
+}
+
+/// 17.78 予定を相手に送る文（題名・日時・会議 URL・場所）。Mac・ブラウザ版の eventShare.ts と同じ文にする。参加者・メモは入れない
+func eventShareText(_ e: GEvent, now: Date = Date()) -> String {
+    let title = e.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let location = e.location.trimmingCharacters(in: .whitespacesAndNewlines)
+    var lines = [title.isEmpty ? "（題名なし）" : title, shareWhen(e, now)]
+    var urls: [String] = []
+    if let raw = e.url?.trimmingCharacters(in: .whitespacesAndNewlines), shareMatch(raw, "^https?://") {
+        let url = withoutAuthuser(raw)
+        urls = [url, raw]
+        lines.append("\(shareMatch(url, shareMeet) ? "Google Meet" : "会議 URL")：\(url)")
+    }
+    // 場所に会議 URL が入っているときは、同じものを 2 度出さない
+    if !location.isEmpty, !urls.contains(where: { location.contains($0) }) { lines.append("場所：\(location)") }
+    return lines.joined(separator: "\n")
+}
+
+private let shareMeet = #"^https?://meet\.google\.com(?=[/?#]|$)"#
+
+private func shareMatch(_ s: String, _ pattern: String) -> Bool {
+    s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+}
+
+/// Meet の authuser（自分のメール）だけを外す。ほかのパラメータは書き方も変えない
+private func withoutAuthuser(_ url: String) -> String {
+    guard shareMatch(url, shareMeet) else { return url }
+    let hash = url.firstIndex(of: "#") ?? url.endIndex
+    guard let q = url[..<hash].firstIndex(of: "?") else { return url }
+    let query = url[url.index(after: q)..<hash]
+    if query.isEmpty { return url }
+    let rest = query.components(separatedBy: "&").filter { !shareMatch($0, "^authuser(=|$)") }.joined(separator: "&")
+    return "\(url[..<q])\(rest.isEmpty ? "" : "?\(rest)")\(url[hash...])"
+}
+
+/// 12/24（木）14:00〜15:00。端末の暦・言語によらず、西暦と日本語の曜日にする
+private func shareWhen(_ e: GEvent, _ now: Date) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    func md(_ d: Date) -> String {
+        let c = cal.dateComponents([.year, .month, .day, .weekday], from: d)
+        let year = c.year == cal.component(.year, from: now) ? "" : "\(c.year!)/"
+        return "\(year)\(c.month!)/\(c.day!)（\(["日", "月", "火", "水", "木", "金", "土"][c.weekday! - 1])）"
+    }
+    func time(_ d: Date) -> String {
+        String(format: "%02d:%02d", cal.component(.hour, from: d), cal.component(.minute, from: d))
+    }
+    if e.allDay {
+        // 最後の日は、end が 0 時ならその前の日、時刻があればその日
+        var last = e.start
+        if e.end > e.start {
+            let midnight = cal.component(.hour, from: e.end) == 0 && cal.component(.minute, from: e.end) == 0
+            last = midnight ? cal.date(byAdding: .day, value: -1, to: e.end)! : e.end
+        }
+        return "\(md(e.start))\(cal.isDate(e.start, inSameDayAs: last) ? "" : "〜\(md(last))")終日"
+    }
+    return "\(md(e.start))\(time(e.start))〜\(cal.isDate(e.start, inSameDayAs: e.end) ? "" : md(e.end))\(time(e.end))"
 }
