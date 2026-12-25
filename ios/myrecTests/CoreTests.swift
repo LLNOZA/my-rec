@@ -309,4 +309,12 @@ final class SpeedTests: XCTestCase {
         print("SPEED calendar links old=\(String(format: "%.4f", tOld))s new=\(String(format: "%.4f", tNew))s (表を作る時間も込み) x\(String(format: "%.0f", tOld / max(tNew, 0.00001)))")
         XCTAssertLessThan(tNew, tOld)
     }
+
+    /// 17.83 場所は Google マップの検索、URL が入っていればその URL を開く
+    func testLocationURL() {
+        XCTAssertEqual(locationURL(" 八重洲1-5 A&B+C ")?.absoluteString, "https://www.google.com/maps/search/?api=1&query=%E5%85%AB%E9%87%8D%E6%B4%B21-5%20A%26B%2BC")
+        XCTAssertEqual(locationURL("Zoom（https://example.zoom.us/j/1?pwd=a）")?.absoluteString, "https://example.zoom.us/j/1?pwd=a")
+        XCTAssertEqual(locationURL("javascript:alert(1)")?.host, "www.google.com")
+        XCTAssertNil(locationURL("  "))
+    }
 }

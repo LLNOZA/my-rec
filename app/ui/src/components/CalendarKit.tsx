@@ -3,6 +3,7 @@
 import { GuestInput } from "./GuestInput";
 import { JoinChooser } from "./JoinChooser";
 import { copyEventShare } from "./copyEventShare";
+import { locationHref } from "../eventShare";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { api, errorMessage, isWeb, on } from "../api";
@@ -1135,7 +1136,9 @@ export function EventPanel({
                     </span>;
                   })
                   : <span className="muted">{writable ? "未設定" : "参加者情報はありません"}</span>}</span></div>
-                <div><span className="cal-field-name">場所</span><span>{e.location || "なし"}</span></div>
+                <div><span className="cal-field-name">場所</span>{locationHref(e.location)
+                  ? <a className="cal-location" href={locationHref(e.location)} target="_blank" rel="noreferrer">{e.location}</a>
+                  : <span>なし</span>}</div>
                 <div><span className="cal-field-name">カレンダー</span><span>
                   <span className="cal-swatch inline" style={{ background: cal?.color ?? "var(--line)" }} /> {cal?.title}
                   {calLabel && calLabel !== cal?.title && <span className="muted small">　{calLabel}</span>}
