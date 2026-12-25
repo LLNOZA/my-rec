@@ -4,6 +4,7 @@ import type { SqlDb } from "./sql.ts";
 const TTL_MS = 15 * 60_000;
 const MAX_ROWS = 512;
 const MAX_MEETINGS = 16;
+const MAX_CAPTURES = 200;
 
 export const LIVE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS live_hidden (
@@ -81,10 +82,86 @@ function caption(d: Record<string, unknown>): Caption | null {
     startMs, endMs, text: body, hiddenReason: reason, revision };
 }
 
+/** 17.8 のキャプチャのうち、一覧と画像の取り出しに使う項目 */
+export interface Capture {
+  id: string;
+  ms: number;
+  file: string;
+  source: string;
+  uploaded: boolean;
+}
+
+/** 端末から来た一覧（ライブ・保存文書）を確かめる。形の違う項目だけ捨て、時刻順に返す。 */
+export function parseCaptures(list: unknown): Capture[] {
+  if (!Array.isArray(list)) return [];
+  const out = new Map<string, Capture>();
+  for (const c of list) {
+    if (!c || typeof c !== "object") continue;
+    const { id, ms, file, source, uploaded } = c as Record<string, unknown>;
+    if (typeof id !== "string" || !/^[0-9A-Za-z_-]{1,64}$/.test(id) || !natural(ms)) continue;
+    if (typeof file !== "string" || file.length > 128 || !/^cap-[0-9A-Za-z_-]+\.(jpg|png)$/.test(file)) continue;
+    // ウィンドウ名が入るので、一覧の 1 行を崩す改行などは空白にする。
+    const label = typeof source === "string" ? source.slice(0, 512).replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 128) : "";
+    out.set(id, { id, ms, file, source: label, uploaded: uploaded === true });
+  }
+  return [...out.values()].sort((a, b) => a.ms - b.ms);
+}
+
+/** 同じ画像を送り終えた印は、遅れて届いた古い一覧で戻さない。 */
+export function keepUploaded(c: Capture, old: Capture | undefined): Capture {
+  return old?.uploaded && old.file === c.file ? { ...c, uploaded: true } : c;
+}
+
+function cacheCaptures(db: SqlDb, userId: string, meetingId: string, list: unknown[], nowMs: number): void {
+  expire(db, nowMs);
+  if (!accessible(db, userId, meetingId)) return;
+  const next = parseCaptures(list).slice(-MAX_CAPTURES);
+  const rows = db.prepare("SELECT item_id, value FROM live_cache WHERE user_id = ? AND meeting_id = ? AND kind = 'capture'")
+    .all(userId, meetingId) as { item_id: string; value: string }[];
+  const cached = new Map(rows.map(r => [r.item_id, r.value]));
+  const ids = new Set(next.map(c => c.id));
+  const drop = db.prepare("DELETE FROM live_cache WHERE user_id = ? AND meeting_id = ? AND kind = 'capture' AND item_id = ?");
+  for (const id of cached.keys()) if (!ids.has(id)) drop.run(userId, meetingId, id);
+  // 一覧は毎回まるごと届く。変わらない行は seq を保ったまま期限だけ延ばし、失効後に新着として出し直さない。
+  db.prepare("UPDATE live_cache SET received_ms = ? WHERE user_id = ? AND meeting_id = ? AND kind = 'capture'").run(nowMs, userId, meetingId);
+
+  let saved: Map<string, Capture> | null = null;
+  for (const c of next) {
+    const prev = cached.get(c.id);
+    let old: Capture | undefined = prev && JSON.parse(prev);
+    if (!old) {
+      // 一時保存が失効した古いキャプチャも、保存文書と同じなら新着にしない。
+      if (!saved) {
+        const doc = db.prepare("SELECT data FROM sync_docs WHERE user_id = ? AND id = ? AND deleted = 0")
+          .get(userId, meetingId) as { data: string | null } | undefined;
+        saved = new Map(parseCaptures(doc?.data ? JSON.parse(doc.data)?.captures : null).map(s => [s.id, s]));
+      }
+      old = saved.get(c.id);
+    }
+    const value = JSON.stringify(keepUploaded(c, old));
+    if (old && value === JSON.stringify(old)) continue;
+    makeRoom(db, userId, meetingId);
+    db.prepare(`INSERT OR REPLACE INTO live_cache (user_id, meeting_id, kind, item_id, received_ms, started_at, value)
+      VALUES (?, ?, 'capture', ?, ?, NULL, ?)`).run(userId, meetingId, c.id, nowMs, value);
+  }
+}
+
+/** 初めての会議を入れる前に、上限を超える古い会議を消す。 */
+function makeRoom(db: SqlDb, userId: string, meetingId: string): void {
+  if (db.prepare("SELECT 1 FROM live_cache WHERE user_id = ? AND meeting_id = ? LIMIT 1").get(userId, meetingId)) return;
+  const oldest = db.prepare(`SELECT meeting_id FROM live_cache WHERE user_id = ? GROUP BY meeting_id
+    ORDER BY MAX(seq) DESC LIMIT 1 OFFSET ?`).get(userId, MAX_MEETINGS - 1) as { meeting_id: string } | undefined;
+  if (oldest) clearLive(db, userId, oldest.meeting_id);
+}
+
 export function cacheLive(db: SqlDb, userId: string, meetingId: string, kind: string, data: unknown, nowMs: number): void {
   if (!data || typeof data !== "object" || Array.isArray(data)) return;
   const d = data as Record<string, unknown>;
   if (d.meetingId !== undefined && d.meetingId !== meetingId) return;
+  if (kind === "extra") {
+    if (d.key === "captures" && Array.isArray(d.value)) cacheCaptures(db, userId, meetingId, d.value, nowMs);
+    return;
+  }
 
   let row: Caption | null = null;
   let value: string;
@@ -127,11 +204,7 @@ export function cacheLive(db: SqlDb, userId: string, meetingId: string, kind: st
     }
   }
 
-  if (!db.prepare("SELECT 1 FROM live_cache WHERE user_id = ? AND meeting_id = ? LIMIT 1").get(userId, meetingId)) {
-    const oldest = db.prepare(`SELECT meeting_id FROM live_cache WHERE user_id = ? GROUP BY meeting_id
-      ORDER BY MAX(seq) DESC LIMIT 1 OFFSET ?`).get(userId, MAX_MEETINGS - 1) as { meeting_id: string } | undefined;
-    if (oldest) clearLive(db, userId, oldest.meeting_id);
-  }
+  makeRoom(db, userId, meetingId);
   const startedAt = typeof d.startedAt === "string" && d.startedAt.length <= 40 && Number.isFinite(Date.parse(d.startedAt)) ? d.startedAt : null;
   // 同じ発言の訂正でも新しい seq を振る。古い発言の遅着も発言時刻に関係なく追える。
   db.prepare(`INSERT OR REPLACE INTO live_cache (user_id, meeting_id, kind, item_id, received_ms, started_at, value)
@@ -163,4 +236,12 @@ export function liveRows(db: SqlDb, userId: string, meetingId: string, nowMs: nu
     WHERE user_id = ? AND meeting_id = ? AND kind = 'utterance' ORDER BY seq`).all(userId, meetingId) as
     { seq: number; received_ms: number; value: string }[];
   return rows.map(r => ({ ...JSON.parse(r.value), seq: r.seq, receivedAt: new Date(r.received_ms).toISOString() }));
+}
+
+export function liveCaptures(db: SqlDb, userId: string, meetingId: string, nowMs: number): (Capture & { seq: number })[] {
+  expire(db, nowMs);
+  if (!accessible(db, userId, meetingId)) return [];
+  const rows = db.prepare(`SELECT seq, value FROM live_cache
+    WHERE user_id = ? AND meeting_id = ? AND kind = 'capture' ORDER BY seq`).all(userId, meetingId) as { seq: number; value: string }[];
+  return rows.map(r => ({ ...JSON.parse(r.value), seq: r.seq }));
 }

@@ -382,7 +382,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const w: WriteCtx | null = canWrite
       ? { db: d.db, userId: u.id, tokenId: tid, nowIso, editDoc: (id, fn) => d.sync.serverEdit(u.id, id, tid, fn), publish: (msg) => d.publish?.(u.id, msg) }
       : null;
-    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso), d.service.now());
+    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso), d.service.now(), d.files);
   }
 
   // 17.17 Google から戻ってくるところ（ブラウザで開く。トークンなし。state で誰の手続きかを確かめる）

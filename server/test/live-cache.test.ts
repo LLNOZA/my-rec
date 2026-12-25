@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { SCHEMA, migrateStore } from "../src/store.ts";
-import { cacheLive, clearLive, liveHeads, liveRows } from "../src/liveCache.ts";
+import { cacheLive, clearLive, liveCaptures, liveHeads, liveRows } from "../src/liveCache.ts";
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -105,6 +105,42 @@ test("受信から15分で行ごとに失効し、他ユーザーのアクセス
   assert.equal(db.prepare("SELECT 1 FROM live_cache").get(), undefined);
   cacheLive(db, "a", "m", "utterance", utt, now + ttl + 2);
   assert.ok(liveRows(db, "a", "m", now + ttl + 2)[0].seq > seq);
+});
+
+test("キャプチャは 1 枚 1 行で覚え、変わったものだけ連番を進める。形の違う項目・消えたもの・上限を超えたものは残さない", t => {
+  const db = setup(t);
+  const cap = (id: string, ms = 0, changes = {}) => ({ id, ms, file: `cap-${id}.jpg`, width: 10, height: 10, source: "Zoom", uploaded: false, ...changes });
+  const send = (value: unknown, at = now, key = "captures") => cacheLive(db, "a", "m", "extra", { key, value }, at);
+  const read = (at = now) => liveCaptures(db, "a", "m", at);
+  send([cap("x")], now, "notes");
+  send("x");
+  send([null, 1, cap("a b"), cap("n", -1), cap("n", 1.5), cap("n", 0, { file: "../cap-n.jpg" }), cap("n", 0, { file: "cap-n.svg" }), cap("n", 0, { file: "bot-n.mp4" })]);
+  assert.deepEqual(liveHeads(db, "a", now), []);
+
+  cacheLive(db, "a", "m", "utterance", utt, now);
+  send([cap("a", 1), cap("b", 2, { source: "長\n" + "い".repeat(600) })]);
+  const [a, b] = read();
+  assert.deepEqual(a, { id: "a", ms: 1, file: "cap-a.jpg", source: "Zoom", uploaded: false, seq: a.seq });
+  assert.equal(b.source, "長 " + "い".repeat(126));
+  assert.equal(liveRows(db, "a", "m", now).length, 1);
+  assert.equal(liveHeads(db, "a", now)[0].seq, b.seq);
+  send([cap("a", 1, { uploaded: true }), cap("b", 2, { source: b.source })]);
+  const sent = read().find(c => c.id === "a")!;
+  assert.ok(sent.uploaded && sent.seq > b.seq);
+  assert.equal(read().find(c => c.id === "b")!.seq, b.seq);
+  send([cap("a", 1)], now + 1);
+  assert.deepEqual(read(), [sent]);
+  assert.deepEqual(liveCaptures(db, "b", "m", now), []);
+  assert.deepEqual(read(now + ttl), [sent]);
+  assert.deepEqual(read(now + ttl + 1), []);
+
+  cacheLive(db, "a", "m", "utterance", utt, now);
+  send(Array.from({ length: 201 }, (_, i) => cap(`c${i}`, i)));
+  assert.equal(read().length, 200);
+  assert.equal(read()[0].id, "c1");
+  assert.equal(liveRows(db, "a", "m", now).length, 1);
+  send([]);
+  assert.deepEqual(read(), []);
 });
 
 test("不正なデータや不要な通知は保存せず、件数の上限を超えたら古いものから除く", t => {
