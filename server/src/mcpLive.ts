@@ -3,7 +3,7 @@ import type { SqlDb } from "./sql.ts";
 import type { DocMeta } from "./sync.ts";
 import type { Doc } from "./mcp.ts";
 import { keepUploaded, liveCaptures, liveHeads, liveRows, parseCaptures, type Capture, type LiveHead } from "./liveCache.ts";
-import { contentTypeOf, meetingPrefix, validFileKey, type FileStore } from "./files.ts";
+import { contentTypeOf, fileAccess, meetingPrefix, validFileKey, type FileStore } from "./files.ts";
 import { HttpError } from "./service.ts";
 
 const id = { type: "string", description: "一覧で選んだ会議の完全な id。監視中は変更しない" };
@@ -189,6 +189,8 @@ export function readLive(db: SqlDb, uid: string, now: number, name: string, args
 /** MCP で渡す画像 1 枚の上限 */
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
+const PENDING = "キャプチャは送信中です。数秒おいてもう一度取得してください。";
+
 export async function getCapture(db: SqlDb, uid: string, now: number, files: FileStore | null, args: Record<string, unknown>) {
   const mid = typeof args.id === "string" ? args.id : "";
   // transcript は、この人の消していない会議（文書がまだなければ一時保存）だけを返す。
@@ -197,13 +199,15 @@ export async function getCapture(db: SqlDb, uid: string, now: number, files: Fil
   // ファイル名は一覧にあるものだけを使う。
   const key = shot ? meetingPrefix(mid) + shot.file : "";
   if (!shot || !validFileKey(key)) return error("キャプチャが見つかりません。会議の id と capture_id を確認してください。");
+  // /v1/files と同じく、会議の持ち主が決まるまで（初回の同期まで）は画像を返さない。
+  if (fileAccess(db, uid, key) !== "owner") return error(PENDING);
   if (!files) return error("サーバーに画像の置き場が設定されていないため、キャプチャを取り出せません。");
   const tooLarge = () => error("画像が大きすぎます（4MB まで）。myrec の画面で見てください。");
   try {
     const size = await files.head(key);
     if (size !== null && size > MAX_IMAGE_BYTES) return tooLarge();
     const file = size === null ? null : await files.get(key);
-    if (!file) return error(shot.uploaded ? "キャプチャの画像が置き場にありません。" : "キャプチャは送信中です。数秒おいてもう一度取得してください。");
+    if (!file) return error(shot.uploaded ? "キャプチャの画像が置き場にありません。" : PENDING);
     // 大きさを見た後に差し替わることがある。
     if (file.size !== null && file.size > MAX_IMAGE_BYTES) {
       await file.body.cancel();

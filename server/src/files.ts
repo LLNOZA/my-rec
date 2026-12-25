@@ -1,4 +1,6 @@
 // 会議の音声ファイルの置き場（CONTRACTS.md 7.3）。Node はフォルダ、Cloudflare は R2。
+import type { SqlDb } from "./sql.ts";
+
 export interface StoredFile {
   body: ReadableStream<Uint8Array>;
   size: number | null;
@@ -66,4 +68,19 @@ export function contentTypeOf(key: string): string {
   if (key.endsWith(".jpg") || key.endsWith(".jpeg")) return "image/jpeg";
   if (key.endsWith(".png")) return "image/png";
   return "application/octet-stream";
+}
+
+/**
+ * 会議の音声ファイルに触れてよいか。会議の文書かボットがこのユーザーのものなら読める。
+ * まだ誰の会議でもなければ（文書を送る前に音声を先に送るため）書き込みと有無の確認だけ許す。
+ */
+export function fileAccess(db: SqlDb, userId: string, key: string): "owner" | "unclaimed" | "other" {
+  // 17.37 予定の資料は、置き場の名前のユーザーだけ
+  if (key.startsWith("preps/")) return key.split("/")[1] === userId ? "owner" : "other";
+  const meetingId = key.split("/")[1];
+  const doc = db.prepare("SELECT user_id FROM sync_docs WHERE id = ?").get(meetingId) as { user_id: string | null } | undefined;
+  if (doc && doc.user_id) return doc.user_id === userId ? "owner" : "other";
+  const bots = db.prepare("SELECT DISTINCT user_id FROM bots WHERE meeting_id = ? AND user_id IS NOT NULL").all(meetingId) as { user_id: string }[];
+  if (bots.length) return bots.some((b) => b.user_id === userId) ? "owner" : "other";
+  return "unclaimed";
 }

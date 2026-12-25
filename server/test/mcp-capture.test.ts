@@ -69,6 +69,9 @@ test("撮った直後に一覧へ出て、送り終えると読み取り専用�
   // 大きめのバイト列でも base64 が壊れない
   const bytes = new Uint8Array(300_001).map((_, i) => (i * 31) % 256);
   await put(c, "cap-a.jpg", bytes);
+  // 持ち主が決まる（初回の同期）までは、ID を知っている人にも画像を返さない
+  await refused({ capture_id: "a" }, /送信中.*数秒おいて/);
+  await push(c, {});
   const early = await call("get_capture", { id, capture_id: "a" });
   assert.equal(early.content[1].type, "image");
   await captures(c, [shot("a", 62_000, true)]);
@@ -171,6 +174,10 @@ test("他人の会議・消した会議・未知の id・勝手なファイル�
   await put(c, "cap-x.jpg", new Uint8Array([9]), "foreign", other);
   await captures(c, [shot("x", 0, true)], "foreign");
   await refused({ id: "foreign", capture_id: "x" });
+  // まだ同期していない他人の会議を、自分の一覧として送っても画像は読めない
+  await put(c, "cap-y.jpg", new Uint8Array([9]), "unsynced", other);
+  await captures(c, [shot("y", 0, true)], "unsynced");
+  await refused({ id: "unsynced", capture_id: "y" }, /送信中/);
 
   const seq = await push(c, { captures: [shot("a", 0, true), shot("bad", 0, true, { file: "bot-1.mp4" }), shot("up", 0, true, { file: "../foreign/cap-x.jpg" })] });
   await put(c, "cap-a.jpg", new Uint8Array([1]));
@@ -186,6 +193,8 @@ test("4MB を超える画像は読み込まずに断り、置き場の不足や�
   const db = openDb(":memory:");
   t.after(() => db.close());
   const now = Date.now();
+  db.prepare("INSERT INTO sync_docs (id, seq, data, updated_at, user_id) VALUES (?, 1, ?, '2026-11-10T00:00:00Z', 'u')")
+    .run(id, JSON.stringify({ v: 1, meeting: { id, title: "定例", startedAt: "2026-11-10T00:00:00Z", status: "active" }, utterances: [] }));
   cacheLive(db, "u", id, "extra", { key: "captures", value: [shot("a", 0, true)] }, now);
   const max = 4 * 1024 * 1024;
   async function get(files: Partial<FileStore> | null) {
