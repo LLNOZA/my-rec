@@ -6,7 +6,7 @@ import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
 import { HEADERS as BOOKING_HEADERS, bookingExists, bookingOf, bookingPage, bookingProblem, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
-import { MAX_FILE_BYTES, contentTypeOf, meetingPrefix, parseRange, validFileKey } from "./files.ts";
+import { MAX_FILE_BYTES, contentTypeOf, meetingPrefix, parseRange, validFileKey, fileAccess } from "./files.ts";
 import type { SqlDb } from "./sql.ts";
 import { BotService, HttpError } from "./service.ts";
 import { findTokenId, revokeToken, tokenKind, type TokenKind } from "./store.ts";
@@ -182,21 +182,6 @@ function tokenHashById(db: SqlDb, id: string): string | null {
 
 function fileSig(tokenHash: string, key: string, exp: number): string {
   return createHmac("sha256", tokenHash).update(`${key}\n${exp}`).digest("hex");
-}
-
-/**
- * 会議の音声ファイルに触れてよいか。会議の文書かボットがこのユーザーのものなら読める。
- * まだ誰の会議でもなければ（文書を送る前に音声を先に送るため）書き込みと有無の確認だけ許す。
- */
-function fileAccess(db: SqlDb, userId: string, key: string): "owner" | "unclaimed" | "other" {
-  // 17.37 予定の資料は、置き場の名前のユーザーだけ
-  if (key.startsWith("preps/")) return key.split("/")[1] === userId ? "owner" : "other";
-  const meetingId = key.split("/")[1];
-  const doc = db.prepare("SELECT user_id FROM sync_docs WHERE id = ?").get(meetingId) as { user_id: string | null } | undefined;
-  if (doc && doc.user_id) return doc.user_id === userId ? "owner" : "other";
-  const bots = db.prepare("SELECT DISTINCT user_id FROM bots WHERE meeting_id = ? AND user_id IS NOT NULL").all(meetingId) as { user_id: string }[];
-  if (bots.length) return bots.some((b) => b.user_id === userId) ? "owner" : "other";
-  return "unclaimed";
 }
 
 /** 署名つき URL の確認。正しければ true */
@@ -382,7 +367,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const w: WriteCtx | null = canWrite
       ? { db: d.db, userId: u.id, tokenId: tid, nowIso, editDoc: (id, fn) => d.sync.serverEdit(u.id, id, tid, fn), publish: (msg) => d.publish?.(u.id, msg) }
       : null;
-    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso), d.service.now());
+    return handleMcp(req, d.db, u.id, getGoogleCreds(d.db) ? new Google(d.db, () => getGoogleCreds(d.db), () => d.service.now(), d.googleFetch ?? fetch) : null, w, new Directory(d.db, u.id, { kind: "ai", tokenId: tid }, nowIso), d.service.now(), d.files);
   }
 
   // 17.17 Google から戻ってくるところ（ブラウザで開く。トークンなし。state で誰の手続きかを確かめる）
