@@ -36,6 +36,14 @@ function withoutAuthuser(url: string): string {
   return `${base}${rest ? `?${rest}` : ""}${hash ?? ""}`;
 }
 
+/** 17.83 場所を開く先。URL が入っていればその URL、ほかは Google マップの検索。iPhone の locationURL と同じ */
+export function locationHref(location: string | null | undefined): string | undefined {
+  const s = location?.trim();
+  if (!s) return undefined;
+  const url = /https?:\/\/[^\s<>"、。，（）「」]+/i.exec(s)?.[0];
+  return safeHref(url) ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s)}`;
+}
+
 /** 予定を相手に送る文（題名・日時・会議 URL・場所）。参加者・議題・説明は入れない */
 export function eventShareText(e: ShareEvent, now: Date = new Date()): string {
   const raw = safeHref(e.meet || e.url);

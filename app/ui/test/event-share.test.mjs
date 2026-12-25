@@ -13,7 +13,7 @@ function load(file, imports = {}) {
   }).outputText, { exports, require: key => imports[key] ?? {} });
   return exports;
 }
-const { eventShareText } = load("eventShare", { "./format": load("format") });
+const { eventShareText, locationHref } = load("eventShare", { "./format": load("format") });
 
 // 手元の時刻で作る（どのタイムゾーンで流しても同じ結果になる）
 const at = (y, m, d, h = 0, min = 0) => new Date(y, m - 1, d, h, min).toISOString();
@@ -67,4 +67,10 @@ test("場所に会議 URL が入っていれば、場所を出さない", () => 
 test("参加者・説明は入れない", () => {
   const text = share({ meet, notes: "社外秘のメモ", attendees: [{ name: "山田", email: "guest@example.test" }] });
   assert.doesNotMatch(text, /山田|@|社外秘/);
+});
+test("場所は Google マップの検索、URL ならその URL を開く", () => {
+  assert.equal(locationHref(" 東京都中央区八重洲1-5-20 A&B+C "), `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent("東京都中央区八重洲1-5-20 A&B+C")}`);
+  assert.equal(locationHref("Zoom（https://example.zoom.us/j/1?pwd=a）"), "https://example.zoom.us/j/1?pwd=a");
+  assert.match(locationHref("javascript:alert(1)"), /^https:\/\/www\.google\.com\/maps\//);
+  for (const none of ["", "  ", null, undefined]) assert.equal(locationHref(none), undefined);
 });

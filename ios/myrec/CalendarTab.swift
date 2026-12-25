@@ -333,7 +333,10 @@ private struct EventSheet: View {
                     Text(whenText).foregroundStyle(.secondary)
                     if let c = calendar { Text("\(c.account)・\(c.title)").font(.footnote).foregroundStyle(.secondary) }
                     if !e.alsoIn.isEmpty { Text("ほかに：\(e.alsoIn.joined(separator: "、"))").font(.footnote).foregroundStyle(.secondary) }
-                    if !e.location.isEmpty { Text(e.location).font(.footnote) }
+                    // 17.83 場所を押すと Google マップで開く
+                    if let url = locationURL(e.location) {
+                        Link(destination: url) { Label(e.location, systemImage: "mappin.and.ellipse").font(.footnote).multilineTextAlignment(.leading) }
+                    }
                 }
                 if let m = model.meetingFor(e) {
                     Section { Button { openMeeting(m.id) } label: { Label("記録を開く", systemImage: "record.circle") } }
@@ -694,6 +697,16 @@ func joinURL(_ u: String, _ email: String?) -> String {
     q.append(URLQueryItem(name: "authuser", value: email))
     c.queryItems = q
     return c.string ?? u
+}
+
+/// 17.83 場所を開く先。URL が入っていればその URL、ほかは Google マップの検索（アプリがあればアプリで開く）。eventShare.ts の locationHref と同じ
+func locationURL(_ location: String) -> URL? {
+    let s = location.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return nil }
+    if let r = s.range(of: #"https?://[^\s<>"、。，（）「」]+"#, options: [.regularExpression, .caseInsensitive]), let u = URL(string: String(s[r])) { return u }
+    let ok = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+    guard let q = s.addingPercentEncoding(withAllowedCharacters: ok) else { return nil }
+    return URL(string: "https://www.google.com/maps/search/?api=1&query=\(q)")
 }
 
 /// 17.78 予定を相手に送る文（題名・日時・会議 URL・場所）。Mac・ブラウザ版の eventShare.ts と同じ文にする。参加者・メモは入れない

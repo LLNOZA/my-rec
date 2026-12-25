@@ -1702,6 +1702,7 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .cal-summary > div, .event-link-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .cal-summary .cal-when { min-height: auto; }
 .cal-field-name { color: var(--ink-muted); font-size: 12px; flex: none; width: 6em; }
+.cal-location { min-width: 0; overflow-wrap: anywhere; }
 .cal-guest-list { display: flex; flex-wrap: wrap; gap: 3px 10px; max-height: 84px; overflow-y: auto; }
 .cal-summary-notes summary { cursor: pointer; color: var(--spk-0-ink); }
 .cal-summary-notes .cal-notes { max-height: 170px; }

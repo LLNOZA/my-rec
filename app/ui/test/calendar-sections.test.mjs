@@ -25,6 +25,7 @@ const { EventPanel } = load("CalendarKit", {
   "./RichNotes": { notesToHtml: x => x },
   "./EventLinks": load("EventLinks"),
   "../format": { isMeet: () => false },
+  "../eventShare": { locationHref: x => x ? "https://maps.example/" + encodeURIComponent(x) : undefined },
 });
 
 function render(fields) {
@@ -56,4 +57,8 @@ test("Macの予定をGoogleと誤表示せず、繰り返しはこの回だけ�
   assert.match(html, /Mac のカレンダー/);
   assert.match(html, /この回だけ/);
   assert.doesNotMatch(html, /Google カレンダー/);
+});
+test("場所は地図を開くリンクにし、空ならリンクにしない", () => {
+  assert.match(render({ writable: true }), /<a class="cal-location" href="https:\/\/maps\.example\/[^"]+" target="_blank" rel="noreferrer">会議室<\/a>/);
+  assert.doesNotMatch(render({ writable: true, location: "" }), /cal-location/);
 });
