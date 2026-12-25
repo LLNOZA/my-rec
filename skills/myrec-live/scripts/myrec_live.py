@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mac 版 myrec の確定字幕をローカルの SQLite から JSON Lines で読む。"""
+"""Mac 版 myrec の確定字幕とキャプチャをローカルの SQLite から JSON Lines で読む。"""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -34,6 +34,10 @@ VISIBLE = "meeting_id=? AND hidden_reason IS NULL"
 
 def emit(kind, *, stream=sys.stdout, **fields):
     print(json.dumps({"type": kind, **fields}, ensure_ascii=False), file=stream, flush=True)
+
+
+def show(entry):
+    emit(entry["type"], **{k: v for k, v in entry.items() if k != "type"})
 
 
 def connect(path):
@@ -87,7 +91,24 @@ def select_meeting(db, args):
     return matches[0]["id"]
 
 
-def snapshot(db, meeting_id):
+def captures(root, meeting_id, extra):
+    """会議中に撮った画像。中身は渡さず、この Mac のファイルの場所だけを返す（なければ None）。"""
+    try:
+        found = json.loads(extra or "{}").get("captures") or []
+    except (ValueError, AttributeError):
+        return
+    for c in found if isinstance(found, list) else []:
+        if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not isinstance(c.get("ms"), int):
+            continue
+        name = c.get("file")
+        if not isinstance(name, str) or not re.fullmatch(r"cap-[0-9A-Za-z_-]+\.(jpg|png)", name):
+            continue
+        path = root / "meetings" / meeting_id / name
+        yield dict(type="capture", id=c["id"], start_ms=c["ms"], end_ms=c["ms"],
+                   source=c.get("source"), path=str(path) if path.is_file() else None)
+
+
+def snapshot(db, args, meeting_id):
     # 短い読み取りトランザクション。待機や標準出力中に WAL の整理を妨げない。
     with db:
         db.execute("BEGIN")
@@ -99,22 +120,27 @@ def snapshot(db, meeting_id):
               CASE WHEN json_valid(extra) THEN json_extract(extra,'$.speakerName') END AS speaker_name,
               text,revision FROM utterances WHERE """ + VISIBLE +
                           " ORDER BY start_ms,id", (meeting_id,))
-        captions = {row["id"]: row for row in rows}
-    return item, captions
+        items = [dict(type="upsert", **row) for row in rows]
+        extra = db.execute("SELECT extra FROM meetings WHERE id=?", (meeting_id,)).fetchone()[0]
+    item["count"] = len(items)
+    # アプリは画像を書き終えてから一覧に足すので、一覧にあれば読める。
+    items.extend(captures(args.db.expanduser().resolve().parent, meeting_id, extra))
+    return item, {i["id"]: i for i in sorted(items, key=lambda i: (i["start_ms"], i["id"]))}
 
 
 def initial(db, args, meeting_id, **fields):
-    item, captions = snapshot(db, meeting_id)
+    item, entries = snapshot(db, args, meeting_id)
     if item is None:
         raise ValueError("会議が削除されました。")
-    emit("meeting", **item, count=len(captions), **fields)
-    latest = max((row["end_ms"] for row in captions.values()), default=0)
+    emit("meeting", **item, **fields)
+    ends = [e["end_ms"] for e in entries.values() if e["type"] == "upsert"]
+    latest = max(ends or [e["end_ms"] for e in entries.values()], default=0)
     sent = set()
-    for key, row in captions.items():
-        if args.minutes is None or (args.minutes and row["end_ms"] >= latest - 60000 * args.minutes):
-            emit("upsert", **row)
+    for key, entry in entries.items():
+        if args.minutes is None or (args.minutes and entry["end_ms"] >= latest - 60000 * args.minutes):
+            show(entry)
             sent.add(key)
-    return item, captions, sent
+    return item, entries, sent
 
 
 def endpoint(watch_id):
@@ -157,7 +183,7 @@ def watch(db, args, meeting_id):
     with listener() as (watch_id, sock):
         sock.settimeout(args.interval)
         previous = version()
-        item, captions, sent = initial(db, args, meeting_id, watch_id=watch_id)
+        item, entries, sent = initial(db, args, meeting_id, watch_id=watch_id)
         reason = "ended"
         try:
             while item["status"] != "終了":
@@ -172,18 +198,18 @@ def watch(db, args, meeting_id):
                     continue
                 previous = current
                 # 同じ revision のまま本文・話者が変わる。時刻順に遅れて入る行も拾う。
-                item, updated = snapshot(db, meeting_id)
+                item, updated = snapshot(db, args, meeting_id)
                 if item is None:
                     reason = "deleted"
                     break
                 for key in sorted(sent - updated.keys()):
                     emit("delete", id=key)
                     sent.remove(key)
-                for key, row in updated.items():
-                    if captions.get(key) != row:
-                        emit("upsert", **row)
+                for key, entry in updated.items():
+                    if entries.get(key) != entry:
+                        show(entry)
                         sent.add(key)
-                captions = updated
+                entries = updated
         except KeyboardInterrupt:
             reason = "stopped"
         emit("end", reason=reason, watch_id=watch_id)

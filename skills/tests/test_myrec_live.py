@@ -18,6 +18,7 @@ SCRIPT = ROOT / "skills/myrec-live/scripts/myrec_live.py"
 SCHEMA = (ROOT / "app/core/src/db.rs").read_text().split('const SCHEMA: &str = r#"')[1]
 SCHEMA = SCHEMA.split("CREATE VIRTUAL TABLE")[0] + """
 ALTER TABLE meetings ADD COLUMN remote INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE meetings ADD COLUMN extra TEXT;
 ALTER TABLE utterances ADD COLUMN extra TEXT;
 """
 MID = "01KTEST00ABC123"
@@ -143,6 +144,44 @@ class LiveReaderTest(unittest.TestCase):
         self.assertEqual(new["speaker_name"], "話者A")
         self.assertEqual(new["text"], "発言\n続き")
         self.assertEqual(self.cli("read", "--code", "abc123")[1]["id"], "old")
+
+    def test_captures(self):
+        folder = self.path.parent / "meetings" / MID
+        folder.mkdir(parents=True)
+
+        def shot(uid, ms, name=None, uploaded=False, make=True):
+            name = name or f"cap-{uid}.jpg"
+            if make:
+                (folder / name).write_bytes(b"jpg")
+            return dict(id=uid, ms=ms, file=name, source="Zoom：資料", uploaded=uploaded)
+
+        def save(*shots):
+            self.db.execute("UPDATE meetings SET extra=? WHERE id=?",
+                            (json.dumps(dict(captures=list(shots))), MID))
+
+        self.caption("a", 1000)
+        self.caption("b", 200000)
+        old, new = shot("old", 1500), shot("new", 200500)
+        save(old, new, shot("away", 200600, make=False), shot("bad", 200700, "../../myrec.db", make=False))
+        head, a, first, b, second, away = self.cli("read", "--id", MID)
+        self.assertEqual(head["count"], 2)
+        self.assertEqual([x["id"] for x in (a, first, b, second, away)], ["a", "old", "b", "new", "away"])
+        path = str((folder / "cap-new.jpg").resolve())
+        self.assertEqual(second, dict(type="capture", id="new", start_ms=200500, end_ms=200500,
+                                      source="Zoom：資料", path=path))
+        self.assertIsNone(away["path"])
+        self.assertEqual([x["id"] for x in self.cli("read", "--minutes", "1")[1:]], ["b", "new", "away"])
+        self.db.execute("UPDATE meetings SET extra='壊れた JSON'")
+        self.assertEqual(len(self.cli("read")), 3)
+
+        save(old, new)
+        proc, _ = self.watch("--minutes", "0")
+        # 送信済みの印が付いただけでは出し直さない
+        save(old, dict(new, uploaded=True))
+        save(old, dict(new, uploaded=True), shot("live", 300000))
+        self.assertEqual(self.receive(proc, "capture")["id"], "live")
+        self.db.execute("UPDATE meetings SET status='ended'")
+        self.finished(proc, "ended")
 
     def test_pinned_watch_changes_and_end(self):
         self.caption("initial", 1)
