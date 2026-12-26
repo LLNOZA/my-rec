@@ -14,8 +14,6 @@ export interface TermFixInput {
   /** 単語登録（サーバーのものと、送られてきたものを合わせる） */
   terms: string[];
   utterances: { id: string; text: string }[];
-  /** これまでに直した例（同じ聞き間違いを見つけやすくする） */
-  learned: { from: string; to: string }[];
 }
 
 export interface TermFix {
@@ -44,16 +42,8 @@ export function parseTermFixInput(body: unknown): TermFixInput {
     utterances.push({ id, text });
   }
   const terms = Array.isArray(b.terms) ? b.terms.map((t) => str(t, 50).trim()).filter(Boolean).slice(0, 200) : [];
-  const learned = Array.isArray(b.learned)
-    ? b.learned
-        .map((x) => {
-          const o = (x ?? {}) as Record<string, unknown>;
-          return { from: str(o.from, MAX_FROM).trim(), to: str(o.to, 50).trim() };
-        })
-        .filter((x) => x.from && x.to && x.from !== x.to)
-        .slice(0, 200)
-    : [];
-  return { terms, utterances, learned };
+  // 0.1.74 までの Mac が送る learned（覚えた組）は読まない。誤って覚えた組（駒田→ドリームアーツ）を広げないため
+  return { terms, utterances };
 }
 
 /** 単語登録の「a→b」は、正しい表記 b として扱う（古い書き方も受ける） */
@@ -91,10 +81,10 @@ export function buildTermFixMessages(input: TermFixInput, terms: string[]): { sy
     "- ふつうの言葉として意味が通っている所（「手当」「お手当て」が給与の話として出ているなど）は直さない。迷ったら直さない。",
     "- 表記の揺れ（カタカナ・ひらがな・漢字・英字・全角半角・スペースの違い）で用語集と違う所は直す。",
     "- from は字幕にそのまま出ている文字列を、聞き間違いの部分だけ短く切り出す。to は用語集の表記そのもの。",
+    "- 用語集にある言葉がそのまま出ている所は正しい。用語集の別の言葉に書き換えない。",
     "- 直す所がなければ fixes は空にする。",
   ].join("\n");
   const head = [`用語集：${terms.join("、")}`];
-  if (input.learned.length) head.push(`これまでに見つかった聞き間違いの例：${input.learned.map((l) => `「${l.from}」→「${l.to}」`).join("、")}`);
   const lines = input.utterances.map((u, i) => `[${i + 1}] ${u.text}`);
   return { system, user: `${head.join("\n")}\n\n字幕：\n${lines.join("\n")}` };
 }
@@ -112,6 +102,8 @@ export function validFixes(input: TermFixInput, terms: string[], raw: { n: numbe
     if (!set.has(to) || !u.text.includes(from)) continue;
     // 正しい表記がすでにその位置にある（from が to を含む）なら直さない
     if (from.includes(to)) continue;
+    // 正しい登録語を、別の登録語へ書き換えない（駒田→ドリームアーツ）
+    if (terms.some((t) => from.includes(t) && !to.includes(t))) continue;
     const k = `${u.id}\u0000${from}`;
     if (seen.has(k)) continue;
     seen.add(k);
@@ -164,7 +156,6 @@ export async function termFixMock(_key: string, input: TermFixInput): Promise<Te
       const h = hira(t);
       if (h !== t && u.text.includes(h)) raw.push({ n: i + 1, from: h, to: t });
     }
-    for (const l of input.learned) if (u.text.includes(l.from)) raw.push({ n: i + 1, from: l.from, to: l.to });
   });
   return { ok: true, fixes: validFixes(input, terms, raw), model: "mock" };
 }

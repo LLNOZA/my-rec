@@ -352,7 +352,7 @@ async fn issues_and_minutes_against_mock_server() {
     assert!(c.get_meeting(&m.id).unwrap().extra.unwrap()["minutes"]["text"].as_str().unwrap().starts_with("# "));
 }
 
-/// 17.14：会議の中で単語を登録すると、サーバーの AI（模擬）が聞き間違いを探し、その言葉についてだけ字幕を直す。覚えた組は次の字幕に効く。元に戻せる
+/// 17.14：会議の中で単語を登録すると、サーバーの AI（模擬）が聞き間違いを探し、その言葉についてだけ字幕を直す。元に戻せる
 #[tokio::test(flavor = "multi_thread")]
 async fn term_fix_against_mock_server() {
     let d = tempfile::tempdir().unwrap();
@@ -394,10 +394,7 @@ async fn term_fix_against_mock_server() {
     assert_eq!(utts[0].text, "テアトルさんの件ですが");
     assert_eq!(utts[1].text, "手当の話は別です");
     assert!(c.get_settings().vocabulary.contains(&"テアトル".to_string()));
-    assert_eq!(c.get_settings().learned_fixes, vec![LearnedFix { from: "てあとる".into(), to: "テアトル".into() }]);
     assert_eq!(sink.named("terms_fixed").len(), 1);
-    // 覚えた組は、字幕が出た時点で効く
-    assert_eq!(myrec_core::core::apply_learned("てあとるで決まり", &c.get_settings().learned_fixes, &c.get_settings().vocabulary), "テアトルで決まり");
     // 増えた字幕だけ見直す（前の字幕は直さない・二重に数えない）
     c.db.upsert_utterance(&mk("u3", 3000, "てあとるの資料"), None).unwrap();
     let r2 = c.fix_meeting_terms(&m.id, false, None).await.unwrap();
@@ -408,6 +405,4 @@ async fn term_fix_against_mock_server() {
     let utts: Vec<Utterance> = c.db.utterances(&m.id).unwrap().into_iter().filter(|u| u.id != "u0").collect();
     assert_eq!(utts[0].text, "てあとるさんの件ですが");
     assert_eq!(utts[2].text, "テアトルの資料");
-    // 戻した組は覚えるのもやめる
-    assert!(c.get_settings().learned_fixes.iter().all(|l| l.from != "てあとる"));
 }
