@@ -342,8 +342,6 @@ pub struct Settings {
     pub detect_modes: std::collections::HashMap<String, String>,
     /// 会議が終わったようなとき："ask"（尋ねて、20 秒で止める）| "auto"（すぐ止める）| "off"（何もしない）
     pub detect_end: String,
-    /// 17.14：AI が見つけて直した聞き間違い（手当る→テアトル）。次からは字幕が出た時点で直す。この Mac だけ
-    pub learned_fixes: Vec<LearnedFix>,
     /// 17.16 カレンダーの画面で隠したカレンダー（ID）。今日の予定・開始前の知らせ・会議の見張りの予定名でも使わない
     pub hidden_calendars: Vec<String>,
     /// 17.17 メインのカレンダー（同じ予定をまとめるとき優先する・新しい予定を作るところ）
@@ -356,11 +354,6 @@ pub struct Settings {
     pub event_colors: std::collections::HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LearnedFix {
-    pub from: String,
-    pub to: String,
-}
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -397,7 +390,6 @@ impl Default for Settings {
             detect_enabled: true,
             detect_modes: Default::default(),
             detect_end: "ask".into(),
-            learned_fixes: vec![],
             hidden_calendars: vec![],
             primary_calendar: None,
             calendar_account_order: vec![],

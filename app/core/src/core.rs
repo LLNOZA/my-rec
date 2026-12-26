@@ -31,7 +31,6 @@ mod termfix;
 mod prep;
 mod calendar;
 mod backfill;
-pub use termfix::apply_learned;
 pub use backfill::is_bot_segment;
 
 pub struct CoreConfig {

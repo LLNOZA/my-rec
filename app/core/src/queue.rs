@@ -222,12 +222,8 @@ impl Queue {
             }
             Ok(())
         };
-        // 17.14：前に AI が見つけた聞き間違いは、ここで直してから出す
-        let fixed = {
-            let s = self.settings.read().unwrap();
-            if s.learned_fixes.is_empty() { text.trim().to_string() } else { crate::core::apply_learned(text.trim(), &s.learned_fixes, &s.vocabulary) }
-        };
-        let text = fixed.as_str();
+        // 認識した文をそのまま残す（言葉の置き換えはしない。17.14）
+        let text = text.trim();
         // 句読点だけ（「。」など）は、雑音や小さな声を認識しただけなので発言にしない
         if text.is_empty() || !text.chars().any(char::is_alphanumeric) {
             // 雑音だけの区間：発言は作らない

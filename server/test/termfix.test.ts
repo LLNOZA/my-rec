@@ -47,9 +47,23 @@ test("字幕の直し：答えを確かめる（字幕にない・用語集に�
   assert.deepEqual(fixes, [{ id: "u1", from: "手当る", to: "テアトル" }]);
   const m = buildTermFixMessages(input, terms);
   assert.match(m.user, /用語集：テアトル/);
-  assert.match(m.user, /「手当る」→「テアトル」/);
+  assert.doesNotMatch(m.user, /聞き間違いの例/);
   assert.match(m.user, /\[1\] 手当るさんと打ち合わせ/);
   assert.match(m.system, /迷ったら直さない/);
   assert.equal(termWord("手当る→テアトル"), "テアトル");
   assert.equal(termWord("テアトル"), "テアトル");
+});
+
+test("字幕の直し：登録語を別の登録語へ書き換えない", () => {
+  const terms = ["駒田", "ドリームアーツ", "テアトル", "テアトル工房"];
+  const input = parseTermFixInput({ terms, utterances: [{ id: "u1", text: "駒田さんの件" }, { id: "u2", text: "ドリームアーツの件" }, { id: "u3", text: "テアトルこうぼうの件" }] });
+  assert.deepEqual(
+    validFixes(input, terms, [
+      { n: 1, from: "駒田", to: "ドリームアーツ" },
+      { n: 1, from: "駒田さん", to: "ドリームアーツ" },
+      { n: 2, from: "ドリームアーツ", to: "駒田" },
+      { n: 3, from: "テアトルこうぼう", to: "テアトル工房" },
+    ]),
+    [{ id: "u3", from: "テアトルこうぼう", to: "テアトル工房" }],
+  );
 });
