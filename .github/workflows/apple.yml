@@ -82,6 +82,13 @@ jobs:
           echo "$DEVICE"
           set -o pipefail
           xcodebuild -project myrec.xcodeproj -scheme myrec -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGNING_ALLOWED=NO test | grep --line-buffered -E "error:|warning: .*(myrec/|myrecTests/)|Test Case|failed|passed|\*\*"
+      - name: What the app and the server had (only after a failure)
+        if: failure()
+        run: |
+          D=$(xcrun simctl get_app_container booted jp.myrec.ios data)/Library/Application\ Support/myrec || true
+          ls -la "$D" "$D/docs" || true
+          cat "$D/meta.json" || true
+          tail -40 "$RUNNER_TEMP/server.log" || true
       - if: always()
         uses: actions/upload-artifact@v4
         with:

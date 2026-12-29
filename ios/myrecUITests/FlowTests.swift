@@ -24,7 +24,8 @@ final class FlowTests: XCTestCase {
         // ログイン（前の回のログインが残っていれば飛ばす）
         if app.buttons["ログイン"].waitForExistence(timeout: 5) {
             shot(app, "1-login")
-            app.buttons["サーバーを変える"].tap()
+            // 既定のサーバーを入れていないビルドでは、はじめから URL の欄が出ている
+            if app.buttons["サーバーを変える"].exists { app.buttons["サーバーを変える"].tap() }
             let url = app.textFields["サーバーの URL"]
             url.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             url.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 80) + server)
@@ -40,6 +41,8 @@ final class FlowTests: XCTestCase {
         // 詳細と手直し
         seeded.tap()
         let line = app.staticTexts["はい。iPhone アプリの土台ができました。"]
+        XCTAssertTrue(app.buttons["要約を作る"].waitForExistence(timeout: 5))
+        for _ in 0..<5 where !(line.exists && line.isHittable) { app.swipeUp(velocity: .slow) }  // 字幕は宿題・メモの下
         XCTAssertTrue(line.waitForExistence(timeout: 5))
         shot(app, "3-detail")
         line.tap()
@@ -49,6 +52,7 @@ final class FlowTests: XCTestCase {
         app.buttons["保存"].tap()
         XCTAssertTrue(app.staticTexts["手直し済み"].waitForExistence(timeout: 5))
         // 要約（サーバーは OPENAI_MOCK=1 で動かしておく）
+        for _ in 0..<5 where !(app.buttons["要約を作る"].exists && app.buttons["要約を作る"].isHittable) { app.swipeDown(velocity: .slow) }
         app.buttons["要約を作る"].tap()
         XCTAssertTrue(app.staticTexts["決まったこと"].waitForExistence(timeout: 15), "要約が出る")
         XCTAssertTrue(app.buttons["要約を作り直す"].exists)

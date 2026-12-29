@@ -229,8 +229,10 @@ final class AppModel {
         }
         return loaded
     }
+    /// どこまで同期したか（lastSeq）も入っている。会議の文書より先に書くと、その間にアプリが落ちたとき、
+    /// 「受け取った」ことだけが残って、その会議が二度と一覧に出ない。だから文書を書き終えてから書く
     private func saveMeta() {
-        if let d = try? JSONEncoder().encode(meta) { try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic) }
+        if let d = try? JSONEncoder().encode(meta) { writer.writeAfterDocs(d, to: dir.appendingPathComponent("meta.json")) }
     }
     private func saveDoc(_ c: Cached) { writer.save(c) }
     private func removeDoc(_ id: String) {
@@ -897,6 +899,13 @@ final class DocWriter: @unchecked Sendable {
         q.async {
             self.pending[id] = nil
             for f in files { try? FileManager.default.removeItem(at: f) }
+        }
+    }
+    /// 待っている会議を書き終えてから、data を書く（同期の目印を、会議より先に残さない）
+    func writeAfterDocs(_ data: Data, to url: URL) {
+        q.async(qos: .userInitiated, flags: .enforceQoS) {
+            self.writeAll()
+            try? data.write(to: url, options: .atomic)
         }
     }
     /// 待っている分を今すぐ書き終える（アプリが裏に回るとき）

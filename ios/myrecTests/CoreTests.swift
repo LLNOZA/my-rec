@@ -234,6 +234,25 @@ final class DigestAndImportTests: XCTestCase {
     }
 }
 
+/// 同期の目印（meta.json）は、会議の文書を書き終えてから残す。逆だと、その間にアプリが落ちたとき会議が一覧から消えたままになる
+final class DocWriterTests: XCTestCase {
+    func testSyncMarkIsWrittenAfterDocs() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = DocWriter(dir: dir)
+        for i in 0..<100 { w.save(Cached(id: "m\(i)", seq: i, doc: .obj(["t": .str("会議")]), dirty: false, deleted: false)) }
+        let mark = dir.appendingPathComponent("meta")
+        w.writeAfterDocs(Data("{}".utf8), to: mark)
+        // 会議は 2 秒まとめてから書く。目印が見えた時点で、もう全部あること
+        let end = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: mark.path), Date() < end { usleep(1_000) }
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(files.contains("meta"))
+        XCTAssertEqual(files.filter { $0.hasSuffix(".json") }.count, 100)
+    }
+}
+
 final class FeatureTests: XCTestCase {
     func testAiNotesCombinesPrepAndNotes() {
         let doc: JSON = .obj(["prep": .obj(["agenda": .str("見積もり\n・導入時期"), "premises": .str("予算は300万円")]), "notes": .str("自分用")])
