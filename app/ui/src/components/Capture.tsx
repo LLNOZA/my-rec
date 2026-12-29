@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, audioSrc, errorMessage, isWeb, on, onCaptureFailure } from "../api";
 import type { CaptureItem, CaptureTarget } from "../types";
 import { clock } from "../format";
+import { askConfirm } from "./askConfirm";
 import { toast } from "./Toast";
 
 
@@ -265,6 +266,7 @@ function TargetPicker({ meetingId, onClose, onPicked, onPermission }: { meetingI
 export function CaptureImage({ meetingId, item, start, compact }: { meetingId: string; item: CaptureItem; start: Date; compact?: boolean }) {
   const [src, failed, fail] = useCaptureSrc(meetingId, item.file);
   const [big, setBig] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const dlg = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (big) dlg.current?.showModal();
@@ -291,6 +293,26 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
                 保存
               </a>
             )}
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={deleting}
+              onClick={() => {
+                void (async () => {
+                  if (!(await askConfirm("この画像を消します。ほかの端末からも消え、元に戻せません。", { title: "画像を消しますか？", ok: "消す", danger: true }))) return;
+                  setDeleting(true);
+                  try {
+                    await api.deleteCapture(meetingId, item.id);
+                    toast("画像を消しました");
+                  } catch (e) {
+                    toast(`画像を消せませんでした：${errorMessage(e)}`);
+                    setDeleting(false);
+                  }
+                })();
+              }}
+            >
+              {deleting ? "消しています…" : "消す"}
+            </button>
             <button type="button" className="btn btn-sm" onClick={() => dlg.current?.close()}>
               閉じる
             </button>

@@ -1479,6 +1479,23 @@ export function createWebBackend(): Backend {
     mic_muted: () => !!live?.cap.micMuted,
     pick_capture_surface: () => pickCaptureSurface(),
     capture_now: ({ meetingId }) => captureNow(String(meetingId)),
+    delete_capture: async ({ meetingId, captureId }) => {
+      const id = String(meetingId);
+      const all = (d: MeetingDoc) => (Array.isArray(d.captures) ? (d.captures as CaptureItem[]) : []);
+      const item = all(getDoc(id)).find((c) => c.id === captureId);
+      if (!item) return;
+      // クラウドから消せたときだけ、一覧から外す（消えたように見えて残るのを防ぐ）
+      if (item.uploaded) await http("DELETE", `/v1/files/meetings/${encodeURIComponent(id)}/${encodeURIComponent(item.file)}`);
+      await mutate(id, (d) => {
+        d.captures = all(d).filter((c) => c.id !== captureId);
+        return d;
+      });
+      const key = `${id}/${item.file}`;
+      const local = capBlobs.get(key);
+      if (local) URL.revokeObjectURL(local);
+      capBlobs.delete(key);
+      emit("captures_changed", { meetingId: id, captures: all(getDoc(id)) });
+    },
     capture_src: async ({ meetingId, file }) => {
       const key = `${String(meetingId)}/${String(file)}`;
       const local = capBlobs.get(key);

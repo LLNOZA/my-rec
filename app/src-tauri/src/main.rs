@@ -777,6 +777,11 @@ async fn undo_term_fixes(core: State<'_, Arc<Core>>, meeting_id: String, batch: 
     blocking(move || c.undo_term_fixes(&meeting_id, batch.as_deref())).await
 }
 #[tauri::command]
+async fn delete_capture(core: State<'_, Arc<Core>>, meeting_id: String, capture_id: String) -> R<()> {
+    core.inner().delete_capture(&meeting_id, &capture_id).await.map_err(e)
+}
+
+#[tauri::command]
 async fn add_capture_image(core: State<'_, Arc<Core>>, meeting_id: String, data: String, width: Option<i64>, height: Option<i64>) -> R<Value> {
     core.inner().add_capture_image(&meeting_id, &data, width, height).await.map_err(e)
 }
@@ -1206,6 +1211,7 @@ fn main() {
             capture_now,
             consume_capture_failure,
             add_capture_image,
+            delete_capture,
             add_term_in_meeting,
             event_prep,
             list_calendars,

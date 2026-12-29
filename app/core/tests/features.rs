@@ -252,6 +252,16 @@ async fn paste_capture_image() {
     assert!(c.add_capture_image(&m.id, &txt, None, None).await.is_err());
     let extra = c.meeting_detail(&m.id).unwrap().extra.unwrap();
     assert_eq!(extra["captures"].as_array().unwrap().len(), 2);
+    // 17.91 消す：まだ送っていないものは手元だけで消える。クラウドにあるものは、そちらを消せなければ残す
+    c.delete_capture(&m.id, item["id"].as_str().unwrap()).await.unwrap();
+    assert!(!c.meeting_dir(&m.id).join(file).exists());
+    let mut left = c.meeting_detail(&m.id).unwrap().extra.unwrap()["captures"].as_array().unwrap().clone();
+    assert_eq!(left.len(), 1);
+    left[0]["uploaded"] = serde_json::json!(true);
+    c.put_extra(&m.id, "captures", serde_json::Value::Array(left.clone())).unwrap();
+    assert!(c.delete_capture(&m.id, left[0]["id"].as_str().unwrap()).await.is_err());
+    assert_eq!(c.meeting_detail(&m.id).unwrap().extra.unwrap()["captures"].as_array().unwrap().len(), 1);
+    c.delete_capture(&m.id, "ない").await.unwrap();
 }
 
 /// 17.15：予定に書いた議題・前提を、その予定から始めた会議に写し、AI に渡すメモに入れる

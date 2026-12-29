@@ -418,6 +418,49 @@ async fn transcribes_the_whole_bot_recording() {
     assert!(again.iter().all(|u| !live.contains(&u.id) && !vis.iter().any(|v| v.id == u.id)), "new bot captions replace the old ones");
 }
 
+/// 17.90 録音のファイル（m4a）の取り込み：受け取り → 本物の復号 → 区切り → 文字起こし
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_an_audio_file() {
+    use base64::Engine as _;
+    if !Path::new(HELPER).exists() {
+        eprintln!("skip: helper not built");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let c = Core::start(
+        CoreConfig { data_dir: d.path().join("app"), helper_exe: Some(PathBuf::from(HELPER)), secrets: Secrets::files(d.path().join("secrets")), detector: default_detector, vad: VadConfig::default() },
+        Arc::new(RecordingSink::default()),
+    )
+    .await
+    .unwrap();
+    let (wav, m4a) = (d.path().join("in.wav"), d.path().join("in.m4a"));
+    write_wav(&wav, &[s("s01"), sil(1500), s("s03"), sil(1500)].concat()).unwrap();
+    assert!(std::process::Command::new("afconvert").args(["-f", "m4af", "-d", "aac"]).arg(&wav).arg(&m4a).status().unwrap().success());
+    let bytes = std::fs::read(&m4a).unwrap();
+    let mut at = 0;
+    for part in bytes.chunks(30_000) {
+        c.import_audio_chunk("up1", at, &base64::engine::general_purpose::STANDARD.encode(part)).unwrap();
+        at += part.len() as u64;
+    }
+    let id = c.import_audio("up1", "m4a", "ボイスメモ", "2026-11-20T05:00:00Z").await.unwrap();
+    let m = c.get_meeting(&id).unwrap();
+    assert_eq!(m.meeting.status, MeetingStatus::Ended);
+    assert!(m.bot.audio_path.as_deref().is_some_and(|p| Path::new(p).exists()));
+    let extra = m.extra.unwrap();
+    assert!(extra["botTranscript"]["segments"].as_i64().unwrap() >= 2, "{extra}");
+    assert!(extra["botTranscript"]["durationMs"].as_i64().unwrap() > 5_000, "{extra}");
+    assert_ne!(m.meeting.ended_at.as_deref(), Some("2026-11-20T05:00:00.000Z"));
+    // 壊れたファイルは、会議を残さない
+    c.import_audio_chunk("up2", 0, "AAAA").unwrap();
+    assert!(c.import_audio("up2", "m4a", "壊れた", "2026-11-20T05:00:00Z").await.is_err());
+    assert_eq!(c.list_meetings(None).unwrap().len(), 1);
+    if wait_until(|| c.db.pending_count(&id).unwrap() == 0, 90).await {
+        for u in c.db.utterances(&id).unwrap() {
+            eprintln!("import: {}ms {}", u.start_ms, u.text);
+        }
+    }
+}
+
 /// 17.34 ボットの録音が無音（文字にならない）なら、ライブの字幕は隠さない。作り直しても同じ
 #[tokio::test(flavor = "multi_thread")]
 async fn keeps_live_captions_when_bot_recording_is_silent() {

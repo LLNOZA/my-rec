@@ -27,6 +27,8 @@
   - 録音の途中でアプリが終わったら、次の起動でその会議を「中断」として閉じる。
 - **録音ボット：** 会議 URL を入れて呼ぶ・退出させる。終わったら録音をクラウドに移す（ブラウザ版と同じ流れ）。
 - **要約：** 詳細の「要約を作る」で、決まったこと・課題・次にやることを作る（字幕の文を、サーバー経由で Claude に送る）。項目を押すと、その場面から再生する。Mac・ブラウザ版で作った要約も見える。
+- **次にやること・メモ（17.85・17.88）：** 詳細で、宿題を済みにする・直す（担当・期限）・足す・消す。メモを書く。「決まったこと・やること」などのボタンか、書いてほしいことを打つと、AI の下書きがメモの末尾に入る（録音中の画面の「メモ」からも）。
+- **取り込み（17.90）：** 一覧の右上から、録音（m4a・mp3・wav）か文字起こし（txt・md・srt・vtt・貼り付け）を終わった会議として入れる。
 - **印：** 録音中に「印をつける」。詳細に並び、要約にも使われる。
 - **単語登録と検索と置換：** 設定「単語登録」（Mac・ブラウザ版と同じ一覧。iPhone 内蔵の認識にもヒントとして渡す）。詳細のメニュー「検索と置換」で、字幕の語をまとめて直す。
 - **同期：** 画面が前にある間は 15 秒ごと、変更したときはすぐ。衝突したら取り込んで合わせ直す（発言は版の大きい方、題名は手元）。
@@ -34,7 +36,7 @@
 - **画面は 4 つのタブ（2026-12-02、会社・人は 2026-12-12）：** 「会議」「AI に聞く」「カレンダー」「会社・人」。Mac アプリ・ブラウザ版の左のメニューと同じ。
 - **一覧の要約：** 会議名の下に、要約の概要（なければ要約・議事メモ）の頭を 2 行。
 - **AI に聞く（すべての会議）：** `POST /v1/ask-all`。答えの「#1 13:28」を押すと、その会議のその場面（録音があれば、そこから再生）を開く。やりとりはこの iPhone に 40 件まで残す。
-- **会議の詳細に足した欄：** 議事メモ（Markdown の見出しを太字に。「議事メモを送る」）、キャプチャの画像（押すと全画面）、前提・議題（AI に伝える。`prep`）、AI に聞く（この会議。`POST /v1/ask`、やりとりは `qa` に残して同期）。メニューの「単語を登録して直す」（単語登録に足し、`POST /v1/term-fix` が見つけた聞き間違いを字幕で直す）。
+- **会議の詳細に足した欄：** 議事メモ（Markdown の見出しを太字に。「議事メモを送る」）、キャプチャの画像（押すと全画面。そこから 1 枚ずつ消せる）、前提・議題（AI に伝える。`prep`）、AI に聞く（この会議。`POST /v1/ask`、やりとりは `qa` に残して同期）。メニューの「単語を登録して直す」（単語登録に足し、`POST /v1/term-fix` が見つけた聞き間違いを字幕で直す）。
 - **カレンダー（Google と直接つないだアカウント）：** 週の並び（月曜はじまり）と、その日の時間割（重なる予定は横に並べる・今の時刻に線・左右に払うと前後の日）。同じ予定は 1 つにまとめる。カレンダーごとに出す・隠す（この iPhone に覚える）、「Google アカウントをつなぐ」（Safari で Google の許可）。予定の詳細から「参加してボットを呼ぶ」「参加だけする」「この予定で録音を始める（対面）」「記録を開く」「共有用にコピー」（題名・日時・会議 URL・場所）、招かれた予定の出欠（はい・未定・いいえ）、「Google カレンダーで開く」。予定から始めた記録には、予定との結び付け（`calendarEvent`）と参加者が入る。予定の作成・変更・削除は、まだ Mac アプリ・ブラウザ版から。
 
 ## できないこと
@@ -51,6 +53,8 @@
 | `myrec/Recorder.swift` | マイクの取り込み、m4a の保存、中断と再開 |
 | `myrec/VAD.swift` | 発言の区切り（`app/ui/src/capture/vad.ts` と同じ決まり） |
 | `myrec/Transcriber.swift` | iPhone 内蔵と OpenAI |
+| `myrec/Digest.swift`・`MemoTodo.swift` | 次にやることの書き戻し（`app/ui/src/digest.ts` と同じ決まり）、メモと AI の下書き |
+| `myrec/ImportText.swift`・`ImportView.swift` | 文字起こしの読み取り（`app/ui/src/importText.ts` と同じ決まり）、録音のファイルの区切り、取り込みの画面 |
 | `myrec/*View.swift`・`MyrecApp.swift` | 画面（ログイン、一覧、録音中、詳細、設定） |
 | `project.yml` | XcodeGen の定義。`myrec.xcodeproj` はここから作る |
 
@@ -80,7 +84,13 @@ cd server && DATABASE_PATH=/tmp/myrec-ios/s.sqlite FILES_DIR=/tmp/myrec-ios/file
 cd ios && TEST_RUNNER_MYREC_SERVER=http://localhost:8791 TEST_RUNNER_MYREC_PASSWORD=local-dev-pass xcodebuild -project myrec.xcodeproj -scheme myrec -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -only-testing:myrecUITests test
 ```
 
-通しのテストは、一覧に「週次の定例（Mac で録った会議）」という会議があることを前提にしている（先に `POST /v1/sync/push` で入れておく）。
+通しのテストは、いくつかの会議があることを前提にしている。先に入れておく：
+
+```bash
+node ios/seed-mock.mjs http://localhost:8791 local-dev-pass
+```
+
+Mac と iPhone のビルドと試験は、`app/`・`ios/`・`server/` を変えたプルリクエストで GitHub Actions（`.github/workflows/apple.yml`）でも動く。
 
 ## 確かめたこと（2026-11-29、iPhone 17 のシミュレータ、iOS 26.5）
 

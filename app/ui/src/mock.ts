@@ -1236,6 +1236,12 @@ export function createMockBackend(): Backend {
       emit("captures_changed", { meetingId: id, captures: list });
       return item;
     },
+    delete_capture: ({ meetingId, captureId }) => {
+      const id = String(meetingId);
+      const list = ((mockExtra[id]?.captures as CaptureItem[] | undefined) ?? []).filter((c) => c.id !== captureId);
+      mockExtra[id] = { ...(mockExtra[id] ?? {}), captures: list };
+      emit("captures_changed", { meetingId: id, captures: list });
+    },
     capture_src: () => ({ url: MOCK_CAPTURE_IMG }),
     current_audio_target: () => {
       const run = [...recs.values()].flatMap((r) => r.runs).find((r) => r.state === "running" || r.state === "starting");

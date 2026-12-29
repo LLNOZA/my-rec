@@ -17,6 +17,19 @@ struct TranscribeError: LocalizedError {
 }
 
 enum Transcriber {
+    /// 1 つの区間を、選んだ方法で文字にする
+    static func text(_ samples: [Int16], kind: EngineKind, api: API?, language: String, hints: [String]) async throws -> String {
+        let wav = encodeWav(samples)
+        if kind == .device {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("seg-\(UUID().uuidString).wav")
+            try wav.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            return try await onDevice(wav: url, locale: language, hints: hints)
+        }
+        guard let api else { throw TranscribeError(message: "ログインしてください", fatal: true) }
+        return try await server(api: api, wav: wav, language: language)
+    }
+
     static func requestSpeechPermission() async -> Bool {
         await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) } }
     }

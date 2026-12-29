@@ -1985,6 +1985,12 @@ impl Core {
         }
         // 送っているあいだに増えたものも残すため、読み直して印を付ける
         let mut list = self.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).and_then(|e| e.get("captures").and_then(Value::as_array).cloned()).unwrap_or_default();
+        // 送っているあいだに消したもの（17.91）は、クラウドにも残さない
+        for f in sent.iter().filter(|f| !list.iter().any(|x| x["file"].as_str() == Some(f.as_str()))) {
+            if let Err(e) = c.delete_file(&crate::sync::file_key(meeting_id, f)).await {
+                crate::alog!("capture delete {f}: {e:#}");
+            }
+        }
         for it in list.iter_mut() {
             if it["file"].as_str().is_some_and(|f| sent.iter().any(|s| s == f)) {
                 it["uploaded"] = json!(true);
@@ -1992,6 +1998,24 @@ impl Core {
         }
         let _ = self.put_extra(meeting_id, "captures", Value::Array(list));
         self.sync_kick.notify_one();
+    }
+
+    /// 17.91 キャプチャを 1 枚消す。クラウドにあるものは、そちらを消せたときだけ一覧から外す（消えたように見えて残るのを防ぐ）
+    pub async fn delete_capture(&self, meeting_id: &str, capture_id: &str) -> Result<()> {
+        let list = |me: &Self| me.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).and_then(|e| e.get("captures").and_then(Value::as_array).cloned()).unwrap_or_default();
+        let Some(item) = list(self).into_iter().find(|x| x["id"].as_str() == Some(capture_id)) else { return Ok(()) };
+        let file = item["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")).unwrap_or("").to_string();
+        if item["uploaded"] == json!(true) && !file.is_empty() {
+            self.bot_client()?.delete_file(&crate::sync::file_key(meeting_id, &file)).await?;
+        }
+        if !file.is_empty() {
+            let _ = std::fs::remove_file(self.meeting_dir(meeting_id).join(&file));
+        }
+        let left: Vec<Value> = list(self).into_iter().filter(|x| x["id"].as_str() != Some(capture_id)).collect();
+        self.put_extra(meeting_id, "captures", Value::Array(left.clone()))?;
+        self.sink.emit("captures_changed", json!({"meetingId": meeting_id, "captures": left}));
+        self.sync_kick.notify_one();
+        Ok(())
     }
 
     /// キャプチャの画像の場所：手元にあればそのファイル、なければクラウドの期限つき URL

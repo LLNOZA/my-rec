@@ -311,6 +311,23 @@ async fn imports_transcripts_and_leaves_nothing_on_failure() {
     assert_eq!(c.list_meetings(None).unwrap().len(), 1);
 }
 
+/// 17.91 送ったキャプチャを消すと、クラウドの画像もなくなる
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_uploaded_capture_from_cloud() {
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
+    let m = c.create_meeting(Some("画像"), None).unwrap();
+    let item = c.add_capture_image(&m.id, "iVBORw0KGgoAAAAA", None, None).await.unwrap();
+    let caps = || c.get_meeting(&m.id).unwrap().extra.unwrap()["captures"].as_array().unwrap().clone();
+    assert!(wait_until(|| caps()[0]["uploaded"] == true, 10).await);
+    let stored = d.path().join("files/meetings").join(&m.id).join(item["file"].as_str().unwrap());
+    assert!(stored.exists(), "{stored:?}");
+    c.delete_capture(&m.id, item["id"].as_str().unwrap()).await.unwrap();
+    assert!(!stored.exists());
+    assert!(caps().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn names_meetings_left_with_the_default_title() {
     let d = tempfile::tempdir().unwrap();

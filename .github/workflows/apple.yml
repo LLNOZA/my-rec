@@ -1,0 +1,87 @@
+# Builds and tests the Mac app, its audio helper and the iPhone app on macOS. Runs only when they can be affected.
+name: Apple
+
+on:
+  pull_request:
+    paths: ["app/**", "ios/**", "server/src/**", ".github/workflows/apple.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: mac app (helper + core tests + build)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.13"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: mac-${{ hashFiles('app/Cargo.lock') }}
+      - run: npm ci --prefix server & npm ci --prefix app/ui & npm ci --prefix app & wait
+      - name: Build the audio helper
+        run: app/helper/build.sh
+      - name: Core tests with the real helper
+        working-directory: app
+        run: cargo test -p myrec-core
+      - name: Build the app
+        working-directory: app
+        run: npx tauri build --bundles app
+      - name: The app starts and keeps running
+        run: |
+          app/target/release/bundle/macos/myrec.app/Contents/MacOS/myrec > app.log 2>&1 &
+          PID=$!
+          sleep 20
+          kill -0 $PID || { cat app.log; exit 1; }
+          kill $PID
+
+  ios:
+    name: iPhone app (unit + UI tests)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.13"
+      - name: Start a local server (mock AI, bot and transcription)
+        working-directory: server
+        env:
+          DATABASE_PATH: ${{ runner.temp }}/s.sqlite
+          FILES_DIR: ${{ runner.temp }}/files
+          RECALL_MODE: mock
+          OPENAI_MOCK: "1"
+          LOGIN_PASSWORD: local-dev-pass
+          PORT: "8791"
+        run: |
+          npm ci
+          node --disable-warning=ExperimentalWarning src/main.ts > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 20); do node ../ios/seed-mock.mjs http://localhost:8791 local-dev-pass && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/server.log"; exit 1
+      - name: Test
+        working-directory: ios
+        env:
+          TEST_RUNNER_MYREC_SERVER: http://localhost:8791
+          TEST_RUNNER_MYREC_PASSWORD: local-dev-pass
+        run: |
+          DEVICE=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone [^(]*[^( ]\) (.*/\1/p' | head -1)
+          echo "$DEVICE"
+          set -o pipefail
+          xcodebuild -project myrec.xcodeproj -scheme myrec -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGNING_ALLOWED=NO test | grep -E "error:|warning: .*(myrec/|myrecTests/)|Test Case|failed|passed|\*\*"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-result
+          path: ${{ runner.temp }}/ios.xcresult
+          retention-days: 7

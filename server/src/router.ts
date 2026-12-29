@@ -1009,6 +1009,13 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       return new Response(null, { status: size === null ? 404 : 200, headers: size === null ? {} : { "Content-Length": String(size) } });
     }
     if (method === "GET") return serveFile(req, d.files, key, "no-store");
+    // 17.91 撮った画像だけは 1 枚ずつ消せる。録音・録画は会議ごと消す。
+    // 会議の文書より先に画像が届いているあいだも、置ける人（上の PUT と同じ）は消せる
+    if (method === "DELETE") {
+      if (!/^meetings\/[^/]+\/cap-/.test(key)) throw new HttpError(403, "forbidden", "このファイルは消せません");
+      await d.files.delete(key);
+      return json(200, { ok: true });
+    }
     throw new HttpError(405, "method_not_allowed", "使えないメソッドです");
   }
 

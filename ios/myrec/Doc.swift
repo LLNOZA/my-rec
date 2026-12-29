@@ -21,8 +21,6 @@ struct SummaryLine: Identifiable, Equatable {
     var text: String
     var ms: Int?
     var who: String?
-    /// 17.85 済みの「次にやること」
-    var done = false
 }
 
 /// myrec が作った要約（CONTRACTS.md 15章）
@@ -33,6 +31,8 @@ struct MeetingSummary: Equatable {
     var todos: [SummaryLine]
     var generatedAt: Date?
     var truncated: Bool
+    /// 17.85 宿題だけを手で書いた入れ物。要約があるとは数えない
+    var manual: Bool
 
     init?(_ j: JSON) {
         guard let o = j["overview"].string else { return nil }
@@ -40,7 +40,7 @@ struct MeetingSummary: Equatable {
             a.enumerated().compactMap { i, x in
                 guard let t = x["text"].string else { return nil }
                 let who = [x["owner"].string, x["due"].string].compactMap { $0 }.joined(separator: "・")
-                return SummaryLine(id: i, text: t, ms: x["ms"].int, who: who.isEmpty ? nil : who, done: x["done"].bool ?? false)
+                return SummaryLine(id: i, text: t, ms: x["ms"].int, who: who.isEmpty ? nil : who)
             }
         }
         overview = o
@@ -49,6 +49,7 @@ struct MeetingSummary: Equatable {
         todos = lines(j["todos"].array)
         generatedAt = parseIso(j["generatedAt"].string)
         truncated = j["truncated"].bool ?? false
+        manual = j["manual"].bool ?? false
     }
 }
 
@@ -112,7 +113,7 @@ struct MeetingDoc: Equatable {
     }
 
     /// 要約：myrec が作ったもの（時刻つき）があればそれ、なければ文だけの要約
-    var summary: MeetingSummary? { MeetingSummary(json["summaryData"]) }
+    var summary: MeetingSummary? { MeetingSummary(json["summaryData"]).flatMap { $0.manual ? nil : $0 } }
     var summaryText: String? { json["summary"].string }
     var notes: String? { json["notes"].string.flatMap { $0.isEmpty ? nil : $0 } }
     var highlights: [Highlight] {

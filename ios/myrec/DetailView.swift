@@ -57,6 +57,8 @@ struct DetailView: View {
 
             summarySection(m, hasUtterances: !utts.isEmpty, live: live)
             MinutesSection(m: m)
+            if !live { TodoSection(id: id, m: m, jump: audio ? { jump($0) } : nil) }
+            MemoSection(id: id, m: m)
             CapturesSection(id: id, m: m)
             PrepSection(id: id, m: m)
             MeetingLinksSection(id: id)
@@ -147,11 +149,11 @@ struct DetailView: View {
         player.seek(toMs: ms, load: { try await model.playbackURL(id) })
     }
 
-    private func timeRow(_ ms: Int?, _ text: String, _ who: String?, done: Bool = false) -> some View {
+    private func timeRow(_ ms: Int?, _ text: String, _ who: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(ms.map(clock) ?? "—").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(done ? "✓ \(text)" : text).strikethrough(done).foregroundStyle(done ? .secondary : .primary).multilineTextAlignment(.leading)
+                Text(text).multilineTextAlignment(.leading)
                 if let who { Text(who).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 0)
@@ -163,14 +165,13 @@ struct DetailView: View {
         let busy = model.summarizing.contains(id)
         Section {
             if let s = m.summary {
-                // 宿題だけを手で書いた会議（17.85）は概要が空なので、前からある要約の文を出す
-                if let t = s.overview.isEmpty ? m.summaryText : s.overview, !t.isEmpty { Text(t) }
-                ForEach([("決まったこと", s.decisions), ("課題", s.issues), ("次にやること", s.todos)], id: \.0) { label, items in
+                Text(s.overview)
+                ForEach([("決まったこと", s.decisions), ("課題", s.issues)], id: \.0) { label, items in
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(label).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                             ForEach(items) { it in
-                                Button { if let ms = it.ms { jump(ms) } } label: { timeRow(it.ms, it.text, it.who, done: it.done) }.buttonStyle(.plain)
+                                Button { if let ms = it.ms { jump(ms) } } label: { timeRow(it.ms, it.text, it.who) }.buttonStyle(.plain)
                             }
                         }
                     }

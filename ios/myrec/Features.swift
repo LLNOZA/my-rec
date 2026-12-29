@@ -124,25 +124,48 @@ extension AppModel {
 
     // ---------------------------------------------------------------- 会議に質問する（17.6）
 
-    func askMeeting(_ id: String, question q: String) async throws {
-        guard let api, let d = doc(id) else { throw AppError(message: "ログインしてください") }
-        let history = d.json["qa"].array.map { JSON.obj(["q": $0["q"], "a": $0["a"]]) }
-        let body: JSON = .obj([
+    private func ask(_ d: MeetingDoc, _ question: String, memo: Bool) async throws -> (answer: String, model: JSON) {
+        guard let api else { throw AppError(message: "ログインしてください") }
+        var body: JSON = .obj([
             "title": .str(d.title), "language": .str(language), "startedAt": d.json["meeting"]["startedAt"], "tzOffsetMin": .num(Double(tzOffsetMin)),
             "utterances": .arr(d.visibleUtterances.filter { !$0.text.isEmpty }.map { u in
                 .obj(["ms": .num(Double(u.startMs)), "speaker": .str(u.speakerLabel), "text": .str(u.text)])
             }),
             "participants": d.json["participants"].isNull ? .arr([]) : d.json["participants"],
             "organizer": d.json["organizer"], "notes": aiNotes(d.json), "prepFiles": aiPrepFiles(d.json), "summary": d.json["summary"],
-            "question": .str(q), "history": .arr(history),
+            "question": .str(question), "history": .arr(memo ? [] : d.json["qa"].array.map { .obj(["q": $0["q"], "a": $0["a"]]) }),
         ])
+        if memo { body["memo"] = .bool(true) }
         let r = try await api.send("POST", "/v1/ask", json: body, timeout: 180)
-        let item: JSON = .obj(["id": .str(ulid(now: Date())), "q": .str(q), "a": .str((r["answer"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)), "at": .str(nowIso()), "model": r["model"]])
+        return ((r["answer"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines), r["model"])
+    }
+
+    func askMeeting(_ id: String, question q: String) async throws {
+        guard let d = doc(id) else { throw AppError(message: "会議が見つかりません") }
+        let r = try await ask(d, q, memo: false)
+        let item: JSON = .obj(["id": .str(ulid(now: Date())), "q": .str(q), "a": .str(r.answer), "at": .str(nowIso()), "model": r.model])
         mutate(id, pushAfter: 0.3) { m in
             var a = m.json["qa"].array
             a.append(item)
             m.json["qa"] = .arr(a)
         }
+    }
+
+    /// 17.88 メモの下書きを書かせる（Markdown）。質問の記録には残さない
+    func draftMemo(_ id: String, _ instruction: String) async throws -> String {
+        guard let d = doc(id) else { throw AppError(message: "会議が見つかりません") }
+        let t = try await ask(d, instruction, memo: true).answer
+        if t.isEmpty { throw AppError(message: "メモを書けませんでした。もう一度試してください") }
+        return t
+    }
+
+    func setNotes(_ id: String, _ text: String) { mutate(id, pushAfter: 1.5) { $0.json["notes"] = .str(text) } }
+
+    /// 17.91 画像を 1 枚消す。クラウドから消せたときだけ、一覧から外す
+    func deleteCapture(_ id: String, file: String) async throws {
+        guard let api else { throw AppError(message: "ログインしてください") }
+        _ = try await api.send("DELETE", "/v1/files/meetings/\(id)/\(file)")
+        mutate(id, pushAfter: 0.3) { m in m.json["captures"] = .arr(m.json["captures"].array.filter { $0["file"].string != file }) }
     }
 
     // ---------------------------------------------------------------- 前提・議題（17.15）

@@ -278,6 +278,13 @@ impl BotClient {
         Ok(())
     }
 
+    /// 17.91 置き場の画像を消す
+    pub async fn delete_file(&self, key: &str) -> Result<()> {
+        let r = self.http.delete(format!("{}/v1/files/{key}", self.base)).bearer_auth(&self.token).timeout(Duration::from_secs(30)).send().await?;
+        Self::check(r).await?;
+        Ok(())
+    }
+
     /// AI の窓口（/v1/issues・/v1/minutes など）に JSON を送り、答えを返す
     /// 17.17 Google カレンダーの窓口など：決まった形の JSON を読み書きする。失敗はサーバーの文をそのまま返す
     pub async fn call_json(&self, method: reqwest::Method, path: &str, body: Option<&serde_json::Value>, secs: u64) -> Result<serde_json::Value> {

@@ -339,6 +339,8 @@ export const api = {
   undoTermFixes: (meetingId: string, batch?: string) => call<number>("undo_term_fixes", { meetingId, batch }),
   addCaptureImage: (meetingId: string, data: string, width?: number, height?: number) => call<CaptureItem>("add_capture_image", { meetingId, data, width, height }),
   /** 画像の場所：Mac の手元なら path（audioSrc で表示）、なければ url */
+  /** 17.91 画像を 1 枚消す（ほかの端末からも消える） */
+  deleteCapture: (meetingId: string, captureId: string) => call<void>("delete_capture", { meetingId, captureId }),
   captureSrc: (meetingId: string, file: string) => call<{ path?: string; url?: string } | null>("capture_src", { meetingId, file }),
   /** Mac：取り込むブラウザを選ぶ（録音中ならその場で切り替える） */
   currentAudioTarget: () => call<string | null>("current_audio_target"),
