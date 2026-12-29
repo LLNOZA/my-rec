@@ -3431,6 +3431,10 @@ impl Core {
     /// 新しい版を初めて開いたとき、マイクが許可されていなければ、古い版に結びついた許可を消して求め直す。
     /// （アドホック署名だった版から入れ直すと、システム設定でオンにしても効かないことがあるため）
     pub async fn fix_permissions_after_update(self: &Arc<Self>, build_id: &str) {
+        // 試しに動かすとき（17.92）と試験では、ふだん使っているアプリの許可に触らない
+        if !self.secrets.is_keychain() {
+            return;
+        }
         let mark = self.data_dir.join("last-helper-build");
         let last = std::fs::read_to_string(&mark).unwrap_or_default();
         if last.trim() == build_id {

@@ -40,11 +40,14 @@ jobs:
         run: npx tauri build --bundles app
       - name: The app starts and keeps running
         run: |
+          export MYREC_DATA_DIR="$RUNNER_TEMP/myrec-trial"
           app/target/release/bundle/macos/myrec.app/Contents/MacOS/myrec > app.log 2>&1 &
           PID=$!
           sleep 20
           kill -0 $PID || { cat app.log; exit 1; }
           kill $PID
+          test -f "$MYREC_DATA_DIR/myrec.db"
+          test ! -e "$HOME/Library/Application Support/jp.myrec.desktop/myrec.db"
 
   ios:
     name: iPhone app (unit + UI tests)

@@ -923,6 +923,11 @@ fn helper_path(app: &AppHandle) -> Option<PathBuf> {
     dev.exists().then_some(dev)
 }
 
+/// 17.92 試しに動かすときの置き場（環境変数 MYREC_DATA_DIR）。ふだん使っているアプリの会議・ログイン・自動起動に触らずに動かす
+fn trial_dir() -> Option<PathBuf> {
+    std::env::var_os("MYREC_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
 const LAUNCH_AGENT: &str = "jp.myrec.desktop";
 
 fn launch_agent_path() -> Option<PathBuf> {
@@ -936,6 +941,9 @@ fn xml_escape(s: &str) -> String {
 /// ログイン時の自動起動：LaunchAgent を置く／消す。アプリの場所が変わっていたら書き直す。
 /// ディスクイメージから直接開いたとき（場所が毎回変わる）と開発中のビルドでは置かない
 fn apply_launch_at_login(enabled: bool) {
+    if trial_dir().is_some() {
+        return;
+    }
     let Some(plist) = launch_agent_path() else { return };
     if !enabled {
         if plist.exists() {
@@ -1018,8 +1026,18 @@ fn main() {
         )
         .setup(|app| {
             let handle = app.handle().clone();
-            let data_dir = app.path().app_data_dir()?;
-            if let Some(d) = myrec_core::applog::default_dir() {
+            let trial = trial_dir();
+            let data_dir = match &trial {
+                Some(d) => {
+                    std::fs::create_dir_all(d)?;
+                    // 録音・画像を画面から読めるように（ふだんの置き場は tauri.conf.json の assetProtocol にある）
+                    app.asset_protocol_scope().allow_directory(d, true)?;
+                    d.clone()
+                }
+                None => app.path().app_data_dir()?,
+            };
+            let secrets = trial.as_ref().map_or_else(Secrets::keychain, |d| Secrets::files(d.join("secrets")));
+            if let Some(d) = trial.map(|d| d.join("logs")).or_else(myrec_core::applog::default_dir) {
                 myrec_core::applog::init(&d);
             }
             let helper = helper_path(&handle);
@@ -1027,7 +1045,7 @@ fn main() {
                 eprintln!("myrec-helper が見つかりません（Mac 内蔵の音声認識と音声の取得は使えません）");
             }
             let core = tauri::async_runtime::block_on(Core::start(
-                CoreConfig { data_dir, helper_exe: helper, secrets: Secrets::keychain(), detector: default_detector, vad: VadConfig::default() },
+                CoreConfig { data_dir, helper_exe: helper, secrets, detector: default_detector, vad: VadConfig::default() },
                 Arc::new(TauriSink { app: handle.clone() }),
             ))?;
             app.manage(core.clone());

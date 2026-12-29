@@ -26,6 +26,12 @@ cd app && npm install && npm --prefix ui install
 cd app && helper/build.sh && npx tauri dev
 ```
 
+ふだん使っている myrec と分けて試すとき（CONTRACTS.md 17.92）：
+
+```bash
+cd app && helper/build.sh && MYREC_DATA_DIR=/tmp/myrec-trial npx tauri dev
+```
+
 配布用（`target/release/bundle/macos/myrec.app`）：
 
 ```bash
