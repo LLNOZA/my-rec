@@ -27,7 +27,7 @@ export interface IssuesState {
 export interface Minutes {
   purpose: string;
   decisions: { text: string; at: string }[];
-  todos: { text: string; owner: string; due: string }[];
+  todos: { text: string; owner: string; due: string; done?: boolean; touched?: boolean }[];
   topics: { title: string; status: IssueStatus; body: string }[];
   pending: string[];
   next: string;
@@ -287,11 +287,15 @@ const STATUS_JA: Record<IssueStatus, string> = { decided: "決定", discussing: 
 
 /** コピー・書き出し用の文（Markdown） */
 export function minutesText(m: Minutes, title: string, when: string): string {
-  const out: string[] = [`# ${title || "議事メモ"}`];
-  if (when) out.push(when);
+  return minutesTextUnder(`# ${title || "議事メモ"}${when ? `\n${when}` : ""}`, m);
+}
+
+/** 頭の行（題名・日時）はそのままで、中身から文を作り直す。app/ui/src/digest.ts の minutesMarkdown と同じ形 */
+export function minutesTextUnder(head: string, m: Minutes): string {
+  const out: string[] = [head.split(/\n+(?=## )/)[0]];
   if (m.purpose) out.push(`\n## 目的\n${m.purpose}`);
   if (m.decisions.length) out.push(`\n## 決定事項\n${m.decisions.map((d, i) => `${i + 1}. ${d.text}${d.at ? `（${d.at}）` : ""}`).join("\n")}`);
-  if (m.todos.length) out.push(`\n## 宿題\n${m.todos.map((t) => `- [ ] ${t.text}${t.owner ? `（${t.owner}${t.due ? `・${t.due}` : ""}）` : t.due ? `（${t.due}）` : ""}`).join("\n")}`);
+  if (m.todos.length) out.push(`\n## 宿題\n${m.todos.map((t) => `- [${t.done ? "x" : " "}] ${t.text}${t.owner ? `（${t.owner}${t.due ? `・${t.due}` : ""}）` : t.due ? `（${t.due}）` : ""}`).join("\n")}`);
   if (m.topics.length) out.push(`\n## 論点ごとの議論\n${m.topics.map((t, i) => `### ${i + 1}. ${t.title}【${STATUS_JA[t.status]}】\n${t.body}`).join("\n\n")}`);
   if (m.pending.length) out.push(`\n## 保留・次回\n${m.pending.map((p) => `- ${p}`).join("\n")}`);
   if (m.next) out.push(`\n## 次回\n${m.next}`);

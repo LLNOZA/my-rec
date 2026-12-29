@@ -20,8 +20,9 @@ export function MeetingScreen({ id }: { id: string }) {
     let sequence = 0;
     let loaded = false;
     let timer: ReturnType<typeof setTimeout>;
-    setDetail(null);
-    setLiveHere(null);
+    // 読み直し（参加者の保存・要約など）では、いまの画面を出したまま中身だけ入れ替える。
+    // 空にすると画面ごと作り直しになり、再生・スクロール・書きかけが失われる
+    setDetail((d) => (d?.meeting.id === id ? d : null));
     setError(null);
     let notifiedRun: TranscriptionRun | null = null;
     let remaining = 0;
@@ -75,7 +76,8 @@ export function MeetingScreen({ id }: { id: string }) {
     return () => { alive = false; clearTimeout(timer); uns.forEach((un) => un()); };
   }, [id, reload]);
 
-  if (error) {
+  // 読み直しに失敗しても、出ている画面は消さない
+  if (error && !detail) {
     return (
       <main className="main-scroll">
         <div className="page">

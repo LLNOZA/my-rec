@@ -814,8 +814,8 @@ async fn ask_all(core: State<'_, Arc<Core>>, question: String, history: Value) -
 }
 
 #[tauri::command]
-async fn ask_meeting(core: State<'_, Arc<Core>>, meeting_id: String, question: String) -> R<Value> {
-    core.inner().ask_meeting(&meeting_id, &question).await.map_err(e)
+async fn ask_meeting(core: State<'_, Arc<Core>>, meeting_id: String, question: String, memo: Option<bool>) -> R<Value> {
+    core.inner().ask_meeting(&meeting_id, &question, memo.unwrap_or(false)).await.map_err(e)
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ async function load(file) {
   return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 }
 const { notesToDoc, docToNotes, parseInline, serializeInline, inlineToText } = await load("notesMarkdown");
-const { NotesSaver, notesSaver } = await load("notesSaver");
+const { NotesSaver, notesSaver, appendNote } = await load("notesSaver");
 const again = (md) => docToNotes(notesToDoc(md));
 
 test("昔のメモ（書式なし）は、1 文字も変わらない", () => {
@@ -167,4 +167,22 @@ test("保存：画面が変わっても、保存し終えていない文を引�
   assert.equal(notesSaver("m1", "前", w).value, "打ちかけ");
   await a.flush();
   assert.equal(notesSaver("m1", "新しい", w).value, "新しい");
+});
+
+test("AI の下書きを末尾に足し、足した所だけを戻せる", () => {
+  const w = async () => {};
+  assert.equal(appendNote("ai-none", "x"), null); // メモの欄を出していない
+  const s = notesSaver("ai-1", "自分のメモ\n", w);
+  const off = s.subscribe(() => {});
+  const undo = appendNote("ai-1", "## まとめ\n- a\n");
+  assert.equal(s.value, "自分のメモ\n\n## まとめ\n- a");
+  undo();
+  assert.equal(s.value, "自分のメモ\n");
+  const undo2 = appendNote("ai-1", "- b");
+  s.edit(`${s.value}\n\n続き`);
+  undo2();
+  assert.equal(s.value, "自分のメモ\n\n続き");
+  assert.equal(appendNote("ai-1", "  "), null);
+  s.flush();
+  off();
 });

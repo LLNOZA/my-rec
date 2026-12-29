@@ -214,7 +214,7 @@ export const api = {
   relaunchApp: () => call<void>("relaunch_app"),
   openPrivacy: (pane: "mic" | "speech" | "audio" | "calendar") => call<void>("open_privacy", { pane }),
   /** 会議のメモ・印を保存する（同期で他の端末にも届く） */
-  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent" | "assistMode", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
+  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent" | "assistMode" | "summary" | "summaryData" | "minutes", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
   /** 17.2：話者名を直す。from は今の話者名（名前のない発言なら null）、to が空なら名前を外す。直した発言の数を返す */
   renameSpeaker: (meetingId: string, speaker: Speaker, from: string | null, to: string) => call<number>("rename_speaker", { meetingId, speaker, from, to }),
   /** 15章：要約を作る（字幕を Claude に送る）。できた要約は会議に保存される */
@@ -223,6 +223,8 @@ export const api = {
   nameMeeting: (meetingId: string) => call<string | null>("name_meeting", { meetingId }),
   /** 17.6：会議について Claude に質問する。答えは会議の extra.qa にも残る */
   askMeeting: (meetingId: string, question: string) => call<QaItem>("ask_meeting", { meetingId, question }),
+  /** 17.88 字幕・要約をもとに、メモに入れる文（Markdown）を書かせる。質問の記録には残らない */
+  draftMemo: (meetingId: string, instruction: string) => call<QaItem>("ask_meeting", { meetingId, question: instruction, memo: true }).then((r) => r.a),
   /** 17.12：すべての会議について Claude に質問する（クラウドに同期した会議から） */
   askAll: (question: string, history: { q: string; a: string }[]) => call<AskAllAnswer>("ask_all", { question, history }),
   /** 17.10：議事メモの共有リンク（ログインなしで読むだけ） */

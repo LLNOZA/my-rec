@@ -11,7 +11,7 @@ import { copyConsent, useConsent } from "../components/Consent";
 import { AskClaude } from "../components/AskClaude";
 import { SpeechmaticsSwitch, useSpeechmaticsPartials } from "../components/Speechmatics";
 import { BrowserPicker } from "../components/BrowserPicker";
-import { MemoEditor, NotesState, useMeetingNotes } from "../components/MemoNotes";
+import { MemoAI, MemoEditor, NotesState, putIntoMemo, useMeetingNotes } from "../components/MemoNotes";
 import { CaptureControls, CaptureImage, imageFromTransfer, pasteCapture, useCaptures } from "../components/Capture";
 import { IssuesPanel } from "../components/Issues";
 import { ASSIST_MODE, AssistPanel } from "../components/Assist";
@@ -410,6 +410,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         <div className="live-memo">
           {!remote && <LiveEventLinks link={initial.extra?.calendarEvent} />}
           {!issueMode && !assistMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+          <MemoAI meetingId={mid} live />
           <MemoEditor
             value={notes.value}
             onChange={(v) => notes.edit(v)}
@@ -475,7 +476,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       title: "AI に聞く",
       body: (
         <div className="live-ask">
-          <AskClaude meetingId={mid} initial={initial.extra?.qa ?? []} live start={start} />
+          <AskClaude meetingId={mid} initial={initial.extra?.qa ?? []} live start={start} onMemo={(t) => putIntoMemo(mid, t)} />
         </div>
       ),
     },

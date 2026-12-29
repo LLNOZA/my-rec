@@ -22,14 +22,14 @@ export const MCP_WRITE_SCHEMA = `
     CREATE INDEX IF NOT EXISTS mcp_writes_user ON mcp_writes(user_id, at);
 `;
 
-const NOTE_MAX = 4000;
+const NOTE_MAX = 20_000;
 
 export const WRITE_TOOLS = [
   {
     name: "add_meeting_note",
     title: "会議にメモを足す",
     description:
-      "myrec の会議（list_meetings の id）のメモの末尾に文を足す。前のメモは消さない。足した文の頭には「AI より」と日時が付く。myrec の Mac・ブラウザ・iPhone に同期される。",
+      "myrec の会議（list_meetings の id）のメモの末尾に文を足す。前のメモは消さない。Markdown で書くと、見出し（## ）・箇条書き（- ）・チェック（- [ ] ）・**太字**・[文字](URL) が、そのままの見た目で入る。足した文の頭には「AI より」と日時が付く。myrec の Mac・ブラウザ・iPhone に同期される。",
     inputSchema: {
       type: "object",
       properties: {
@@ -201,12 +201,13 @@ export function callWriteTool(c: WriteCtx, name: string, args: Json) {
       const id = str("id").trim();
       const add = str("text").trim().slice(0, NOTE_MAX);
       if (!id || !add) return toolError("id と text を入れてください");
-      const stamp = c.nowIso.slice(0, 16).replace("T", " ");
+      // 日本の時刻で書く（ほかの所の既定と同じ +9 時間）
+      const stamp = new Date(Date.parse(c.nowIso) + 9 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
       let title = "";
       let tooBig = false;
       const ok = c.editDoc(id, (doc) => {
         const cur = typeof doc.notes === "string" ? doc.notes : "";
-        const next = `${cur}${cur.trim() ? "\n\n" : ""}（AI より ${stamp} UTC）\n${add}`;
+        const next = `${cur}${cur.trim() ? "\n\n" : ""}（AI より ${stamp}）\n${add}`;
         const m = doc.meeting as { title?: string } | undefined;
         title = m?.title ?? "";
         doc.notes = next;

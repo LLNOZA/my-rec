@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import type { MeetingExtra } from "../types";
+import { todoLine } from "../digest";
 import { inlineToText } from "../notesMarkdown";
 import { toast } from "./Toast";
 import { Pop } from "./usePopup";
@@ -14,7 +15,7 @@ export function shareText(title: string, startedAt: string, extra: MeetingExtra)
   if (s) {
     const sec = (h: string, items: { text: string; owner?: string | null; due?: string | null }[]) =>
       items.length ? `\n## ${h}\n${items.map((x) => `- ${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : ""}`).join("\n")}` : "";
-    return [`# ${title}`, when, s.overview ? `\n## 概要\n${s.overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), sec("次にやること", s.todos)].filter(Boolean).join("\n");
+    return [`# ${title}`, when, s.overview ? `\n## 概要\n${s.overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), s.todos.length ? `\n## 次にやること\n${s.todos.map(todoLine).join("\n")}` : ""].filter(Boolean).join("\n");
   }
   if (extra.summary?.trim()) return `# ${title}\n${when}\n\n${extra.summary}`;
   if (extra.notes?.trim()) return `# ${title}\n${when}\n\n## メモ\n${extra.notes}`;

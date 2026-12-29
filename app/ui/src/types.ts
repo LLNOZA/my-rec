@@ -16,6 +16,8 @@ export interface MeetingSummary {
   /** 9章：録画（動画）がある */
   hasVideo?: boolean;
   hasSummary?: boolean;
+  /** 17.89 撮った・貼った画像の枚数 */
+  captureCount?: number;
   /** 9章：相手（参加者の名前） */
   people?: string | null;
   /** 参加者のメールアドレス（「、」区切り） */
@@ -137,7 +139,7 @@ export interface IssuesState {
 export interface MinutesData {
   purpose: string;
   decisions: { text: string; at: string }[];
-  todos: { text: string; owner: string; due: string }[];
+  todos: { text: string; owner: string; due: string; done?: boolean; touched?: boolean }[];
   topics: { title: string; status: IssueStatus; body: string }[];
   pending: string[];
   next: string;
@@ -147,6 +149,8 @@ export interface MinutesDoc {
   text: string;
   generatedAt: string;
   model?: string | null;
+  /** 17.85 利用者が文を直した（作り直す前に確かめる） */
+  edited?: boolean;
 }
 
 /** 17.8：会議中に撮った画面（字幕の流れの中に挟む） */
@@ -265,9 +269,12 @@ export interface SummaryData {
   overview: string;
   decisions: SummaryItem[];
   issues: SummaryItem[];
-  todos: (SummaryItem & { owner: string | null; due: string | null })[];
+  todos: (SummaryItem & { owner: string | null; due: string | null; done?: boolean; touched?: boolean })[];
   generatedAt: string;
   model: string;
+  edited?: boolean;
+  /** 17.85 AI の要約はまだで、次にやることだけを自分で書いた */
+  manual?: boolean;
   truncated?: boolean;
 }
 

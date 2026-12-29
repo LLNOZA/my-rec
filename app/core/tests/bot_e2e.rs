@@ -249,19 +249,33 @@ async fn ask_claude_against_mock_server() {
     let (_srv, url, token) = start_server(d.path());
     let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
     let m = c.create_meeting(None, None).unwrap();
-    assert!(c.ask_meeting(&m.id, "  ").await.unwrap_err().to_string().contains("質問"));
+    assert!(c.ask_meeting(&m.id, "  ", false).await.unwrap_err().to_string().contains("質問"));
     let u = Utterance {
         id: "Q1".into(), meeting_id: m.id.clone(), speaker: Speaker::parse("browser"), start_ms: 65_000, end_ms: 68_000,
         text: "見積もりは来週お送りします。".into(), engine: "mac".into(), finalized_at: "2026-11-30T00:00:00.000Z".into(), revision: 0, hidden: false,
     };
     c.db.upsert_utterance(&u, None).unwrap();
-    let a = c.ask_meeting(&m.id, "見積もりはいつ？").await.unwrap();
+    let a = c.ask_meeting(&m.id, "見積もりはいつ？", false).await.unwrap();
     assert_eq!(a["q"], "見積もりはいつ？");
     assert!(a["a"].as_str().unwrap().contains("見積もりは来週"), "{a}");
-    c.ask_meeting(&m.id, "ほかには？").await.unwrap();
+    c.ask_meeting(&m.id, "ほかには？", false).await.unwrap();
     let qa = c.get_meeting(&m.id).unwrap().extra.unwrap()["qa"].as_array().unwrap().clone();
     assert_eq!(qa.len(), 2);
     assert_eq!(qa[1]["q"], "ほかには？");
+    // 17.88 メモの下書きは、質問の記録に残さない
+    let memo = c.ask_meeting(&m.id, "まとめる", true).await.unwrap();
+    assert!(memo["a"].as_str().unwrap().contains("- [ ] まとめる"), "{memo}");
+    assert_eq!(c.get_meeting(&m.id).unwrap().extra.unwrap()["qa"].as_array().unwrap().len(), 2);
+    // 17.85 利用者が触った「次にやること」は、要約を作り直しても残る
+    let todos = serde_json::json!([{"text": "自分で足した宿題", "owner": null, "due": null, "ms": null, "done": true, "touched": true}]);
+    c.set_meeting_extra(&m.id, "summaryData", serde_json::json!({"v": 1, "overview": "", "decisions": [], "issues": [], "todos": todos, "manual": true})).unwrap();
+    let listed = |id: &str| c.list_meetings(None).unwrap().into_iter().find(|x| x.id == id).unwrap();
+    assert!(!listed(&m.id).has_summary);
+    let s = c.summarize_meeting(&m.id).await.unwrap();
+    assert_eq!(s["todos"][0]["text"], "自分で足した宿題");
+    assert_eq!(s["todos"][0]["done"], true);
+    assert!(listed(&m.id).has_summary);
+    assert!(c.set_meeting_extra(&m.id, "video", serde_json::json!({})).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

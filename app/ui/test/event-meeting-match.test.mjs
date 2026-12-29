@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { matchEventMeetings } from '../src/eventMeetingMatch.ts';
+import { findLinkedEvent, matchEventMeetings } from '../src/eventMeetingMatch.ts';
 const event = (extra = {}) => ({ id: 'event', calendarId: 'cal', uid: 'series', recurring: true, title: 'Review', start: '2026-12-12T01:00:00Z', end: '2026-12-12T02:00:00Z', url: 'https://example.invalid/meeting', ...extra });
 const meeting = (extra = {}) => ({ id: 'row', meetingId: 'recording', title: 'Review', start: '2026-12-12T01:01:00Z', ...extra });
 test('series UID alone never links a different occurrence', () => {
@@ -36,4 +36,15 @@ test('legacy recurring ID links use the recording occurrence, never another week
  assert.equal(matchEventMeetings([m], [e]).get(e), m);
  const next = event({ start: '2026-12-19T01:00:00Z', end: '2026-12-19T02:00:00Z' });
  assert.equal(matchEventMeetings([m], [next]).size, 0);
+});
+test('findLinkedEvent: only the same occurrence of a series; a moved single event is still found', () => {
+ const a = event(), b = event({ start: '2026-12-13T01:00:00Z', end: '2026-12-13T02:00:00Z' });
+ assert.equal(findLinkedEvent([b, a], { uid: 'series', start: a.start }), a);
+ assert.equal(findLinkedEvent([b], { uid: 'series', start: a.start }), null);
+ const one = event({ id: 'one', uid: 'one', recurring: false, start: '2026-12-12T05:00:00Z' });
+ assert.equal(findLinkedEvent([a, one], { id: 'one', start: a.start }), one);
+ assert.equal(findLinkedEvent([a], { uid: 'series', start: a.start, detached: true }), null);
+ const copy = event({ calendarId: 'mine' });
+ assert.equal(findLinkedEvent([a, copy], { uid: 'series', start: a.start, calendarId: 'mine' }), copy);
+ assert.equal(findLinkedEvent([a], { start: a.start }), null);
 });

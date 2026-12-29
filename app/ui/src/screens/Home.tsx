@@ -571,6 +571,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
                           {show("badges") && m.hasTranscript && <span className="badge badge-tag">字幕</span>}
                           {show("badges") && m.hasVideo && <span className="badge badge-tag">録画</span>}
                           {show("badges") && m.hasRecording && <span className="badge badge-tag">録音</span>}
+                          {show("badges") && !!m.captureCount && <span className="badge badge-tag">画像 {m.captureCount}</span>}
                           {show("badges") && m.hasSummary && <span className="badge badge-tag">要約</span>}
                         </span>
                         <span className="history-dur">{show("duration") && m.durationMin != null ? `${m.durationMin}分` : ""}</span>

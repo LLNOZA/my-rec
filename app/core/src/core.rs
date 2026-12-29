@@ -1529,6 +1529,7 @@ impl Core {
             "notes": ai_notes(&extra),
             "prepFiles": prep::ai_prep_files(&extra),
             "highlights": extra.get("highlights").cloned().unwrap_or(json!([])),
+            "keepTodos": extra["summaryData"]["todos"],
         });
         let v = c.summarize(&body).await?;
         let summary = v.get("summary").cloned().context("サーバーの応答に要約がありません")?;
@@ -2047,6 +2048,8 @@ impl Core {
             "notes": ai_notes(&extra),
             "prepFiles": prep::ai_prep_files(&extra),
             "previous": extra.get("issues").cloned().unwrap_or(Value::Null),
+            // 17.85 利用者が触った「次にやること」は、作り直しても残す（選ぶのはサーバー）
+            "keepTodos": extra.pointer("/minutes/data/todos").or_else(|| extra.pointer("/summaryData/todos")),
         });
         Ok((body, n))
     }
@@ -2231,7 +2234,8 @@ impl Core {
         c.ask_all(&json!({"question": q, "history": history, "tzOffsetMin": tz})).await
     }
 
-    pub async fn ask_meeting(self: &Arc<Self>, id: &str, question: &str) -> Result<Value> {
+    /// memo（17.88）：答えは利用者のメモに入れる下書き。質問の記録（qa）には残さない
+    pub async fn ask_meeting(self: &Arc<Self>, id: &str, question: &str, memo: bool) -> Result<Value> {
         let q = question.trim();
         if q.is_empty() {
             bail!("質問を入れてください");
@@ -2248,7 +2252,7 @@ impl Core {
             })
             .collect();
         let extra = d.extra.clone().unwrap_or(json!({}));
-        let history: Vec<Value> = extra.get("qa").and_then(Value::as_array).map(|a| a.iter().map(|x| json!({"q": x["q"], "a": x["a"]})).collect()).unwrap_or_default();
+        let history: Vec<Value> = extra.get("qa").filter(|_| !memo).and_then(Value::as_array).map(|a| a.iter().map(|x| json!({"q": x["q"], "a": x["a"]})).collect()).unwrap_or_default();
         let body = json!({
             "title": d.meeting.title,
             "language": self.settings.read().unwrap().language,
@@ -2261,6 +2265,7 @@ impl Core {
             "prepFiles": prep::ai_prep_files(&extra),
             "summary": extra.get("summary").cloned().unwrap_or(Value::Null),
             "question": q,
+            "memo": memo,
             "history": history,
         });
         let v = c.ask(&body).await?;
@@ -2271,6 +2276,9 @@ impl Core {
             "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "model": v.get("model").cloned().unwrap_or(Value::Null),
         });
+        if memo {
+            return Ok(item);
+        }
         // 待っているあいだに増えた質問（別の画面・別の Mac）も残す
         let mut list = self.db.meeting_extra(id).ok().and_then(|(e, _)| e).and_then(|e| e.get("qa").and_then(Value::as_array).cloned()).unwrap_or_default();
         list.push(item.clone());
@@ -3143,9 +3151,9 @@ impl Core {
 
 // ---- 会議の追加情報（CONTRACTS.md 9章）----
 impl Core {
-    /// 自分で書く項目（メモ・印）。CRM などが足した項目は書き換えない
+    /// 自分で書く項目（メモ・印）と、利用者が直した要約・議事メモ（17.85）。CRM などが足した項目は書き換えない
     pub fn set_meeting_extra(&self, meeting_id: &str, key: &str, value: Value) -> Result<()> {
-        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants" | "assistMode") {
+        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants" | "assistMode" | "summary" | "summaryData" | "minutes") {
             bail!("この項目は書き換えられません");
         }
         self.put_extra(meeting_id, key, value)?;

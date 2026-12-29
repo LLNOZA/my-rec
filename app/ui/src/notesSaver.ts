@@ -91,6 +91,22 @@ export class NotesSaver {
 
 const open = new Map<string, NotesSaver>();
 
+/** 開いているメモの末尾に、まとまった文を足す（AI の下書き・答え）。足した分だけを戻す操作を返す。メモを開いていなければ null */
+export function appendNote(id: string, text: string): (() => void) | null {
+  const s = open.get(id);
+  const add = text.trim();
+  if (!s?.watched || !add) return null;
+  const before = s.value;
+  s.edit(before.trim() ? `${before.replace(/\s+$/, "")}\n\n${add}` : add);
+  const after = s.value;
+  return () => {
+    if (s.value === after) return s.edit(before);
+    // そのあとに書き足していたら、足した所だけを抜く
+    const i = s.value.lastIndexOf(add);
+    if (i >= 0) s.edit((s.value.slice(0, i).replace(/\s+$/, "") + s.value.slice(i + add.length)).replace(/^\n+/, ""));
+  };
+}
+
 /** 会議のメモの保存係。保存し終えていない分があれば、それを引き継ぐ */
 export function notesSaver(id: string, value: string, write: (v: string) => Promise<unknown>): NotesSaver {
   const cur = open.get(id);

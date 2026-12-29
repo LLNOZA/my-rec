@@ -175,7 +175,7 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     assert.equal(r.json.result.isError, false);
     const pulled = (await c.req("GET", `/v1/sync/pull?since=${seq0}`)).json.docs.find((d: any) => d.id === "m1");
     assert.ok(pulled, "新しい版として取れる");
-    assert.match(pulled.data.notes, /^最初のメモ\n\n（AI より .+ UTC）\n宿題：見積もりを送る$/);
+    assert.match(pulled.data.notes, /^最初のメモ\n\n（AI より \d{4}-\d\d-\d\d \d\d:\d\d）\n宿題：見積もりを送る$/);
     // ほかの人の会議には書けない
     assert.equal((await call(rw, "add_meeting_note", { id: "x1", text: "x" })).json.result.isError, true);
 

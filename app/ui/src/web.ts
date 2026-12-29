@@ -26,6 +26,7 @@ import type {
   Usage,
   Utterance, SummaryData, QaItem, IssuesState, MinutesDoc, CaptureItem, AssistComment, AssistDoc, AssistMode } from "./types";
 import { clock, fmtDateTime, speakerLabel, srtTime, summarySnippet, vttTime } from "./format";
+import { hasSummary } from "./digest";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 import { norm, terms } from "./searchText";
 
@@ -247,7 +248,8 @@ function summary(c: Cached): MeetingSummary {
     hasTranscript: c.doc.utterances.length > 0,
     hasRecording: !!c.doc.bot?.file || !!(c.doc.audio as MediaRef | undefined),
     hasVideo: !!(c.doc.video as MediaRef | undefined),
-    hasSummary: !!c.doc.summary || !!c.doc.summaryData || !!(c.doc.minutes as { text?: string } | undefined)?.text,
+    captureCount: Array.isArray(c.doc.captures) ? c.doc.captures.length : 0,
+    hasSummary: !!c.doc.summary || hasSummary(c.doc.summaryData as SummaryData | undefined) || !!(c.doc.minutes as { text?: string } | undefined)?.text,
     summaryText: summarySnippet(c.doc as never),
     calendarEvent: ((c.doc as Record<string, unknown>).calendarEvent as never) ?? null,
     people:
@@ -694,6 +696,8 @@ export function createWebBackend(): Backend {
         notes: aiNotes(doc),
       prepFiles: aiPrepFiles(doc),
         previous: doc.issues ?? null,
+        // 17.85 利用者が触った「次にやること」は、作り直しても残す（選ぶのはサーバー）
+        keepTodos: ((doc.minutes as MinutesDoc | undefined)?.data ?? (doc.summaryData as SummaryData | undefined))?.todos,
       },
     };
   }
@@ -813,7 +817,7 @@ export function createWebBackend(): Backend {
   }
 
   /** 17.6：会議について Claude に質問し、答えを会議の qa に残す */
-  async function askMeeting(id: string, question: string): Promise<QaItem> {
+  async function askMeeting(id: string, question: string, memo: boolean): Promise<QaItem> {
     const q = question.trim();
     if (!q) throw new Error("質問を入れてください");
     const doc = getDoc(id);
@@ -831,9 +835,11 @@ export function createWebBackend(): Backend {
       prepFiles: aiPrepFiles(doc),
       summary: typeof doc.summary === "string" ? doc.summary : null,
       question: q,
-      history: qa.map((x) => ({ q: x.q, a: x.a })),
+      memo,
+      history: memo ? [] : qa.map((x) => ({ q: x.q, a: x.a })),
     });
     const item: QaItem = { id: `qa-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, q, a: r.answer.trim(), at: new Date().toISOString(), model: r.model ?? null };
+    if (memo) return item; // メモの下書きは、質問の記録には残さない（17.88）
     await mutate(id, (d) => {
       d.qa = [...(Array.isArray(d.qa) ? d.qa : []), item];
       return d;
@@ -1615,7 +1621,7 @@ export function createWebBackend(): Backend {
     name_meeting: ({ meetingId }) => nameMeeting(String(meetingId), true),
     // 17.12：すべての会議に質問する（サーバーが同期した会議から選んで読む）
     ask_all: ({ question, history }) => http("POST", "/v1/ask-all", { question: String(question ?? ""), history: Array.isArray(history) ? history : [], tzOffsetMin: -new Date().getTimezoneOffset() }),
-    ask_meeting: ({ meetingId, question }) => askMeeting(String(meetingId), String(question ?? "")),
+    ask_meeting: ({ meetingId, question, memo }) => askMeeting(String(meetingId), String(question ?? ""), memo === true),
     // 15章：要約。字幕・メモ・印をサーバーに送り、返ってきた要約を会議の文書に入れる
     summarize_meeting: async ({ meetingId }) => {
       const id = String(meetingId);
@@ -1632,6 +1638,7 @@ export function createWebBackend(): Backend {
         notes: aiNotes(doc),
       prepFiles: aiPrepFiles(doc),
         highlights: Array.isArray(doc.highlights) ? doc.highlights : [],
+        keepTodos: (doc.summaryData as SummaryData | undefined)?.todos,
       });
       await mutate(id, (d) => {
         d.summary = r.text;
@@ -1669,7 +1676,7 @@ export function createWebBackend(): Backend {
     },
     set_meeting_extra: async ({ meetingId, key, value }) => {
       const k = String(key);
-      if (k !== "notes" && k !== "highlights" && k !== "participants" && k !== "prep" && k !== "calendarEvent" && k !== "assistMode") throw new Error("この項目は書き換えられません");
+      if (k !== "notes" && k !== "highlights" && k !== "participants" && k !== "prep" && k !== "calendarEvent" && k !== "assistMode" && k !== "summary" && k !== "summaryData" && k !== "minutes") throw new Error("この項目は書き換えられません");
       await mutate(String(meetingId), (d) => {
         if (value === null || value === undefined || value === "") delete d[k];
         else d[k] = value;

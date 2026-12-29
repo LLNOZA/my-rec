@@ -188,6 +188,9 @@ pub struct MeetingSummary {
     pub has_video: bool,
     #[serde(default)]
     pub has_summary: bool,
+    /// 17.89 撮った・貼った画像の枚数（追加情報の captures）
+    #[serde(default)]
+    pub capture_count: usize,
     /// 参加者の名前（「、」区切り）。参加者がなければ、字幕の話者名
     #[serde(default)]
     pub people: Option<String>,

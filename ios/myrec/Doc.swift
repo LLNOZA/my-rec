@@ -151,6 +151,7 @@ struct MeetingDoc: Equatable {
                 .obj(["ms": .num(Double(u.startMs)), "speaker": .str(u.speakerLabel), "text": .str(u.text)])
             }),
             "notes": json["notes"], "prepFiles": aiPrepFiles(json), "highlights": json["highlights"].isNull ? .arr([]) : json["highlights"],
+            "keepTodos": json["summaryData"]["todos"],
         ])
     }
 
