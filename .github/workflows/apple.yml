@@ -81,7 +81,7 @@ jobs:
           DEVICE=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone [^(]*[^( ]\) (.*/\1/p' | head -1)
           echo "$DEVICE"
           set -o pipefail
-          xcodebuild -project myrec.xcodeproj -scheme myrec -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGNING_ALLOWED=NO test | grep -E "error:|warning: .*(myrec/|myrecTests/)|Test Case|failed|passed|\*\*"
+          xcodebuild -project myrec.xcodeproj -scheme myrec -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGNING_ALLOWED=NO test | grep --line-buffered -E "error:|warning: .*(myrec/|myrecTests/)|Test Case|failed|passed|\*\*"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
