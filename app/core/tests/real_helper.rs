@@ -76,8 +76,19 @@ async fn real_helper_and_mac_speech_end_to_end() {
     let m = c.create_meeting(Some("実ヘルパー試験"), None).unwrap();
     let run = c.start_transcription(&m.id, Some(EngineId::Mac)).await.unwrap();
     assert_eq!(run.engine, EngineId::Mac);
-    // この環境ではマイクの許可がない → 片系統の失敗として扱われ、止まらない
-    let mic_failed = wait_until(|| c.list_notices().iter().any(|n| n.kind == "track_failed_mic"), 5).await;
+    // 初回の許可確認が終わった後の状態で判定する。DB の初期値も running なので、機器名の到着まで待つ。
+    let permissions = c.permissions().await;
+    let mic_granted = match permissions["mic"].as_str() {
+        Some("granted") => true,
+        Some("denied" | "restricted") => false,
+        other => panic!("unexpected mic permission after capture start: {other:?}"),
+    };
+    let mic_ready = wait_until(|| {
+        let runs = c.db.runs(&m.id).unwrap();
+        let mic = runs.iter().find(|r| r.id == run.id).unwrap().tracks.iter().find(|t| t.kind == TrackKind::Mic).unwrap();
+        let failed_notice = c.list_notices().iter().any(|n| n.kind == "track_failed_mic" && n.meeting_id.as_deref() == Some(&m.id));
+        if mic_granted { mic.state == "running" && mic.device.is_some() && !failed_notice } else { mic.state == "failed" && failed_notice }
+    }, 5).await;
 
     // ブラウザ音声：s01 → s03 → s06、自分：s02 → s04
     let browser = [s("s01"), sil(1500), s("s03"), sil(1500), s("s06"), sil(1500)].concat();
@@ -109,7 +120,7 @@ async fn real_helper_and_mac_speech_end_to_end() {
         assert!(best < 0.2, "{text}: best CER {best:.2}");
     }
     assert!(us.iter().all(|u| u.engine == "mac_analyzer"));
-    assert!(mic_failed, "mic permission failure surfaced as a notice");
+    assert!(mic_ready, "mic track and failure notice must match permission {}", permissions["mic"]);
     let txt = c.export_meeting(&m.id, "md").unwrap();
     assert!(txt.contains("ブラウザ音声") && txt.contains("自分"));
 }
