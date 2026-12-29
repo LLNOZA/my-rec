@@ -394,8 +394,10 @@ final class AppModel {
         do {
             for _ in 0..<3 {
                 try await pull(api)
+                // 会議を先に、録音をあとに送る。録音だけ届いている間は、サーバーがだれの録音か分からず再生できない
+                let more = (try? await pushDirty(api)) ?? true
                 await uploadRecordings(api)
-                if try await pushDirty(api) == false { break }
+                if try await pushDirty(api) == false, !more { break }
             }
             syncError = nil
             lastSyncedAt = Date()
@@ -505,11 +507,13 @@ final class AppModel {
         for u in meta.uploads {
             if live?.meetingId == u.meetingId { continue }
             let url = recordingURL(u)
-            guard FileManager.default.fileExists(atPath: url.path), docs[u.meetingId]?.deleted == false else {
+            guard FileManager.default.fileExists(atPath: url.path), let c = docs[u.meetingId], !c.deleted else {
                 meta.uploads.removeAll { $0 == u }
                 saveMeta()
                 continue
             }
+            // 会議がまだサーバーにない：録音は手元に残し、会議が届いてから送る
+            if c.seq == 0, c.dirty { continue }
             do {
                 // 種類はサーバーがファイル名から決める
                 try await api.upload("/v1/files/meetings/\(u.meetingId)/\(u.file)", file: url, contentType: u.file.hasSuffix(".m4a") ? "audio/mp4" : "application/octet-stream")

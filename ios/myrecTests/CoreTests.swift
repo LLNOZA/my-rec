@@ -227,6 +227,7 @@ final class DigestAndImportTests: XCTestCase {
             try await Task.sleep(nanoseconds: 500_000_000)
         }
         XCTAssertEqual(m.doc(id)?.audioFile, "rec-import.m4a")
+        XCTAssertGreaterThan(m.docs[id]?.seq ?? 0, 0, "録音より先に、会議がサーバーに届いている")
         let (data, _) = try await URLSession.shared.data(from: try await m.playbackURL(id))
         XCTAssertGreaterThan(data.count, 10_000)
         m.deleteMeeting(id)
