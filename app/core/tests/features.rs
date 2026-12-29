@@ -113,6 +113,8 @@ async fn start_from_event_uses_the_event_the_screen_has() {
 #[tokio::test(flavor = "multi_thread")]
 async fn local_audio_is_deleted_after_retention() {
     let d = tempfile::tempdir().unwrap();
+    // 起動直後にも裏で 1 度片付ける。既定の 30 日のままだと、下で会議を古くした瞬間に消されることがある
+    std::fs::write(d.path().join("settings.json"), r#"{"keepLocalAudioDays":null}"#).unwrap();
     let (c, _sink) = core(d.path()).await;
     let m = c.create_meeting(Some("古い会議"), None).unwrap();
     c.db.insert_run("r1", &m.id, EngineId::Mac, 0).unwrap();
@@ -123,8 +125,7 @@ async fn local_audio_is_deleted_after_retention() {
     c.db.set_meeting_status(&m.id, MeetingStatus::Ended, Some(&old)).unwrap();
     // 保持しない設定なら消さない
     let mut st = c.get_settings();
-    st.keep_local_audio_days = None;
-    c.save_settings(st.clone()).unwrap();
+    assert_eq!(st.keep_local_audio_days, None);
     assert_eq!(c.cleanup_local_audio(), 0);
     assert!(f.exists());
     // 90日なら40日前の会議は残す
