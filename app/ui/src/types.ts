@@ -513,7 +513,8 @@ export interface EventMap {
   /** 17.9：マイクのミュートが変わった */
   mic_muted: { meetingId: string; muted: boolean };
   /** 17.8：キャプチャが増えた */
-  captures_changed: { meetingId: string; captures: CaptureItem[] };
+  /** removed：消した画像の ID（17.91） */
+  captures_changed: { meetingId: string; captures: CaptureItem[]; removed?: string };
   /** 17.8：⌃⌥S で撮れなかった（対象が未選択など） */
   capture_failed: { meetingId: string; message: string };
   /** 17.7：論点が更新された */

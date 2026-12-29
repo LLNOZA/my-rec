@@ -90,9 +90,11 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
     });
   }, [meetingId]);
   useEffect(() => on("captures_changed", (e) => {
-    if (e.meetingId !== meetingId) return;
+    // 消したとき（removed）は、残りの最後の 1 枚を「いま撮ったもの」と取り違えない
+    if (e.meetingId !== meetingId || e.removed) return;
     const item = e.captures[e.captures.length - 1];
-    if (item?.source) setTarget(item.source);
+    // 貼った画像は、撮る対象ではない
+    if (item?.source && item.source !== "貼り付け") setTarget(item.source);
   }), [meetingId]);
 
   return (
@@ -267,6 +269,7 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
   const [src, failed, fail] = useCaptureSrc(meetingId, item.file);
   const [big, setBig] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [failure, setFailure] = useState("");
   const dlg = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (big) dlg.current?.showModal();
@@ -287,7 +290,7 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
               <span className="mono">{clock(start, item.ms)}</span>
               {item.source ? ` ・ ${item.source}` : ""}
             </span>
-            <span style={{ flex: 1 }} />
+            <span className="small error-text" role="alert" style={{ flex: 1, textAlign: "right" }}>{failure}</span>
             {src && (
               <a className="btn btn-sm" href={src} download={item.file} target="_blank" rel="noreferrer">
                 保存
@@ -301,11 +304,13 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
                 void (async () => {
                   if (!(await askConfirm("この画像を消します。ほかの端末からも消え、元に戻せません。", { title: "画像を消しますか？", ok: "消す", danger: true }))) return;
                   setDeleting(true);
+                  setFailure("");
                   try {
                     await api.deleteCapture(meetingId, item.id);
                     toast("画像を消しました");
                   } catch (e) {
-                    toast(`画像を消せませんでした：${errorMessage(e)}`);
+                    // 知らせ（toast）はこの画面の裏に隠れるので、ここに出す
+                    setFailure(`消せませんでした：${errorMessage(e)}`);
                     setDeleting(false);
                   }
                 })();

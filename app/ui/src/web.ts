@@ -1494,7 +1494,7 @@ export function createWebBackend(): Backend {
       const local = capBlobs.get(key);
       if (local) URL.revokeObjectURL(local);
       capBlobs.delete(key);
-      emit("captures_changed", { meetingId: id, captures: all(getDoc(id)) });
+      emit("captures_changed", { meetingId: id, captures: all(getDoc(id)), removed: String(captureId) });
     },
     capture_src: async ({ meetingId, file }) => {
       const key = `${String(meetingId)}/${String(file)}`;

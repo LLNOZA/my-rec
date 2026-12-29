@@ -2013,7 +2013,7 @@ impl Core {
         }
         let left: Vec<Value> = list(self).into_iter().filter(|x| x["id"].as_str() != Some(capture_id)).collect();
         self.put_extra(meeting_id, "captures", Value::Array(left.clone()))?;
-        self.sink.emit("captures_changed", json!({"meetingId": meeting_id, "captures": left}));
+        self.sink.emit("captures_changed", json!({"meetingId": meeting_id, "captures": left, "removed": capture_id}));
         self.sync_kick.notify_one();
         Ok(())
     }
