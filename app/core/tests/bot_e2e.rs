@@ -278,6 +278,39 @@ async fn ask_claude_against_mock_server() {
     assert!(c.set_meeting_extra(&m.id, "video", serde_json::json!({})).is_err());
 }
 
+/// 17.90 取り込み：終わった会議になり、検索・同期の対象になる。だめなものは会議を残さない
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_transcripts_and_leaves_nothing_on_failure() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
+    let lines = [
+        json!({"startMs": 0, "endMs": 1500, "text": "始めます。", "me": true, "speaker": "自分"}),
+        json!({"startMs": 60_000, "endMs": 61_000, "text": "見積もりを送ります。", "speaker": "山田"}),
+        json!({"startMs": 70_000, "endMs": 1, "text": "  "}),
+    ];
+    let id = c.import_transcript("前の打ち合わせ", "2026-11-20T05:00:00.000Z", &lines).unwrap();
+    let m = c.get_meeting(&id).unwrap();
+    assert_eq!((m.meeting.title.as_str(), m.meeting.started_at.as_str()), ("前の打ち合わせ", "2026-11-20T05:00:00.000Z"));
+    assert_eq!(m.meeting.ended_at.as_deref(), Some("2026-11-20T05:01:01.000Z"));
+    assert_eq!(m.meeting.status, MeetingStatus::Ended);
+    assert_eq!(m.utterances.len(), 2);
+    assert_eq!(m.speaker_names.values().collect::<Vec<_>>(), ["山田"]);
+    assert_eq!(c.list_meetings(Some("見積もり")).unwrap().len(), 1);
+    assert!(c.import_transcript("x", "いつか", &lines).is_err());
+    assert!(c.import_transcript("x", "2026-11-20T05:00:00Z", &[]).is_err());
+
+    // 録音：続きの位置が合わないもの・名前の怪しいものは受け取らない。文字にできなければ会議を残さない（ここでは音声ヘルパーがない）
+    c.import_audio_chunk("abc1", 0, "AAAA").unwrap();
+    c.import_audio_chunk("abc1", 3, "AAAA").unwrap();
+    assert!(c.import_audio_chunk("abc1", 3, "AAAA").is_err());
+    assert!(c.import_audio_chunk("../x", 0, "AAAA").is_err());
+    assert!(c.import_audio("abc1", "m4a", "録音", "2026-11-20T05:00:00Z").await.is_err());
+    assert!(c.import_audio("abc1", "../m", "録音", "2026-11-20T05:00:00Z").await.is_err());
+    assert_eq!(c.list_meetings(None).unwrap().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn names_meetings_left_with_the_default_title() {
     let d = tempfile::tempdir().unwrap();

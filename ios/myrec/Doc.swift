@@ -21,6 +21,8 @@ struct SummaryLine: Identifiable, Equatable {
     var text: String
     var ms: Int?
     var who: String?
+    /// 17.85 済みの「次にやること」
+    var done = false
 }
 
 /// myrec が作った要約（CONTRACTS.md 15章）
@@ -38,7 +40,7 @@ struct MeetingSummary: Equatable {
             a.enumerated().compactMap { i, x in
                 guard let t = x["text"].string else { return nil }
                 let who = [x["owner"].string, x["due"].string].compactMap { $0 }.joined(separator: "・")
-                return SummaryLine(id: i, text: t, ms: x["ms"].int, who: who.isEmpty ? nil : who)
+                return SummaryLine(id: i, text: t, ms: x["ms"].int, who: who.isEmpty ? nil : who, done: x["done"].bool ?? false)
             }
         }
         overview = o

@@ -10,6 +10,10 @@ test("共有ページの Markdown：見出し・箇条書き・番号・チェ�
   assert.match(h, /<ul class="todo">\n<li><span class="box" aria-hidden="true">☐<\/span>宿題（自分）<\/li>/);
   assert.equal(shareMarkdown({ meeting: { title: "x" } }), null);
   assert.equal(shareMarkdown({ meeting: { title: "x" }, notes: "自分用のメモ" }), null, "メモしかなければ、何も出さない");
+  // 17.85 宿題だけを手で書いた会議：前からある要約の文も残す
+  const manual = shareMarkdown({ meeting: { title: "x" }, summary: "前の要約", summaryData: { manual: true, overview: "", todos: [{ text: "宿題", done: true }] } })!.md;
+  assert.match(manual, /## 概要\n前の要約/);
+  assert.match(manual, /- \[x\] 宿題/);
   assert.doesNotMatch(shareMarkdown({ meeting: { title: "x" }, summary: "要約", notes: "自分用のメモ" })!.md, /自分用/);
   assert.match(shareMarkdown({ meeting: { title: "x" }, summaryData: { overview: "概要", decisions: [{ text: "決めた" }], issues: [], todos: [] } })!.md, /## 決まったこと\n- 決めた/);
 });

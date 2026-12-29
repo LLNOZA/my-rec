@@ -933,6 +933,27 @@ export function createMockBackend(): Backend {
       emit("meeting_changed", { meetingId: id });
       return structuredClone(r.meeting);
     },
+    import_transcript: ({ title, startedAt, lines }) => {
+      const id = newId("m");
+      const ls = lines as { startMs: number; endMs: number; text: string; speaker: string | null; me: boolean }[];
+      const t0 = Date.parse(String(startedAt));
+      recs.set(id, {
+        meeting: { id, title: String(title), meetingUrl: null, startedAt: iso(new Date(t0)), endedAt: iso(new Date(t0 + Math.max(...ls.map((l) => l.endMs)))), status: "ended" },
+        utterances: ls.map((l, i) => ({ id: `${id}-${i}`, meetingId: id, speaker: l.me ? "me" : "browser", startMs: l.startMs, endMs: l.endMs, text: l.text, engine: "import", finalizedAt: iso(new Date()), revision: 0, hidden: false }) as Utterance),
+        runs: [],
+        bot: noBot(),
+      });
+      ls.forEach((l, i) => l.speaker && !l.me && (mockNames[`${id}-${i}`] = l.speaker));
+      emit("meeting_changed", { meetingId: id });
+      return id;
+    },
+    import_audio: async ({ title, startedAt, onProgress }) => {
+      for (let i = 1; i <= 4; i++) {
+        (onProgress as (l: string, r: number) => void)(`文字にしています（${i} / 4）`, i / 4);
+        await new Promise((ok) => setTimeout(ok, 200));
+      }
+      return handlers.import_transcript({ title, startedAt, lines: [{ startMs: 0, endMs: 2000, text: "録音から起こした見本の字幕です。", speaker: null, me: false }] });
+    },
     start_transcription: ({ meetingId, engine }) => {
       const r = get(String(meetingId));
       return startRun(r, (engine as EngineId) ?? settings.defaultEngine);

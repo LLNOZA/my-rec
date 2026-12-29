@@ -1926,3 +1926,16 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
   .detail-head .detail-actions .btn, .detail-actions .send-menu > .btn { height: 38px; padding: 0 12px; font-size: 13px; }
   .detail-head .detail-actions .btn-icon { width: 38px; padding: 0; }
 }
+
+/* 17.90 録音・文字起こしの取り込み */
+dialog.confirm.import-dialog { width: min(620px, calc(100vw - 24px)); max-width: none; }
+.import-dialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 14px; }
+.import-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; cursor: pointer; }
+.import-file > .muted { min-width: 0; overflow-wrap: anywhere; }
+.import-file input:focus-visible + .btn { outline: 2px solid var(--mint-ink); outline-offset: 2px; }
+.import-dialog textarea { height: auto; padding: 10px 12px; font-size: 13px; line-height: 1.6; resize: vertical; }
+.import-dialog .import-sum { margin: 0; }
+.import-dialog .dialog-actions { margin-top: 18px; }
+.import-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.import-row .field { flex: 1 1 160px; min-width: 0; }
+.import-dialog progress { display: block; width: 100%; margin-top: 6px; accent-color: var(--mint-ink); }

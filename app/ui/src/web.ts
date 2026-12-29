@@ -5,6 +5,7 @@
 import { currentWebToken, setWebToken } from "./webAuth";
 import type { Backend, Unlisten } from "./api";
 import { WebCapture, type Recording, type TrackKind, type TrackState } from "./capture/capture";
+import { transcribeFile } from "./capture/importAudio";
 import { getRecMode } from "./recmode";
 import { isEcho, MARGIN_MS } from "./capture/echo";
 import type {
@@ -1011,6 +1012,29 @@ export function createWebBackend(): Backend {
     }
   }
 
+  /** 17.90 取り込んだものを、終わった会議にする */
+  async function createPast(title: string, startedAt: string, kind: "text" | "audio", durationMs: number, engine: string, lines: { startMs: number; endMs: number; text: string; speaker?: string | null; me?: boolean }[]): Promise<string> {
+    const t0 = Date.parse(startedAt);
+    if (Number.isNaN(t0)) throw new Error("会議の日時が正しくありません");
+    const id = ulid();
+    const now = new Date().toISOString();
+    const doc: MeetingDoc = {
+      v: 1,
+      meeting: { id, title: title.trim() || "取り込んだ会議", meetingUrl: null, startedAt: new Date(t0).toISOString(), endedAt: new Date(t0 + durationMs).toISOString(), status: "ended" },
+      runs: [],
+      utterances: lines.map((l) => ({
+        id: ulid(), speaker: l.me ? "me" : "browser", ...(l.speaker && !l.me ? { speakerName: l.speaker } : {}),
+        startMs: l.startMs, endMs: Math.max(l.endMs, l.startMs + 1), text: l.text.trim(), engine, finalizedAt: now, revision: 0, hiddenReason: null,
+      })),
+      revisions: [],
+      gaps: [],
+      bot: null,
+      imported: { at: now, kind },
+    };
+    await mutate(id, (x) => x, { create: doc });
+    return id;
+  }
+
   async function stopLive(meetingId: string) {
     const l = live;
     if (!l || l.meetingId !== meetingId) return;
@@ -1338,6 +1362,31 @@ export function createWebBackend(): Backend {
       };
       await mutate(id, (x) => x, { create: doc });
       return { id, title: t, meetingUrl: url, startedAt: doc.meeting.startedAt, endedAt: null, status: "active" };
+    },
+    // 17.90 取り込み：終わった会議として作る（Mac の core/import.rs と同じ形）
+    import_transcript: async ({ title, startedAt, lines }) => {
+      await ensureLoaded();
+      const us = (lines as { startMs: number; endMs: number; text: string; speaker: string | null; me: boolean }[]).filter((l) => l.text.trim());
+      if (!us.length) throw new Error("取り込める発言がありません");
+      if (us.length > 20_000) throw new Error("発言が多すぎます（20000 件まで）");
+      return createPast(String(title ?? ""), String(startedAt), "text", Math.max(...us.map((l) => l.endMs)), "import", us);
+    },
+    import_audio: async ({ file, ext, title, startedAt, onProgress, signal }) => {
+      await ensureLoaded();
+      const f = file as File;
+      const t = token();
+      if (!t) throw new Error("ログインしてください");
+      uploading++; // 途中で閉じようとしたら確かめる
+      window.addEventListener("beforeunload", beforeUnload);
+      try {
+        const r = await transcribeFile(f, t, onProgress as (label: string, rate: number) => void, signal as AbortSignal);
+        const id = await createPast(String(title ?? ""), String(startedAt), "audio", r.durationMs, "openai", r.lines);
+        void uploadRecording(id, "import", { blob: f, ext: String(ext || "bin") });
+        return id;
+      } finally {
+        uploading--;
+        if (!live && !pendingRecs.size && uploading === 0) window.removeEventListener("beforeunload", beforeUnload);
+      }
     },
     call_bot: async ({ meetingId, meetingUrl }): Promise<BotSession> => {
       const id = String(meetingId);

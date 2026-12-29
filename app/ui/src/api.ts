@@ -66,6 +66,14 @@ function getBackend(): Promise<Backend> {
   return backendPromise;
 }
 
+const base64 = (b: Blob) =>
+  new Promise<string>((ok, ng) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] ?? "");
+    r.onerror = () => ng(new Error("ファイルを読めませんでした"));
+    r.readAsDataURL(b);
+  });
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return (await getBackend()).invoke<T>(cmd, args);
 }
@@ -115,6 +123,24 @@ export const api = {
     call<void>("switch_speechmatics", { meetingId, enabled, useExisting }),
   callBot: (meetingId: string, meetingUrl: string) => call<BotSession>("call_bot", { meetingId, meetingUrl }),
   leaveBot: (meetingId: string) => call<void>("leave_bot", { meetingId }),
+  /** 17.90 ほかの道具の文字起こしを、終わった会議として取り込む。会議の ID を返す */
+  importTranscript: (title: string, startedAt: string, lines: { startMs: number; endMs: number; text: string; speaker: string | null; me: boolean }[]) =>
+    call<string>("import_transcript", { title, startedAt, lines }),
+  /** 17.90 録音のファイルを取り込んで文字にする。ブラウザ版は文字にし終えてから、Mac は受け取って並べたところで返る */
+  importAudio: async (file: File, title: string, startedAt: string, onProgress: (label: string, rate: number) => void, signal: AbortSignal): Promise<string> => {
+    const ext = /\.([a-z0-9]{1,5})$/i.exec(file.name)?.[1].toLowerCase() ?? "";
+    if (!isTauri) return call<string>("import_audio", { file, ext, title, startedAt, onProgress, signal });
+    const upload = crypto.randomUUID().replace(/-/g, "");
+    const step = 3 * 1024 * 1024; // 3 の倍数（base64 の区切り）
+    for (let offset = 0; offset < file.size; offset += step) {
+      signal.throwIfAborted();
+      onProgress("ファイルを読んでいます", offset / file.size);
+      await call("import_audio_chunk", { upload, offset, data: await base64(file.slice(offset, offset + step)) });
+    }
+    signal.throwIfAborted();
+    onProgress("音声を区切っています", 1);
+    return call<string>("import_audio", { upload, ext, title, startedAt });
+  },
   /** 17.33 ボットの録音を全部文字にし直す（Mac） */
   retranscribeFromBot: (meetingId: string) => call<number>("retranscribe_from_bot", { meetingId }),
   endMeeting: (meetingId: string) => call<void>("end_meeting", { meetingId }),

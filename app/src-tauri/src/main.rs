@@ -168,6 +168,22 @@ async fn stop_transcription(core: State<'_, Arc<Core>>, meeting_id: String) -> R
 async fn call_bot(core: State<'_, Arc<Core>>, meeting_id: String, meeting_url: String) -> R<BotSession> {
     core.inner().clone().call_bot(&meeting_id, &meeting_url).await.map_err(e)
 }
+/// 17.90 文字起こし・録音の取り込み
+#[tauri::command]
+fn import_transcript(core: State<'_, Arc<Core>>, title: String, started_at: String, lines: Vec<Value>) -> R<String> {
+    core.import_transcript(&title, &started_at, &lines).map_err(e)
+}
+
+#[tauri::command]
+fn import_audio_chunk(core: State<'_, Arc<Core>>, upload: String, offset: u64, data: String) -> R<()> {
+    core.import_audio_chunk(&upload, offset, &data).map_err(e)
+}
+
+#[tauri::command]
+async fn import_audio(core: State<'_, Arc<Core>>, upload: String, ext: String, title: String, started_at: String) -> R<String> {
+    core.inner().clone().import_audio(&upload, &ext, &title, &started_at).await.map_err(e)
+}
+
 #[tauri::command]
 async fn retranscribe_from_bot(core: State<'_, Arc<Core>>, meeting_id: String) -> R<usize> {
     core.inner().clone().retranscribe_from_bot(&meeting_id).await.map_err(e)
@@ -1160,6 +1176,9 @@ fn main() {
             call_bot,
             leave_bot,
             retranscribe_from_bot,
+            import_transcript,
+            import_audio_chunk,
+            import_audio,
             end_meeting,
             rename_meeting,
             delete_meeting,

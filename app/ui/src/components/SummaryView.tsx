@@ -78,7 +78,8 @@ export function SummaryView({ meetingId, store, utts, start, onJump }: { meeting
       ) : (
         <p className="muted small">{count > 0 ? "字幕・メモ・印を Claude（Anthropic）に送って、決まったこと・課題・次にやることをまとめます。" : "字幕がないため、要約は作れません。"}</p>
       )}
-      {total > 0 && !editing && (
+      {/* 片方の声しかない会議（取り込んだ録音・マイクだけ）では、割合に意味がない */}
+      {me > 0 && me < total && !editing && (
         <div className="ov-stats" aria-label="発言の割合">
           <span className="ov-bar" role="img" aria-label={`自分 ${me100}%・相手 ${100 - me100}%`}>
             <i style={{ width: `${me100}%` }} />

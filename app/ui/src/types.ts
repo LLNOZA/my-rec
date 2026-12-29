@@ -228,6 +228,8 @@ export interface MeetingPrep {
 export interface MeetingExtra {
   /** 17.15 前提・議題 */
   prep?: MeetingPrep;
+  /** 17.90 ほかの道具から取り込んだもの */
+  imported?: { at: string; kind: "text" | "audio" };
   /** 17.18 結び付けた予定 */
   calendarEvent?: CalendarLink;
   /** 会議名を付けたのは誰か（17.5）："ai"＝AI、"user"＝自分で直した。なければ予定の題名か既定の名前 */

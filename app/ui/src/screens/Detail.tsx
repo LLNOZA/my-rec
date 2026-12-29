@@ -823,7 +823,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
                       })();
                     }}
                   >
-                    ボットの録音から字幕を作り直す
+                    {extra.imported ? "録音から字幕を作り直す" : "ボットの録音から字幕を作り直す"}
                   </button>
                 )}
                 <div className="menu-sep" />

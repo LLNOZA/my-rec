@@ -12,10 +12,12 @@ export function shareText(title: string, startedAt: string, extra: MeetingExtra)
   if (extra.minutes?.text?.trim()) return extra.minutes.text;
   const when = new Date(startedAt).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const s = extra.summaryData;
-  if (s) {
+  if (s && !(s.manual && !s.todos.length)) {
+    // 宿題だけを書いた入れ物（17.85）なら、前からある要約の文を概要に出す
+    const overview = s.overview || (s.manual ? extra.summary?.trim() : "");
     const sec = (h: string, items: { text: string; owner?: string | null; due?: string | null }[]) =>
       items.length ? `\n## ${h}\n${items.map((x) => `- ${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : ""}`).join("\n")}` : "";
-    return [`# ${title}`, when, s.overview ? `\n## 概要\n${s.overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), s.todos.length ? `\n## 次にやること\n${s.todos.map(todoLine).join("\n")}` : ""].filter(Boolean).join("\n");
+    return [`# ${title}`, when, overview ? `\n## 概要\n${overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), s.todos.length ? `\n## 次にやること\n${s.todos.map(todoLine).join("\n")}` : ""].filter(Boolean).join("\n");
   }
   if (extra.summary?.trim()) return `# ${title}\n${when}\n\n${extra.summary}`;
   if (extra.notes?.trim()) return `# ${title}\n${when}\n\n## メモ\n${extra.notes}`;
@@ -72,7 +74,7 @@ export function SendMenu({ meetingId, title, startedAt, extra }: { meetingId: st
   const ex = fresh ?? extra;
   const text = shareText(title, startedAt, ex);
   // 共有リンクに出るのは議事メモか要約だけ。メモしかない会議では作らせない（17.84）
-  const linkable = !!(ex.minutes?.text?.trim() || ex.summaryData || ex.summary?.trim());
+  const linkable = !!(ex.minutes?.text?.trim() || (ex.summaryData && (!ex.summaryData.manual || ex.summaryData.todos.length)) || ex.summary?.trim());
   useEffect(() => {
     if (!open) return;
     api.getShareLink(meetingId).then(setLink, () => setLink(null));

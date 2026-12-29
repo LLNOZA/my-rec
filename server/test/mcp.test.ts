@@ -65,6 +65,7 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     const m2 = await call("get_meeting", { id: "m2" });
     assert.equal(m2.structuredContent.hasSummary, false);
     assert.doesNotMatch(m2.content[0].text, /## 要約/);
+    assert.deepEqual(m2.structuredContent.todos, []);
     // 字幕：消した発言は出ない。話者は自分・相手・名前
     const tr = await call("get_transcript", { id: "m1" });
     assert.match(tr.content[0].text, /\[00:01\] 相手: 来週の締め切りは金曜日です。/);

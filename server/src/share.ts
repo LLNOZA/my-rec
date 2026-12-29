@@ -77,7 +77,8 @@ export function shareMarkdown(doc: any): { title: string; md: string } | null {
   const s = doc?.summaryData;
   if (s && typeof s === "object" && !(s.manual && !s.todos?.length)) {
     const parts: string[] = [`# ${title}`];
-    if (s.overview) parts.push(`\n## 概要\n${s.overview}`);
+    const overview = s.overview || (s.manual && typeof doc.summary === "string" ? doc.summary.trim() : "");
+    if (overview) parts.push(`\n## 概要\n${overview}`);
     const box = (x: any) => ({ ...x, text: `[${x?.done ? "x" : " "}] ${x?.text}` });
     const sec = (h: string, items: any[]) => (Array.isArray(items) && items.length ? `\n## ${h}\n${items.map((x) => `- ${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : ""}`).join("\n")}` : "");
     parts.push(sec("決まったこと", s.decisions), sec("課題", s.issues), sec("次にやること", Array.isArray(s.todos) ? s.todos.map(box) : []));
