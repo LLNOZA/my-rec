@@ -9,13 +9,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: apple-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   mac:
     name: mac app (helper + core tests + build)
+    concurrency:
+      group: apple-mac-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -32,13 +31,29 @@ jobs:
       - run: npm ci --prefix server & npm ci --prefix app/ui & npm ci --prefix app & wait
       - name: Build the audio helper
         run: app/helper/build.sh
+      # Two tests start a real capture. On a person's Mac the first one asks for permission; nobody can answer here, and the capture would wait forever
+      - name: Allow the helper to capture audio on this throwaway machine
+        run: |
+          for DB in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            for S in kTCCServiceAudioCapture kTCCServiceMicrophone; do
+              sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags) VALUES ('$S', 'jp.myrec.helper', 0, 2, 4, 1, 'UNUSED', 0);"
+            done
+          done
+          sudo killall tccd || true
       - name: Core tests with the real helper
         working-directory: app
-        run: cargo test -p myrec-core
+        run: cargo test -p myrec-core --no-fail-fast
+      - name: Why the capture did not start (only after a failure)
+        if: failure()
+        run: |
+          log show --last 10m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "jp.myrec"' | cut -c1-400 | tail -60 || true
+          log show --last 10m --style compact --predicate 'process == "coreaudiod" AND (eventMessage CONTAINS[c] "tap" OR eventMessage CONTAINS[c] "aggregate")' | cut -c1-300 | tail -40 || true
       - name: Build the app
+        if: success() || failure()
         working-directory: app
         run: npx tauri build --bundles app
       - name: The app starts and keeps running
+        if: success() || failure()
         run: |
           export MYREC_DATA_DIR="$RUNNER_TEMP/myrec-trial"
           app/target/release/bundle/macos/myrec.app/Contents/MacOS/myrec > app.log 2>&1 &
@@ -51,6 +66,9 @@ jobs:
 
   ios:
     name: iPhone app (unit + UI tests)
+    concurrency:
+      group: apple-ios-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-26
     timeout-minutes: 45
     steps:
