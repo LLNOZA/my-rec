@@ -181,6 +181,7 @@ async fn helper_is_restarted_after_exit() {
 }
 
 /// 選んだブラウザ（Chrome）が鳴らず、Edge が鳴っていたら、録音を続けたまま Edge に切り替え、お知らせを出す。「戻す」で元に戻る。
+/// 切り替えるのはこの録音の対象だけで、保存した設定は変えない（17.71）。
 /// 見えない Edge（--headless）で無音のファイルを流して試す。Edge がない、または Chrome が鳴っている環境では飛ばす。
 #[tokio::test(flavor = "multi_thread")]
 async fn switches_to_the_browser_that_is_playing() {
@@ -223,19 +224,20 @@ async fn switches_to_the_browser_that_is_playing() {
     let n = c.list_notices().into_iter().find(|n| n.kind == "browser_switched").unwrap();
     assert!(n.title.contains("Microsoft Edge"), "{}", n.title);
     assert!(n.actions.iter().any(|a| a.id == "undo_browser_switch" && a.label.contains("Google Chrome")), "{:?}", n.actions);
-    assert_eq!(c.get_settings().browser, "Microsoft Edge");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Microsoft Edge"));
+    assert_eq!(c.get_settings().browser, "Google Chrome", "saved setting is kept");
     // 録音は続いている
     assert_eq!(c.active_meeting().as_deref(), Some(m.id.as_str()));
-    // 戻す：設定も Chrome に戻り、この録音ではもう切り替えない
+    // 戻す：この録音の対象が Chrome に戻り、もう切り替えない
     c.notice_action(&n.id, "undo_browser_switch").await.unwrap();
-    assert_eq!(c.get_settings().browser, "Google Chrome");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Google Chrome"));
     tokio::time::sleep(Duration::from_secs(16)).await;
     assert!(!c.list_notices().iter().any(|n| n.kind == "browser_switched"), "switched again after undo");
     c.stop_transcription(&m.id).await.unwrap();
     let _ = edge.kill();
 }
 
-/// 会議中に、取り込むブラウザを自分で選ぶ。その場で切り替わり、設定も変わる。自分で選んだあとは自動では切り替えない
+/// 会議中に、取り込むブラウザを自分で選ぶ。その場で切り替わるが、保存した設定は変わらない（17.71）
 #[tokio::test(flavor = "multi_thread")]
 async fn choose_capture_browser_while_recording() {
     if !Path::new(HELPER).exists() {
@@ -255,11 +257,14 @@ async fn choose_capture_browser_while_recording() {
     assert_eq!(c.get_settings().browser, "Microsoft Edge");
     let m = c.create_meeting(Some("ブラウザを選ぶ試験"), None).unwrap();
     c.start_transcription(&m.id, Some(EngineId::Mac)).await.unwrap();
+    assert_eq!(c.current_audio_target().as_deref(), Some("Microsoft Edge"));
     c.choose_capture_browser("Google Chrome").await.unwrap();
-    assert_eq!(c.get_settings().browser, "Google Chrome");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Google Chrome"));
+    assert_eq!(c.get_settings().browser, "Microsoft Edge", "saved setting is kept");
     assert_eq!(c.active_meeting().as_deref(), Some(m.id.as_str()), "recording continues");
     assert!(c.choose_capture_browser("  ").await.is_err());
     c.stop_transcription(&m.id).await.unwrap();
+    assert_eq!(c.current_audio_target(), None, "the choice was only for that recording");
 }
 
 /// 会議の見張り（17.13）：本物のヘルパーが、マイクを使うアプリ（bundle ID が Zoom の試験用アプリ）を見つけ、

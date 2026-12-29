@@ -68,7 +68,7 @@ jobs:
     name: iPhone app (unit + UI tests)
     concurrency:
       group: apple-ios-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false # a new push waits, so a long run that is almost done still gives its result
     runs-on: macos-26
     timeout-minutes: 45
     steps:
