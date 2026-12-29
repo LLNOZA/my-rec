@@ -3182,8 +3182,8 @@ impl Core {
             bail!("この項目は書き換えられません");
         }
         self.put_extra(meeting_id, key, value)?;
-        if key == "calendarEvent" {
-            // カレンダーの画面に、紐付けが変わったことを知らせる
+        if matches!(key, "calendarEvent" | "summary") {
+            // 予定の紐付けと一覧の要約を更新する。要約の手直しは summaryData → summary の最後に一度だけ知らせる。
             self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
         }
         self.sync_kick.notify_one();
@@ -3549,6 +3549,24 @@ mod meeting_start_tests {
             f: Box::new(|_| unreachable!("no audio in lifecycle tests")),
         })));
         core
+    }
+
+    #[tokio::test]
+    async fn summary_edit_notifies_meeting_list_once_after_both_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = RecordingSink::default();
+        let core = isolated_core(dir.path(), Arc::new(sink.clone()));
+        let id = core.create_meeting(Some("週次の定例"), None).unwrap().id;
+        core.put_extra(&id, "summary", json!("変更前")).unwrap();
+        assert_eq!(core.list_meetings(None).unwrap()[0].summary_text.as_deref(), Some("変更前"));
+        sink.events.lock().unwrap().clear();
+
+        // 画面の summaryWrites と同じ順で保存する。
+        core.set_meeting_extra(&id, "summaryData", json!({"overview": "変更後", "edited": true})).unwrap();
+        assert!(sink.named("meeting_changed").is_empty());
+        core.set_meeting_extra(&id, "summary", json!("変更後")).unwrap();
+        assert_eq!(sink.named("meeting_changed"), vec![json!({"meetingId": id})]);
+        assert_eq!(core.list_meetings(None).unwrap()[0].summary_text.as_deref(), Some("変更後"));
     }
 
     fn event() -> CalendarEvent {
