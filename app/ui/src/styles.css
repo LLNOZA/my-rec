@@ -598,7 +598,6 @@ kbd {
 .live-h { margin: 0; font-size: 15px; font-weight: 700; }
 .live-h.small-h { font-size: 12px; color: var(--ink-muted); }
 .live-notes-head { display: flex; align-items: baseline; gap: 8px; }
-.live-notes-text { flex: 1; min-height: 120px; resize: none; font-size: 15px; line-height: 26px; padding: 12px 14px; border-radius: var(--r-lg); }
 .live-marks-box summary { cursor: pointer; }
 .live-marks { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 20px; max-height: 120px; overflow-y: auto; }
 .live-issues { flex: 1; min-width: 0; min-height: 0; padding: 0 12px 12px; display: flex; flex-direction: column; }
@@ -1108,7 +1107,7 @@ body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; user-sel
 .detail-dock > .detail-head .h1, .detail-dock > .detail-head .inline-title { font-size: 18px; line-height: 26px; }
 .detail-dock > .detail-head .detail-back { font-size: 12px !important; }
 .detail-memo { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; }
-.detail-memo .memo-pane { flex: 1; min-height: 220px; display: flex; flex-direction: column; gap: 8px; }
+.detail-memo .memo-pane { flex: 1 0 auto; display: flex; flex-direction: column; gap: 8px; }
 .detail-memo .people-card, .detail-memo .card { box-shadow: none; }
 .detail-pane-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; }
 .detail-pane-scroll .minutes-card, .detail-pane-scroll .ov-card { border: none; padding: 4px 2px; }
@@ -1781,3 +1780,48 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .speech-key-row .field { flex: 1 1 200px; }
 .cap-partial { padding-left: 8px; border-left: 2px dotted currentColor; }
 .cap-partial .cap-time { padding: 1px 4px; border-radius: var(--r-sm); background: var(--surface-sunken); }
+
+/* 17.84 メモのリッチテキスト（会議中と会議のあとで共通） */
+.memo-ed { position: relative; flex: 1; min-height: 160px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.memo-ed:focus-within { border-color: var(--mint-ink); }
+.memo-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--line); border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--surface); }
+.memo-tools .rn-tool { display: inline-flex; align-items: center; justify-content: center; }
+.memo-tools .rn-tool[aria-pressed="true"] { background: var(--mint-soft); color: var(--mint-ink); }
+.memo-style { height: 28px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.memo-style:hover { background: var(--surface-sunken); }
+.memo-sep { width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
+.memo-link { padding: 8px; border-bottom: 1px solid var(--line); }
+.memo-state { display: inline-flex; align-items: center; gap: 8px; min-height: 20px; }
+.memo-foot { display: flex; justify-content: flex-end; min-height: 28px; padding: 0 12px 6px; }
+.memo-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.memo-body { flex: 1; padding: 12px 16px 20px; font-size: 15px; line-height: 26px; outline: none; white-space: pre-wrap; white-space: break-spaces; overflow-wrap: anywhere; font-variant-ligatures: none; }
+.memo-body > :first-child { margin-top: 0; }
+.memo-body p { margin: 0; }
+.memo-body h1, .memo-body h2, .memo-body h3, .memo-body h4, .memo-body h5, .memo-body h6 { margin: 14px 0 4px; font-weight: 700; font-size: 15px; line-height: 24px; }
+.memo-body h1 { font-size: 20px; line-height: 30px; }
+.memo-body h2 { font-size: 17px; line-height: 27px; }
+.memo-body ul, .memo-body ol { margin: 2px 0; padding-left: 24px; }
+.memo-body li { margin: 0; }
+.memo-body ul[data-type="taskList"] { list-style: none; padding-left: 2px; }
+.memo-body ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: 8px; }
+.memo-body ul[data-type="taskList"] > li > label { flex: none; display: inline-flex; align-items: center; height: 26px; user-select: none; }
+.memo-body ul[data-type="taskList"] > li > label > input { width: 16px; height: 16px; margin: 0; accent-color: var(--mint-ink); cursor: pointer; }
+.memo-body ul[data-type="taskList"] > li > label > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.memo-body ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
+.memo-body ul[data-type="taskList"] > li[data-checked="true"] > div > p { color: var(--ink-muted); text-decoration: line-through; }
+.memo-body a { color: var(--mint-ink); text-decoration: underline; cursor: pointer; }
+.memo-body blockquote { margin: 4px 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--ink-muted); }
+.memo-body code { padding: 1px 4px; border-radius: 4px; background: var(--surface-sunken); font-size: 13px; }
+.memo-body pre { margin: 6px 0; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-sunken); font-size: 13px; line-height: 20px; white-space: pre-wrap; }
+.memo-body pre code { padding: 0; background: none; }
+.memo-body hr { margin: 10px 0; border: 0; border-top: 1px solid var(--line); }
+.memo-body hr.ProseMirror-selectednode { border-top-color: var(--mint-ink); }
+.memo-body p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--ink-muted); pointer-events: none; }
+.memo-body .ProseMirror-gapcursor { display: none; position: absolute; pointer-events: none; }
+.memo-body.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+.memo-body .ProseMirror-gapcursor::after { content: ""; position: absolute; top: -2px; display: block; width: 20px; border-top: 1px solid var(--ink); }
+/* 会議のあと：中身に合わせて伸び、書式の並びは上に残る */
+.detail-memo .memo-ed { flex: 1 0 auto; min-height: 300px; }
+.detail-memo .memo-scroll { overflow: visible; }
+.detail-memo .memo-tools { position: sticky; top: 0; z-index: 2; }
+@media (pointer: coarse) { .memo-tools .rn-tool { min-width: 40px; height: 40px; } .memo-style { height: 40px; font-size: 16px; } .memo-body { font-size: 16px; } }

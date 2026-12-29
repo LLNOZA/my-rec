@@ -14,6 +14,7 @@ import { MinutesView } from "../components/MinutesView";
 import { Dock, type DockPane } from "../components/Dock";
 import { DOCK_INITIAL, placePane } from "../components/dockLayout";
 import { SendMenu } from "../components/SendMenu";
+import { MemoEditor, NotesState, useMeetingNotes } from "../components/MemoNotes";
 import { CaptureImage, imageFromTransfer, pasteCapture, useCaptures } from "../components/Capture";
 import { SpeakerDialog, canRemember, loadAliases, saveAlias, type SpeakerGroup } from "../components/SpeakerDialog";
 import { Pop } from "../components/usePopup";
@@ -414,14 +415,12 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
 
   // ---- 概要（P0）：要約・メモ・印を最上部に ----
   const highlights: Highlight[] = extra.highlights ?? [];
-  const [tab, setTab] = useState<"minutes" | "overview" | "transcript" | "ask">(() => (extra.minutes || extra.issueMode ? "minutes" : !videoRef && (extra.summary || extra.summaryData || extra.notes || highlights.length) ? "overview" : "transcript"));
   const jumpTo = (ms: number) => {
     if (hasRecording && ms - offset >= 0) {
       setFollowPaused(false);
       player.seek((ms - offset) / 1000, true);
       return;
     }
-    setTab("transcript");
     const target = [...sorted].reverse().find((u) => u.startMs <= ms) ?? sorted[0];
     if (target) setTimeout(() => rowRefs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
   };
@@ -438,7 +437,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
     if (row) scrollRowToCenter(row, smooth);
   }, []);
   const follow = {
-    paused: followPaused && hasRecording && tab === "transcript",
+    paused: followPaused && hasRecording,
     resume: () => {
       setFollowPaused(false);
       if (atId) scrollToRow(atId, true);
@@ -447,10 +446,13 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   useEffect(() => {
     if (!hasRecording) return;
     const keys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
-    const pause = () => setFollowPaused(true);
+    // 字幕の欄の中で動かしたときだけ止める（メモや要約を読み進めても、字幕は追いかけ続ける）
+    const pause = (e: Event) => {
+      if (sideRef.current?.contains(e.target as Node | null)) setFollowPaused(true);
+    };
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (keys.has(e.key) && !(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|VIDEO)$/.test(t.tagName)))) pause();
+      if (keys.has(e.key) && !(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|VIDEO)$/.test(t.tagName)))) pause(e);
     };
     window.addEventListener("wheel", pause, { passive: true });
     window.addEventListener("touchmove", pause, { passive: true });
@@ -463,12 +465,12 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   }, [hasRecording]);
   useEffect(() => {
     if (atId && !followPaused) scrollToRow(atId, player.playing);
-  }, [atId, tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [atId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- キー操作：Space 再生・停止、←→ 5秒、Shift+←→ 15秒、< > 速さ、/ ⌘F 字幕を探す、? 一覧 ----
   const [helpOpen, setHelpOpen] = useState(false);
-  const keyState = useRef({ player, hasRecording, tab });
-  keyState.current = { player, hasRecording, tab };
+  const keyState = useRef({ player, hasRecording });
+  keyState.current = { player, hasRecording };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -478,7 +480,6 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
       const mod = e.metaKey || e.ctrlKey;
       if ((e.key === "f" && mod) || (e.key === "/" && !mod)) {
         e.preventDefault();
-        setTab("transcript");
         setTimeout(() => searchRef.current?.focus(), 0);
         return;
       }
@@ -648,8 +649,10 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
       title: "メモ",
       body: (
         <div className="detail-memo">
-          <MeetingInfo meetingId={mid} extra={extra} hideMedia={watching || (!!webAudioRef && hasRecording)} onChanged={reload} />
+          {/* 書く所を先に。参加者・会社・前提は、その下 */}
           <MemoPane meetingId={mid} extra={extra} start={start} highlights={highlights} onJump={jumpTo} />
+          <PrepBox meetingId={mid} initial={extra.prep} defaultOpen={false} />
+          <MeetingInfo meetingId={mid} extra={extra} hideMedia={watching || (!!webAudioRef && hasRecording)} onChanged={reload} />
         </div>
       ),
     },
@@ -1487,51 +1490,10 @@ function SummaryPane({ meetingId, extra, utts, start, onJump }: { meetingId: str
 }
 
 function MemoPane({ meetingId, extra, start, highlights, onJump }: { meetingId: string; extra: MeetingExtra; start: Date; highlights: Highlight[]; onJump: (ms: number) => void }) {
-  const [notes, setNotes] = useState(extra.notes ?? "");
-  const [state, setState] = useState<"saved" | "saving" | "dirty">("saved");
-  // 17.11：ほかの端末で書いたメモ。いま自分が打っていなければ取り込む
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  useEffect(
-    () =>
-      on("extra_changed", (e) => {
-        if (e.meetingId === meetingId && e.key === "notes" && e._remote && stateRef.current === "saved") setNotes(typeof e.value === "string" ? e.value : "");
-      }),
-    [meetingId],
-  );
-  const timer = useRef<number | null>(null);
-  const onNotes = (v: string) => {
-    setNotes(v);
-    setState("dirty");
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      setState("saving");
-      api.setMeetingExtra(meetingId, "notes", v).then(
-        () => setState("saved"),
-        (e) => (setState("dirty"), toast(`メモを保存できませんでした：${errorMessage(e)}`)),
-      );
-    }, 800);
-  };
+  const notes = useMeetingNotes(meetingId, extra.notes ?? "");
   return (
     <div className="memo-pane">
-      <PrepBox meetingId={meetingId} initial={extra.prep} defaultOpen={false} />
-      <div className="ov-row">
-        <span className="muted small">{state === "saved" ? (notes ? "保存済み" : "") : state === "saving" ? "保存しています…" : "入力中"}</span>
-      </div>
-      <textarea
-        className="input live-notes-text"
-        value={notes}
-        onChange={(e) => onNotes(e.target.value)}
-        onDragOver={(e) => !isWeb && e.dataTransfer.types.includes("Files") && e.preventDefault()}
-        onDrop={(e) => {
-          const img = isWeb ? null : imageFromTransfer(e.dataTransfer);
-          if (!img) return;
-          e.preventDefault();
-          void pasteCapture(meetingId, img);
-        }}
-        placeholder={isWeb ? "決まったこと、次にやることなど、自分用のメモ" : "決まったこと、次にやることなど、自分用のメモ。自分で撮った画面は ⌘V で貼り付けられます。"}
-        aria-label="メモ"
-      />
+      <MemoEditor status={<NotesState notes={notes} />} value={notes.value} onChange={(v) => notes.edit(v)} onImage={isWeb ? undefined : (img) => void pasteCapture(meetingId, img)} placeholder={isWeb ? "決まったこと、次にやることなど、自分用のメモ" : "決まったこと、次にやることなど、自分用のメモ。自分で撮った画面は ⌘V で貼り付けられます。"} />
       {highlights.length > 0 && (
         <details className="live-marks-box" open>
           <summary className="muted small">印 {highlights.length}件</summary>

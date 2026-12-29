@@ -9,6 +9,8 @@ test("共有ページの Markdown：見出し・箇条書き・番号・チェ�
   assert.match(h, /<ol>\n<li>A（13:28）<\/li>\n<li>&lt;b&gt;B&lt;\/b&gt;<\/li>\n<\/ol>/);
   assert.match(h, /<ul class="todo">\n<li><span class="box" aria-hidden="true">☐<\/span>宿題（自分）<\/li>/);
   assert.equal(shareMarkdown({ meeting: { title: "x" } }), null);
+  assert.equal(shareMarkdown({ meeting: { title: "x" }, notes: "自分用のメモ" }), null, "メモしかなければ、何も出さない");
+  assert.doesNotMatch(shareMarkdown({ meeting: { title: "x" }, summary: "要約", notes: "自分用のメモ" })!.md, /自分用/);
   assert.match(shareMarkdown({ meeting: { title: "x" }, summaryData: { overview: "概要", decisions: [{ text: "決めた" }], issues: [], todos: [] } })!.md, /## 決まったこと\n- 決めた/);
 });
 

@@ -24,7 +24,8 @@ export function installExternalLinks(open: (url: string) => unknown) {
     (ev) => {
       if (ev.defaultPrevented || ev.button !== 0) return;
       const a = (ev.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.hasAttribute("download")) return;
+      // 編集中のメモのリンクは、開く・変えるを選べるよう、メモの欄に任せる
+      if (!a || a.hasAttribute("download") || a.closest(".memo-body")) return;
       const url = externalHref(a.getAttribute("href"));
       if (!url) return;
       ev.preventDefault();
