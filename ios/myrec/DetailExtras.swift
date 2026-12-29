@@ -47,6 +47,8 @@ private struct CaptureThumb: View {
     let ms: Int
     @State private var url: URL?
     @State private var open = false
+    @State private var confirm = false
+    @State private var error: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Group {
@@ -58,6 +60,7 @@ private struct CaptureThumb: View {
             }
             .frame(width: 180, height: 110).clipShape(RoundedRectangle(cornerRadius: 10))
             .onTapGesture { if url != nil { open = true } }
+            .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel("\(clock(ms)) の画像")
             Text(clock(ms)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
         .task { url = try? await model.fileURL(id, file: file) }
@@ -65,8 +68,23 @@ private struct CaptureThumb: View {
             ZStack(alignment: .topTrailing) {
                 Color.black.ignoresSafeArea()
                 if let url { AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() } }
-                Button { open = false } label: { Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white) }.padding()
+                HStack(spacing: 20) {
+                    Button { confirm = true } label: { Image(systemName: "trash.circle.fill").font(.title).foregroundStyle(.white) }.accessibilityLabel("画像を消す")
+                    Button { open = false } label: { Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white) }.accessibilityLabel("閉じる")
+                }
+                .padding()
+                if let error { Text(error).font(.footnote).foregroundStyle(.white).padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom) }
             }
+            .confirmationDialog("この画像を消しますか？", isPresented: $confirm, titleVisibility: .visible) {
+                Button("消す", role: .destructive) {
+                    Task {
+                        do {
+                            try await model.deleteCapture(id, file: file)
+                            open = false
+                        } catch { self.error = "消せませんでした：\(error.localizedDescription)" }
+                    }
+                }
+            } message: { Text("ほかの端末からも消えます。元に戻せません。") }
         }
     }
 }
@@ -207,7 +225,7 @@ struct MarkdownLines: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, raw in
-                let line = String(raw)
+                let line = String(raw).replacingOccurrences(of: #"^(\s*)- \[ \] "#, with: "$1☐ ", options: .regularExpression).replacingOccurrences(of: #"^(\s*)- \[[xX]\] "#, with: "$1☑ ", options: .regularExpression)
                 let level = line.prefix(while: { $0 == "#" }).count
                 if level > 0 {
                     let h = line.dropFirst(level).trimmingCharacters(in: .whitespaces)

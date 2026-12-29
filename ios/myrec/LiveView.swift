@@ -5,6 +5,7 @@ struct LiveView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var marked = 0
+    @State private var memo = false
 
     var body: some View {
         if let live = model.live {
@@ -87,15 +88,19 @@ struct LiveView: View {
                 }
             }
 
-            Button {
-                model.addHighlight()
-                marked += 1
-            } label: {
-                Label(marks > 0 ? "印をつける（\(marks)）" : "印をつける", systemImage: "star")
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            HStack(spacing: 10) {
+                Button {
+                    model.addHighlight()
+                    marked += 1
+                } label: {
+                    Label(marks > 0 ? "印をつける（\(marks)）" : "印をつける", systemImage: "star")
+                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                }
+                .sensoryFeedback(.success, trigger: marked)
+                Button { memo = true } label: { Label("メモ", systemImage: "square.and.pencil").frame(maxWidth: .infinity).padding(.vertical, 10) }
             }
             .buttonStyle(.bordered)
-            .sensoryFeedback(.success, trigger: marked)
+            .sheet(isPresented: $memo) { MemoSheet(id: live.meetingId, live: true) }
             .disabled(live.stopping)
             .padding(.horizontal, 16).padding(.top, 10)
 

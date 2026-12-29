@@ -234,6 +234,7 @@ function seed(): MeetingRec[] {
   };
   transcriptOnly("m-1125", "1on1", at(2026, 11, 25, 16, 0), 28);
   transcriptOnly("m-1121", "企画レビュー", at(2026, 11, 21, 13, 0), 61, true);
+  transcriptOnly("m-1120w", "週次定例", at(2026, 11, 20, 14, 0), 52);
   transcriptOnly("m-1120", "朝会", at(2026, 11, 20, 9, 30), 14);
 
   return recs;
@@ -367,6 +368,28 @@ export function createMockBackend(): Backend {
   // 参加者（予定の出席者・CRM から来る）
   mockExtra["m-1127"] = { participants: [{ name: "佐藤 花子", email: "hanako.sato@example.co.jp" }, { name: "田中 一郎", email: "ichiro.tanaka@example.co.jp" }, { name: "鈴木 美咲", email: "misaki@partner.example.com" }] };
   mockExtra["m-1125"] = { participants: [{ name: "山本 健", email: "ken.yamamoto@example.co.jp" }] };
+  mockExtra["m-1127"].captures = [
+    { id: "cap1", ms: 330_000, file: "cap-mock.jpg", width: 1600, height: 900, source: "Google Chrome（進捗表）" },
+    { id: "cap2", ms: 700_000, file: "cap-mock.jpg", width: 1600, height: 900, source: "Keynote（デザイン案）" },
+    { id: "cap3", ms: 1_900_000, file: "cap-mock.jpg", width: 1600, height: 900 },
+  ];
+  mockExtra["m-1120w"] = {
+    participants: mockExtra["m-1127"].participants,
+    summary: "進捗とリリース日を確認しました。",
+    summaryData: {
+      v: 1,
+      overview: "進捗とリリース日を確認しました。",
+      decisions: [{ text: "リリースは 12/8 に行う", ms: 600_000 }, { text: "テスト環境は今週中に更新する", ms: 900_000 }],
+      issues: [],
+      todos: [
+        { text: "テスト環境を更新する", owner: "田中 一郎", due: "今週中", ms: 900_000, done: true, touched: true },
+        { text: "リリースの案内文を書く", owner: "佐藤 花子", due: "11/27", ms: 1_200_000 },
+        { text: "不具合の一覧を共有する", owner: "自分", due: null, ms: 1_500_000 },
+      ],
+      generatedAt: iso(at(2026, 11, 20, 14, 55)),
+      model: "mock",
+    },
+  };
   if (params.get("video")) mockExtra["m-1127"] = { ...mockExtra["m-1127"], video: { url: params.get("video"), status: "ready" } };
   // 発言 ID → 話者名（話者名を直したもの）
   const mockNames: Record<string, string> = {};
@@ -779,6 +802,7 @@ export function createMockBackend(): Backend {
       hasSummary: !!mockExtra[r.meeting.id]?.summaryData,
       summaryText: summarySnippet(mockExtra[r.meeting.id] as never),
       calendarEvent: (mockExtra[r.meeting.id]?.calendarEvent as never) ?? null,
+      captureCount: mockExtra[r.meeting.id]?.captures?.length ?? 0,
       people: (mockExtra[r.meeting.id]?.participants ?? []).map((p) => p.name).join("、") || [...new Set(r.utterances.map((u) => mockNames[u.id]).filter(Boolean))].join("、") || null,
       emails: (mockExtra[r.meeting.id]?.participants ?? []).map((p) => p.email).filter(Boolean).join("、") || null,
       status: r.meeting.status,
@@ -908,6 +932,27 @@ export function createMockBackend(): Backend {
       recs.set(id, r);
       emit("meeting_changed", { meetingId: id });
       return structuredClone(r.meeting);
+    },
+    import_transcript: ({ title, startedAt, lines }) => {
+      const id = newId("m");
+      const ls = lines as { startMs: number; endMs: number; text: string; speaker: string | null; me: boolean }[];
+      const t0 = Date.parse(String(startedAt));
+      recs.set(id, {
+        meeting: { id, title: String(title), meetingUrl: null, startedAt: iso(new Date(t0)), endedAt: iso(new Date(t0 + Math.max(...ls.map((l) => l.endMs)))), status: "ended" },
+        utterances: ls.map((l, i) => ({ id: `${id}-${i}`, meetingId: id, speaker: l.me ? "me" : "browser", startMs: l.startMs, endMs: l.endMs, text: l.text, engine: "import", finalizedAt: iso(new Date()), revision: 0, hidden: false }) as Utterance),
+        runs: [],
+        bot: noBot(),
+      });
+      ls.forEach((l, i) => l.speaker && !l.me && (mockNames[`${id}-${i}`] = l.speaker));
+      emit("meeting_changed", { meetingId: id });
+      return id;
+    },
+    import_audio: async ({ title, startedAt, onProgress }) => {
+      for (let i = 1; i <= 4; i++) {
+        (onProgress as (l: string, r: number) => void)(`文字にしています（${i} / 4）`, i / 4);
+        await new Promise((ok) => setTimeout(ok, 200));
+      }
+      return handlers.import_transcript({ title, startedAt, lines: [{ startMs: 0, endMs: 2000, text: "録音から起こした見本の字幕です。", speaker: null, me: false }] });
     },
     start_transcription: ({ meetingId, engine }) => {
       const r = get(String(meetingId));
@@ -1191,6 +1236,12 @@ export function createMockBackend(): Backend {
       emit("captures_changed", { meetingId: id, captures: list });
       return item;
     },
+    delete_capture: ({ meetingId, captureId }) => {
+      const id = String(meetingId);
+      const list = ((mockExtra[id]?.captures as CaptureItem[] | undefined) ?? []).filter((c) => c.id !== captureId);
+      mockExtra[id] = { ...(mockExtra[id] ?? {}), captures: list };
+      emit("captures_changed", { meetingId: id, captures: list, removed: String(captureId) });
+    },
     capture_src: () => ({ url: MOCK_CAPTURE_IMG }),
     current_audio_target: () => {
       const run = [...recs.values()].flatMap((r) => r.runs).find((r) => r.state === "running" || r.state === "starting");
@@ -1384,12 +1435,13 @@ export function createMockBackend(): Backend {
         model: "mock",
       };
     },
-    ask_meeting: async ({ meetingId, question }) => {
+    ask_meeting: async ({ meetingId, question, memo }) => {
       const id = String(meetingId);
       const q = String(question ?? "").trim();
       if (!q) throw new Error("質問を入れてください");
       await sleep(900);
       const last = get(id).utterances.filter((u) => !u.hidden).slice(-1)[0];
+      if (memo) return { id: "memo", q, a: `## 決まったこと\n- リリースは **予定どおり** 進める\n\n## 次にやること\n- [ ] 通知の文言を見直す（自分・今日中）\n- [ ] デザインの色を直す（佐藤 花子）`, at: new Date().toISOString() };
       const item = { id: `qa-${Date.now()}`, q, a: `（模擬の答え）「${q}」について：\n- 最後の発言は「${last?.text ?? "まだありません"}」です。\n- 見積もりは来週送る、と話していました。`, at: new Date().toISOString(), model: "mock" };
       const prev = (mockExtra[id]?.qa as QaItem[] | undefined) ?? [];
       mockExtra[id] = { ...(mockExtra[id] ?? {}), qa: [...prev, item] };
@@ -1412,6 +1464,8 @@ export function createMockBackend(): Backend {
         generatedAt: new Date().toISOString(),
         model: "mock",
       };
+      const kept = (mockExtra[id]?.summaryData?.todos ?? []).filter((t) => t.touched);
+      data.todos = [...kept, ...data.todos.filter((t) => !kept.some((k) => k.text === t.text))];
       mockExtra[id] = { ...(mockExtra[id] ?? {}), summary: data.overview, summaryData: data };
       return structuredClone(data);
     },

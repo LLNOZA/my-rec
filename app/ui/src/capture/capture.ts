@@ -95,7 +95,7 @@ async function requestTab(): Promise<{ stream: MediaStream | null; error: string
 /** 録った音声 */
 export interface Recording {
   blob: Blob;
-  ext: "m4a" | "webm";
+  ext: string;
 }
 
 function recorderMime(): { mime: string; ext: Recording["ext"] } | null {

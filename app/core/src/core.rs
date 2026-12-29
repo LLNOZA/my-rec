@@ -31,6 +31,7 @@ mod termfix;
 mod prep;
 mod calendar;
 mod backfill;
+mod import;
 pub use backfill::is_bot_segment;
 
 pub struct CoreConfig {
@@ -1529,6 +1530,7 @@ impl Core {
             "notes": ai_notes(&extra),
             "prepFiles": prep::ai_prep_files(&extra),
             "highlights": extra.get("highlights").cloned().unwrap_or(json!([])),
+            "keepTodos": extra["summaryData"]["todos"],
         });
         let v = c.summarize(&body).await?;
         let summary = v.get("summary").cloned().context("サーバーの応答に要約がありません")?;
@@ -1983,6 +1985,12 @@ impl Core {
         }
         // 送っているあいだに増えたものも残すため、読み直して印を付ける
         let mut list = self.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).and_then(|e| e.get("captures").and_then(Value::as_array).cloned()).unwrap_or_default();
+        // 送っているあいだに消したもの（17.91）は、クラウドにも残さない
+        for f in sent.iter().filter(|f| !list.iter().any(|x| x["file"].as_str() == Some(f.as_str()))) {
+            if let Err(e) = c.delete_file(&crate::sync::file_key(meeting_id, f)).await {
+                crate::alog!("capture delete {f}: {e:#}");
+            }
+        }
         for it in list.iter_mut() {
             if it["file"].as_str().is_some_and(|f| sent.iter().any(|s| s == f)) {
                 it["uploaded"] = json!(true);
@@ -1990,6 +1998,24 @@ impl Core {
         }
         let _ = self.put_extra(meeting_id, "captures", Value::Array(list));
         self.sync_kick.notify_one();
+    }
+
+    /// 17.91 キャプチャを 1 枚消す。クラウドにあるものは、そちらを消せたときだけ一覧から外す（消えたように見えて残るのを防ぐ）
+    pub async fn delete_capture(&self, meeting_id: &str, capture_id: &str) -> Result<()> {
+        let list = |me: &Self| me.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).and_then(|e| e.get("captures").and_then(Value::as_array).cloned()).unwrap_or_default();
+        let Some(item) = list(self).into_iter().find(|x| x["id"].as_str() == Some(capture_id)) else { return Ok(()) };
+        let file = item["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")).unwrap_or("").to_string();
+        if item["uploaded"] == json!(true) && !file.is_empty() {
+            self.bot_client()?.delete_file(&crate::sync::file_key(meeting_id, &file)).await?;
+        }
+        if !file.is_empty() {
+            let _ = std::fs::remove_file(self.meeting_dir(meeting_id).join(&file));
+        }
+        let left: Vec<Value> = list(self).into_iter().filter(|x| x["id"].as_str() != Some(capture_id)).collect();
+        self.put_extra(meeting_id, "captures", Value::Array(left.clone()))?;
+        self.sink.emit("captures_changed", json!({"meetingId": meeting_id, "captures": left, "removed": capture_id}));
+        self.sync_kick.notify_one();
+        Ok(())
     }
 
     /// キャプチャの画像の場所：手元にあればそのファイル、なければクラウドの期限つき URL
@@ -2047,6 +2073,8 @@ impl Core {
             "notes": ai_notes(&extra),
             "prepFiles": prep::ai_prep_files(&extra),
             "previous": extra.get("issues").cloned().unwrap_or(Value::Null),
+            // 17.85 利用者が触った「次にやること」は、作り直しても残す（選ぶのはサーバー）
+            "keepTodos": extra.pointer("/minutes/data/todos").or_else(|| extra.pointer("/summaryData/todos")),
         });
         Ok((body, n))
     }
@@ -2231,7 +2259,8 @@ impl Core {
         c.ask_all(&json!({"question": q, "history": history, "tzOffsetMin": tz})).await
     }
 
-    pub async fn ask_meeting(self: &Arc<Self>, id: &str, question: &str) -> Result<Value> {
+    /// memo（17.88）：答えは利用者のメモに入れる下書き。質問の記録（qa）には残さない
+    pub async fn ask_meeting(self: &Arc<Self>, id: &str, question: &str, memo: bool) -> Result<Value> {
         let q = question.trim();
         if q.is_empty() {
             bail!("質問を入れてください");
@@ -2248,7 +2277,7 @@ impl Core {
             })
             .collect();
         let extra = d.extra.clone().unwrap_or(json!({}));
-        let history: Vec<Value> = extra.get("qa").and_then(Value::as_array).map(|a| a.iter().map(|x| json!({"q": x["q"], "a": x["a"]})).collect()).unwrap_or_default();
+        let history: Vec<Value> = extra.get("qa").filter(|_| !memo).and_then(Value::as_array).map(|a| a.iter().map(|x| json!({"q": x["q"], "a": x["a"]})).collect()).unwrap_or_default();
         let body = json!({
             "title": d.meeting.title,
             "language": self.settings.read().unwrap().language,
@@ -2261,6 +2290,7 @@ impl Core {
             "prepFiles": prep::ai_prep_files(&extra),
             "summary": extra.get("summary").cloned().unwrap_or(Value::Null),
             "question": q,
+            "memo": memo,
             "history": history,
         });
         let v = c.ask(&body).await?;
@@ -2271,6 +2301,9 @@ impl Core {
             "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "model": v.get("model").cloned().unwrap_or(Value::Null),
         });
+        if memo {
+            return Ok(item);
+        }
         // 待っているあいだに増えた質問（別の画面・別の Mac）も残す
         let mut list = self.db.meeting_extra(id).ok().and_then(|(e, _)| e).and_then(|e| e.get("qa").and_then(Value::as_array).cloned()).unwrap_or_default();
         list.push(item.clone());
@@ -3143,14 +3176,14 @@ impl Core {
 
 // ---- 会議の追加情報（CONTRACTS.md 9章）----
 impl Core {
-    /// 自分で書く項目（メモ・印）。CRM などが足した項目は書き換えない
+    /// 自分で書く項目（メモ・印）と、利用者が直した要約・議事メモ（17.85）。CRM などが足した項目は書き換えない
     pub fn set_meeting_extra(&self, meeting_id: &str, key: &str, value: Value) -> Result<()> {
-        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants" | "assistMode") {
+        if !matches!(key, "notes" | "prep" | "calendarEvent" | "highlights" | "participants" | "assistMode" | "summary" | "summaryData" | "minutes") {
             bail!("この項目は書き換えられません");
         }
         self.put_extra(meeting_id, key, value)?;
-        if key == "calendarEvent" {
-            // カレンダーの画面に、紐付けが変わったことを知らせる
+        if matches!(key, "calendarEvent" | "summary") {
+            // 予定の紐付けと一覧の要約を更新する。要約の手直しは summaryData → summary の最後に一度だけ知らせる。
             self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
         }
         self.sync_kick.notify_one();
@@ -3398,6 +3431,10 @@ impl Core {
     /// 新しい版を初めて開いたとき、マイクが許可されていなければ、古い版に結びついた許可を消して求め直す。
     /// （アドホック署名だった版から入れ直すと、システム設定でオンにしても効かないことがあるため）
     pub async fn fix_permissions_after_update(self: &Arc<Self>, build_id: &str) {
+        // 試しに動かすとき（17.92）と試験では、ふだん使っているアプリの許可に触らない
+        if !self.secrets.is_keychain() {
+            return;
+        }
         let mark = self.data_dir.join("last-helper-build");
         let last = std::fs::read_to_string(&mark).unwrap_or_default();
         if last.trim() == build_id {
@@ -3512,6 +3549,24 @@ mod meeting_start_tests {
             f: Box::new(|_| unreachable!("no audio in lifecycle tests")),
         })));
         core
+    }
+
+    #[tokio::test]
+    async fn summary_edit_notifies_meeting_list_once_after_both_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = RecordingSink::default();
+        let core = isolated_core(dir.path(), Arc::new(sink.clone()));
+        let id = core.create_meeting(Some("週次の定例"), None).unwrap().id;
+        core.put_extra(&id, "summary", json!("変更前")).unwrap();
+        assert_eq!(core.list_meetings(None).unwrap()[0].summary_text.as_deref(), Some("変更前"));
+        sink.events.lock().unwrap().clear();
+
+        // 画面の summaryWrites と同じ順で保存する。
+        core.set_meeting_extra(&id, "summaryData", json!({"overview": "変更後", "edited": true})).unwrap();
+        assert!(sink.named("meeting_changed").is_empty());
+        core.set_meeting_extra(&id, "summary", json!("変更後")).unwrap();
+        assert_eq!(sink.named("meeting_changed"), vec![json!({"meetingId": id})]);
+        assert_eq!(core.list_meetings(None).unwrap()[0].summary_text.as_deref(), Some("変更後"));
     }
 
     fn event() -> CalendarEvent {

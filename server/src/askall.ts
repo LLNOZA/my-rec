@@ -140,7 +140,7 @@ export function loadDetails(db: SqlDb, uid: string, picked: IndexEntry[]): Detai
     const sd = d.summaryData;
     const summary =
       sd && typeof sd === "object"
-        ? [sd.overview, ...(["decisions", "issues", "todos"] as const).flatMap((k) => (Array.isArray(sd[k]) ? sd[k].map((x: any) => `- ${x.text}${x.owner ? `（${x.owner}）` : ""}`) : []))].filter(Boolean).join("\n")
+        ? [sd.overview, ...(["decisions", "issues", "todos"] as const).flatMap((k) => (Array.isArray(sd[k]) ? sd[k].map((x: any) => `- ${x.done ? "（済み）" : ""}${x.text}${x.owner ? `（${x.owner}）` : ""}`) : []))].filter(Boolean).join("\n")
         : typeof d.summary === "string" && d.summary.trim()
           ? d.summary
           : null;

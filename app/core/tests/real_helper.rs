@@ -76,8 +76,19 @@ async fn real_helper_and_mac_speech_end_to_end() {
     let m = c.create_meeting(Some("実ヘルパー試験"), None).unwrap();
     let run = c.start_transcription(&m.id, Some(EngineId::Mac)).await.unwrap();
     assert_eq!(run.engine, EngineId::Mac);
-    // この環境ではマイクの許可がない → 片系統の失敗として扱われ、止まらない
-    let mic_failed = wait_until(|| c.list_notices().iter().any(|n| n.kind == "track_failed_mic"), 5).await;
+    // 初回の許可確認が終わった後の状態で判定する。DB の初期値も running なので、機器名の到着まで待つ。
+    let permissions = c.permissions().await;
+    let mic_granted = match permissions["mic"].as_str() {
+        Some("granted") => true,
+        Some("denied" | "restricted") => false,
+        other => panic!("unexpected mic permission after capture start: {other:?}"),
+    };
+    let mic_ready = wait_until(|| {
+        let runs = c.db.runs(&m.id).unwrap();
+        let mic = runs.iter().find(|r| r.id == run.id).unwrap().tracks.iter().find(|t| t.kind == TrackKind::Mic).unwrap();
+        let failed_notice = c.list_notices().iter().any(|n| n.kind == "track_failed_mic" && n.meeting_id.as_deref() == Some(&m.id));
+        if mic_granted { mic.state == "running" && mic.device.is_some() && !failed_notice } else { mic.state == "failed" && failed_notice }
+    }, 5).await;
 
     // ブラウザ音声：s01 → s03 → s06、自分：s02 → s04
     let browser = [s("s01"), sil(1500), s("s03"), sil(1500), s("s06"), sil(1500)].concat();
@@ -109,7 +120,7 @@ async fn real_helper_and_mac_speech_end_to_end() {
         assert!(best < 0.2, "{text}: best CER {best:.2}");
     }
     assert!(us.iter().all(|u| u.engine == "mac_analyzer"));
-    assert!(mic_failed, "mic permission failure surfaced as a notice");
+    assert!(mic_ready, "mic track and failure notice must match permission {}", permissions["mic"]);
     let txt = c.export_meeting(&m.id, "md").unwrap();
     assert!(txt.contains("ブラウザ音声") && txt.contains("自分"));
 }
@@ -181,6 +192,7 @@ async fn helper_is_restarted_after_exit() {
 }
 
 /// 選んだブラウザ（Chrome）が鳴らず、Edge が鳴っていたら、録音を続けたまま Edge に切り替え、お知らせを出す。「戻す」で元に戻る。
+/// 切り替えるのはこの録音の対象だけで、保存した設定は変えない（17.71）。
 /// 見えない Edge（--headless）で無音のファイルを流して試す。Edge がない、または Chrome が鳴っている環境では飛ばす。
 #[tokio::test(flavor = "multi_thread")]
 async fn switches_to_the_browser_that_is_playing() {
@@ -223,19 +235,20 @@ async fn switches_to_the_browser_that_is_playing() {
     let n = c.list_notices().into_iter().find(|n| n.kind == "browser_switched").unwrap();
     assert!(n.title.contains("Microsoft Edge"), "{}", n.title);
     assert!(n.actions.iter().any(|a| a.id == "undo_browser_switch" && a.label.contains("Google Chrome")), "{:?}", n.actions);
-    assert_eq!(c.get_settings().browser, "Microsoft Edge");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Microsoft Edge"));
+    assert_eq!(c.get_settings().browser, "Google Chrome", "saved setting is kept");
     // 録音は続いている
     assert_eq!(c.active_meeting().as_deref(), Some(m.id.as_str()));
-    // 戻す：設定も Chrome に戻り、この録音ではもう切り替えない
+    // 戻す：この録音の対象が Chrome に戻り、もう切り替えない
     c.notice_action(&n.id, "undo_browser_switch").await.unwrap();
-    assert_eq!(c.get_settings().browser, "Google Chrome");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Google Chrome"));
     tokio::time::sleep(Duration::from_secs(16)).await;
     assert!(!c.list_notices().iter().any(|n| n.kind == "browser_switched"), "switched again after undo");
     c.stop_transcription(&m.id).await.unwrap();
     let _ = edge.kill();
 }
 
-/// 会議中に、取り込むブラウザを自分で選ぶ。その場で切り替わり、設定も変わる。自分で選んだあとは自動では切り替えない
+/// 会議中に、取り込むブラウザを自分で選ぶ。その場で切り替わるが、保存した設定は変わらない（17.71）
 #[tokio::test(flavor = "multi_thread")]
 async fn choose_capture_browser_while_recording() {
     if !Path::new(HELPER).exists() {
@@ -255,11 +268,14 @@ async fn choose_capture_browser_while_recording() {
     assert_eq!(c.get_settings().browser, "Microsoft Edge");
     let m = c.create_meeting(Some("ブラウザを選ぶ試験"), None).unwrap();
     c.start_transcription(&m.id, Some(EngineId::Mac)).await.unwrap();
+    assert_eq!(c.current_audio_target().as_deref(), Some("Microsoft Edge"));
     c.choose_capture_browser("Google Chrome").await.unwrap();
-    assert_eq!(c.get_settings().browser, "Google Chrome");
+    assert_eq!(c.current_audio_target().as_deref(), Some("Google Chrome"));
+    assert_eq!(c.get_settings().browser, "Microsoft Edge", "saved setting is kept");
     assert_eq!(c.active_meeting().as_deref(), Some(m.id.as_str()), "recording continues");
     assert!(c.choose_capture_browser("  ").await.is_err());
     c.stop_transcription(&m.id).await.unwrap();
+    assert_eq!(c.current_audio_target(), None, "the choice was only for that recording");
 }
 
 /// 会議の見張り（17.13）：本物のヘルパーが、マイクを使うアプリ（bundle ID が Zoom の試験用アプリ）を見つけ、
@@ -416,6 +432,49 @@ async fn transcribes_the_whole_bot_recording() {
     let again = visible();
     assert_eq!(again.len(), before, "no duplicates after re-transcribing");
     assert!(again.iter().all(|u| !live.contains(&u.id) && !vis.iter().any(|v| v.id == u.id)), "new bot captions replace the old ones");
+}
+
+/// 17.90 録音のファイル（m4a）の取り込み：受け取り → 本物の復号 → 区切り → 文字起こし
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_an_audio_file() {
+    use base64::Engine as _;
+    if !Path::new(HELPER).exists() {
+        eprintln!("skip: helper not built");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let c = Core::start(
+        CoreConfig { data_dir: d.path().join("app"), helper_exe: Some(PathBuf::from(HELPER)), secrets: Secrets::files(d.path().join("secrets")), detector: default_detector, vad: VadConfig::default() },
+        Arc::new(RecordingSink::default()),
+    )
+    .await
+    .unwrap();
+    let (wav, m4a) = (d.path().join("in.wav"), d.path().join("in.m4a"));
+    write_wav(&wav, &[s("s01"), sil(1500), s("s03"), sil(1500)].concat()).unwrap();
+    assert!(std::process::Command::new("afconvert").args(["-f", "m4af", "-d", "aac"]).arg(&wav).arg(&m4a).status().unwrap().success());
+    let bytes = std::fs::read(&m4a).unwrap();
+    let mut at = 0;
+    for part in bytes.chunks(30_000) {
+        c.import_audio_chunk("up1", at, &base64::engine::general_purpose::STANDARD.encode(part)).unwrap();
+        at += part.len() as u64;
+    }
+    let id = c.import_audio("up1", "m4a", "ボイスメモ", "2026-11-20T05:00:00Z").await.unwrap();
+    let m = c.get_meeting(&id).unwrap();
+    assert_eq!(m.meeting.status, MeetingStatus::Ended);
+    assert!(m.bot.audio_path.as_deref().is_some_and(|p| Path::new(p).exists()));
+    let extra = m.extra.unwrap();
+    assert!(extra["botTranscript"]["segments"].as_i64().unwrap() >= 2, "{extra}");
+    assert!(extra["botTranscript"]["durationMs"].as_i64().unwrap() > 5_000, "{extra}");
+    assert_ne!(m.meeting.ended_at.as_deref(), Some("2026-11-20T05:00:00.000Z"));
+    // 壊れたファイルは、会議を残さない
+    c.import_audio_chunk("up2", 0, "AAAA").unwrap();
+    assert!(c.import_audio("up2", "m4a", "壊れた", "2026-11-20T05:00:00Z").await.is_err());
+    assert_eq!(c.list_meetings(None).unwrap().len(), 1);
+    if wait_until(|| c.db.pending_count(&id).unwrap() == 0, 90).await {
+        for u in c.db.utterances(&id).unwrap() {
+            eprintln!("import: {}ms {}", u.start_ms, u.text);
+        }
+    }
 }
 
 /// 17.34 ボットの録音が無音（文字にならない）なら、ライブの字幕は隠さない。作り直しても同じ

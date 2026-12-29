@@ -57,6 +57,8 @@ struct DetailView: View {
 
             summarySection(m, hasUtterances: !utts.isEmpty, live: live)
             MinutesSection(m: m)
+            if !live { TodoSection(id: id, m: m, jump: audio ? { jump($0) } : nil) }
+            MemoSection(id: id, m: m)
             CapturesSection(id: id, m: m)
             PrepSection(id: id, m: m)
             MeetingLinksSection(id: id)
@@ -164,7 +166,7 @@ struct DetailView: View {
         Section {
             if let s = m.summary {
                 Text(s.overview)
-                ForEach([("決まったこと", s.decisions), ("課題", s.issues), ("次にやること", s.todos)], id: \.0) { label, items in
+                ForEach([("決まったこと", s.decisions), ("課題", s.issues)], id: \.0) { label, items in
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(label).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)

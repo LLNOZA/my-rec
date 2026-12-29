@@ -168,6 +168,22 @@ async fn stop_transcription(core: State<'_, Arc<Core>>, meeting_id: String) -> R
 async fn call_bot(core: State<'_, Arc<Core>>, meeting_id: String, meeting_url: String) -> R<BotSession> {
     core.inner().clone().call_bot(&meeting_id, &meeting_url).await.map_err(e)
 }
+/// 17.90 文字起こし・録音の取り込み
+#[tauri::command]
+fn import_transcript(core: State<'_, Arc<Core>>, title: String, started_at: String, lines: Vec<Value>) -> R<String> {
+    core.import_transcript(&title, &started_at, &lines).map_err(e)
+}
+
+#[tauri::command]
+fn import_audio_chunk(core: State<'_, Arc<Core>>, upload: String, offset: u64, data: String) -> R<()> {
+    core.import_audio_chunk(&upload, offset, &data).map_err(e)
+}
+
+#[tauri::command]
+async fn import_audio(core: State<'_, Arc<Core>>, upload: String, ext: String, title: String, started_at: String) -> R<String> {
+    core.inner().clone().import_audio(&upload, &ext, &title, &started_at).await.map_err(e)
+}
+
 #[tauri::command]
 async fn retranscribe_from_bot(core: State<'_, Arc<Core>>, meeting_id: String) -> R<usize> {
     core.inner().clone().retranscribe_from_bot(&meeting_id).await.map_err(e)
@@ -761,6 +777,11 @@ async fn undo_term_fixes(core: State<'_, Arc<Core>>, meeting_id: String, batch: 
     blocking(move || c.undo_term_fixes(&meeting_id, batch.as_deref())).await
 }
 #[tauri::command]
+async fn delete_capture(core: State<'_, Arc<Core>>, meeting_id: String, capture_id: String) -> R<()> {
+    core.inner().delete_capture(&meeting_id, &capture_id).await.map_err(e)
+}
+
+#[tauri::command]
 async fn add_capture_image(core: State<'_, Arc<Core>>, meeting_id: String, data: String, width: Option<i64>, height: Option<i64>) -> R<Value> {
     core.inner().add_capture_image(&meeting_id, &data, width, height).await.map_err(e)
 }
@@ -814,8 +835,8 @@ async fn ask_all(core: State<'_, Arc<Core>>, question: String, history: Value) -
 }
 
 #[tauri::command]
-async fn ask_meeting(core: State<'_, Arc<Core>>, meeting_id: String, question: String) -> R<Value> {
-    core.inner().ask_meeting(&meeting_id, &question).await.map_err(e)
+async fn ask_meeting(core: State<'_, Arc<Core>>, meeting_id: String, question: String, memo: Option<bool>) -> R<Value> {
+    core.inner().ask_meeting(&meeting_id, &question, memo.unwrap_or(false)).await.map_err(e)
 }
 
 #[tauri::command]
@@ -902,6 +923,11 @@ fn helper_path(app: &AppHandle) -> Option<PathBuf> {
     dev.exists().then_some(dev)
 }
 
+/// 17.92 試しに動かすときの置き場（環境変数 MYREC_DATA_DIR）。ふだん使っているアプリの会議・ログイン・自動起動に触らずに動かす
+fn trial_dir() -> Option<PathBuf> {
+    std::env::var_os("MYREC_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
 const LAUNCH_AGENT: &str = "jp.myrec.desktop";
 
 fn launch_agent_path() -> Option<PathBuf> {
@@ -915,6 +941,9 @@ fn xml_escape(s: &str) -> String {
 /// ログイン時の自動起動：LaunchAgent を置く／消す。アプリの場所が変わっていたら書き直す。
 /// ディスクイメージから直接開いたとき（場所が毎回変わる）と開発中のビルドでは置かない
 fn apply_launch_at_login(enabled: bool) {
+    if trial_dir().is_some() {
+        return;
+    }
     let Some(plist) = launch_agent_path() else { return };
     if !enabled {
         if plist.exists() {
@@ -997,8 +1026,18 @@ fn main() {
         )
         .setup(|app| {
             let handle = app.handle().clone();
-            let data_dir = app.path().app_data_dir()?;
-            if let Some(d) = myrec_core::applog::default_dir() {
+            let trial = trial_dir();
+            let data_dir = match &trial {
+                Some(d) => {
+                    std::fs::create_dir_all(d)?;
+                    // 録音・画像を画面から読めるように（ふだんの置き場は tauri.conf.json の assetProtocol にある）
+                    app.asset_protocol_scope().allow_directory(d, true)?;
+                    d.clone()
+                }
+                None => app.path().app_data_dir()?,
+            };
+            let secrets = trial.as_ref().map_or_else(Secrets::keychain, |d| Secrets::files(d.join("secrets")));
+            if let Some(d) = trial.map(|d| d.join("logs")).or_else(myrec_core::applog::default_dir) {
                 myrec_core::applog::init(&d);
             }
             let helper = helper_path(&handle);
@@ -1006,7 +1045,7 @@ fn main() {
                 eprintln!("myrec-helper が見つかりません（Mac 内蔵の音声認識と音声の取得は使えません）");
             }
             let core = tauri::async_runtime::block_on(Core::start(
-                CoreConfig { data_dir, helper_exe: helper, secrets: Secrets::keychain(), detector: default_detector, vad: VadConfig::default() },
+                CoreConfig { data_dir, helper_exe: helper, secrets, detector: default_detector, vad: VadConfig::default() },
                 Arc::new(TauriSink { app: handle.clone() }),
             ))?;
             app.manage(core.clone());
@@ -1160,6 +1199,9 @@ fn main() {
             call_bot,
             leave_bot,
             retranscribe_from_bot,
+            import_transcript,
+            import_audio_chunk,
+            import_audio,
             end_meeting,
             rename_meeting,
             delete_meeting,
@@ -1187,6 +1229,7 @@ fn main() {
             capture_now,
             consume_capture_failure,
             add_capture_image,
+            delete_capture,
             add_term_in_meeting,
             event_prep,
             list_calendars,

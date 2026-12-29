@@ -2,7 +2,7 @@
 import type { FileStore } from "./files.ts";
 import { Directory, handleDirHttp } from "./directory.ts";
 import { getPrefs, putPrefs } from "./prefs.ts";
-import { issuesWithClaude, minutesWithClaude, parseIssuesInput } from "./issues.ts";
+import { issuesWithClaude, minutesTextUnder, minutesWithClaude, parseIssuesInput } from "./issues.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
 import { HEADERS as BOOKING_HEADERS, bookingExists, bookingOf, bookingPage, bookingProblem, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
@@ -24,6 +24,7 @@ import { Drive, RoutedFileStore } from "./drive.ts";
 import { aboutPage, privacyPage } from "./legal.ts";
 import { addPrepFile, attachmentBlocks, findPrep, putPrepText, removePrepFile, setPrepFileAi, validPrepKey, PREP_MAX_FILE_BYTES } from "./prep.ts";
 import { parseTermFixInput, termFixWithClaude, termWord, type TermFixFn } from "./termfix.ts";
+import { parseKeptTodos, withKeptTodos } from "./keptTodos.ts";
 import { cleanTerms, getVocabulary, parseSummaryInput, parseTitleInput, pastTitlesFor, type PastMeetingRow, parseAskInput, askWithClaude, suggestVocabularyWithClaude, vocabMaterial, setVocabularySeeded, VOCAB_MAX_TERMS, putVocabulary, summarizeWithClaude, summaryText, testAnthropicKey, titleWithClaude, vocabularyPrompt } from "./summary.ts";
 
 const MAX_BODY = 1024 * 1024;
@@ -551,7 +552,10 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     input.vocabulary = getVocabulary(d.db, uid).terms;
     input.attachments = (await attachmentBlocks(d.files, uid, (body as { prepFiles?: unknown }).prepFiles)).blocks;
     const r = await (d.summarize ?? summarizeWithClaude)(key, input, new Date(d.service.now()).toISOString());
-    if (r.ok) return json(200, { summary: r.summary, text: summaryText(r.summary) });
+    if (r.ok) {
+      const summary = { ...r.summary, todos: withKeptTodos(parseKeptTodos(body), r.summary.todos, (t) => t) };
+      return json(200, { summary, text: summaryText(summary) });
+    }
     return json(r.retryable ? 503 : 502, { error: r.retryable ? "retryable" : "fatal", message: r.message });
   }
 
@@ -697,7 +701,10 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       return json(r.retryable ? 503 : 502, { error: r.retryable ? "retryable" : "fatal", message: r.message });
     }
     const r = await (d.minutes ?? minutesWithClaude)(key, input);
-    if (r.ok) return json(200, { minutes: r.minutes, text: r.text, model: r.model });
+    if (r.ok) {
+      const minutes = { ...r.minutes, todos: withKeptTodos(parseKeptTodos(body), r.minutes.todos, ({ ms: _, ...t }) => ({ ...t, owner: t.owner ?? "", due: t.due ?? "" })) };
+      return json(200, { minutes, text: minutesTextUnder(r.text, minutes), model: r.model });
+    }
     return json(r.retryable ? 503 : 502, { error: r.retryable ? "retryable" : "fatal", message: r.message });
   }
 
@@ -1002,6 +1009,13 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       return new Response(null, { status: size === null ? 404 : 200, headers: size === null ? {} : { "Content-Length": String(size) } });
     }
     if (method === "GET") return serveFile(req, d.files, key, "no-store");
+    // 17.91 撮った画像だけは 1 枚ずつ消せる。録音・録画は会議ごと消す。
+    // 会議の文書より先に画像が届いているあいだも、置ける人（上の PUT と同じ）は消せる
+    if (method === "DELETE") {
+      if (!/^meetings\/[^/]+\/cap-/.test(key)) throw new HttpError(403, "forbidden", "このファイルは消せません");
+      await d.files.delete(key);
+      return json(200, { ok: true });
+    }
     throw new HttpError(405, "method_not_allowed", "使えないメソッドです");
   }
 

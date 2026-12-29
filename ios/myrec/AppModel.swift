@@ -229,8 +229,10 @@ final class AppModel {
         }
         return loaded
     }
+    /// どこまで同期したか（lastSeq）も入っている。会議の文書より先に書くと、その間にアプリが落ちたとき、
+    /// 「受け取った」ことだけが残って、その会議が二度と一覧に出ない。だから文書を書き終えてから書く
     private func saveMeta() {
-        if let d = try? JSONEncoder().encode(meta) { try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic) }
+        if let d = try? JSONEncoder().encode(meta) { writer.writeAfterDocs(d, to: dir.appendingPathComponent("meta.json")) }
     }
     private func saveDoc(_ c: Cached) { writer.save(c) }
     private func removeDoc(_ id: String) {
@@ -392,8 +394,10 @@ final class AppModel {
         do {
             for _ in 0..<3 {
                 try await pull(api)
+                // 会議を先に、録音をあとに送る。録音だけ届いている間は、サーバーがだれの録音か分からず再生できない
+                let more = (try? await pushDirty(api)) ?? true
                 await uploadRecordings(api)
-                if try await pushDirty(api) == false { break }
+                if try await pushDirty(api) == false, !more { break }
             }
             syncError = nil
             lastSyncedAt = Date()
@@ -503,13 +507,16 @@ final class AppModel {
         for u in meta.uploads {
             if live?.meetingId == u.meetingId { continue }
             let url = recordingURL(u)
-            guard FileManager.default.fileExists(atPath: url.path), docs[u.meetingId]?.deleted == false else {
+            guard FileManager.default.fileExists(atPath: url.path), let c = docs[u.meetingId], !c.deleted else {
                 meta.uploads.removeAll { $0 == u }
                 saveMeta()
                 continue
             }
+            // 会議がまだサーバーにない：録音は手元に残し、会議が届いてから送る
+            if c.seq == 0, c.dirty { continue }
             do {
-                try await api.upload("/v1/files/meetings/\(u.meetingId)/\(u.file)", file: url, contentType: "audio/mp4")
+                // 種類はサーバーがファイル名から決める
+                try await api.upload("/v1/files/meetings/\(u.meetingId)/\(u.file)", file: url, contentType: u.file.hasSuffix(".m4a") ? "audio/mp4" : "application/octet-stream")
                 mutate(u.meetingId) { d in
                     if d.json["audio"].isNull && d.json["video"].isNull { d.json["audio"] = .obj(["file": .str(u.file), "status": .str("ready")]) }
                 }
@@ -602,17 +609,7 @@ final class AppModel {
         let work: @MainActor () async -> Void = { [weak self] in
             defer { state.pending -= 1 }
             do {
-                let wav = encodeWav(seg.samples)
-                let text: String
-                if kind == .device {
-                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("seg-\(UUID().uuidString).wav")
-                    try wav.write(to: url)
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    text = try await Transcriber.onDevice(wav: url, locale: lang, hints: hints)
-                } else {
-                    guard let api else { throw TranscribeError(message: "ログインしてください", fatal: true) }
-                    text = try await Transcriber.server(api: api, wav: wav, language: lang)
-                }
+                let text = try await Transcriber.text(seg.samples, kind: kind, api: api, language: lang, hints: hints)
                 let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { return }
                 self?.mutate(state.meetingId, pushAfter: 4) { d in
@@ -877,7 +874,7 @@ struct MeetingRowInfo: Identifiable, Equatable {
         botActive = m.botActive
         botStatus = m.botStatus
         // 一覧に出す要約の頭（要約の概要 ＞ 要約 ＞ 議事メモ）
-        let raw = m.json["summaryData"]["overview"].string ?? m.summaryText ?? m.json["minutes"]["text"].string
+        let raw = m.summary?.overview ?? m.summaryText ?? m.json["minutes"]["text"].string
         if let t = raw?.replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
             snippet = String(t.replacingOccurrences(of: "\n", with: " ").prefix(120))
         }
@@ -908,6 +905,13 @@ final class DocWriter: @unchecked Sendable {
             for f in files { try? FileManager.default.removeItem(at: f) }
         }
     }
+    /// 待っている会議を書き終えてから、data を書く（同期の目印を、会議より先に残さない）
+    func writeAfterDocs(_ data: Data, to url: URL) {
+        q.async(qos: .userInitiated, flags: .enforceQoS) {
+            self.writeAll()
+            try? data.write(to: url, options: .atomic)
+        }
+    }
     /// 待っている分を今すぐ書き終える（アプリが裏に回るとき）
     func flush() { q.sync { writeAll() } }
 
@@ -921,5 +925,80 @@ final class DocWriter: @unchecked Sendable {
                 try? d.write(to: dir.appendingPathComponent("\(c.id).json"), options: .atomic)
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- 録音・文字起こしの取り込み（17.90）
+
+extension AppModel {
+    /// 終わった会議として作る（Mac・ブラウザ版と同じ形）
+    private func createPast(id: String, title: String, startedAt: Date, kind: String, engine: String, durationMs: Int, lines: [ImportLine], me: String?) {
+        let now = nowIso()
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var d = MeetingDoc.new(id: id, title: name.isEmpty ? "取り込んだ会議" : name, meetingUrl: nil, startedAt: startedAt)
+        d.json["utterances"] = .arr(lines.map { l in
+            let mine = me != nil && l.speaker == me
+            var u: JSON = .obj([
+                "id": .str(ulid()), "speaker": .str(mine ? "me" : "browser"), "startMs": .num(Double(l.startMs)), "endMs": .num(Double(max(l.endMs, l.startMs + 1))),
+                "text": .str(l.text), "engine": .str(engine), "finalizedAt": .str(now), "revision": .num(0), "hiddenReason": .null,
+            ])
+            if let s = l.speaker, !mine { u["speakerName"] = .str(s) }
+            return u
+        })
+        d.json["imported"] = .obj(["at": .str(now), "kind": .str(kind)])
+        d.end(at: startedAt.addingTimeInterval(Double(durationMs) / 1000))
+        create(d)
+    }
+
+    func importTranscript(_ p: ParsedTranscript, title: String, startedAt: Date, me: String?) throws -> String {
+        guard !p.lines.isEmpty else { throw AppError(message: "取り込める発言がありません") }
+        guard p.lines.count <= 20_000 else { throw AppError(message: "発言が多すぎます（20000 件まで）") }
+        let id = ulid()
+        createPast(id: id, title: title, startedAt: startedAt, kind: "text", engine: "import", durationMs: p.lines.map(\.endMs).max() ?? 0, lines: p.lines, me: me)
+        return id
+    }
+
+    /// 録音のファイルを区切って、設定で選んだ方法で文字にする。全部できてから会議を作る（途中でやめたら何も残さない）
+    func importAudio(_ file: URL, title: String, startedAt: Date, onProgress: @escaping (Double) -> Void) async throws -> String {
+        let kind = engine, lang = language, hints = vocabulary, api = api
+        if kind == .device, await Transcriber.requestSpeechPermission() == false {
+            throw AppError(message: "音声認識が許可されていません。「設定」アプリの myrec で音声認識をオンにするか、myrec の設定で OpenAI を選んでください")
+        }
+        guard let reader = try? AudioFileReader(file) else { throw AppError(message: "この音声は読めませんでした。m4a・mp3・wav を試してください") }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        var lines: [ImportLine] = []
+        while let segs = try await Task.detached(priority: .userInitiated, operation: { try reader.next() }).value {
+            // OpenAI には 3 つずつ、iPhone 内蔵は 1 つずつ
+            let width = kind == .server ? 3 : 1
+            for from in stride(from: 0, to: segs.count, by: width) {
+                try Task.checkCancellation()
+                let part = Array(segs[from..<min(from + width, segs.count)])
+                let texts = try await withThrowingTaskGroup(of: (Int, String).self) { g -> [String] in
+                    for (i, s) in part.enumerated() {
+                        g.addTask { (i, try await Transcriber.text(s.samples, kind: kind, api: api, language: lang, hints: hints)) }
+                    }
+                    var out = Array(repeating: "", count: part.count)
+                    for try await (i, t) in g { out[i] = t.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    return out
+                }
+                for (s, t) in zip(part, texts) where t.contains(where: { $0.isLetter || $0.isNumber }) {
+                    lines.append(ImportLine(startMs: s.startMs, endMs: s.endMs, text: t, speaker: nil))
+                }
+            }
+            onProgress(reader.progress)
+        }
+        try Task.checkCancellation()
+        guard !lines.isEmpty else { throw AppError(message: "この録音から文字を起こせませんでした") }
+        let id = ulid()
+        let ext = file.pathExtension.lowercased()
+        let up = PendingUpload(meetingId: id, file: "rec-import.\(ext.isEmpty ? "m4a" : ext)")
+        let dst = recDir.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file, to: dst.appendingPathComponent(up.file))
+        createPast(id: id, title: title, startedAt: startedAt, kind: "audio", engine: kind.rawValue, durationMs: reader.durationMs, lines: lines, me: nil)
+        meta.uploads.append(up)
+        saveMeta()
+        return id
     }
 }

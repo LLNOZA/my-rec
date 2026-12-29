@@ -1,4 +1,4 @@
-import type { CalendarItem, MacEvent } from "./types";
+import type { CalendarItem, CalendarLink, MacEvent } from "./types";
 
 const sameTime = (a: string | undefined, b: string) => !!a && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b);
 
@@ -34,4 +34,13 @@ export function matchEventMeetings(meetings: CalendarItem[], events: MacEvent[],
     if ([...candidates.values()].filter((xs) => xs.includes(m)).length === 1) result.set(e, m);
   }
   return result;
+}
+
+/** 会議に結び付けた予定を、いまの予定の中から探す。繰り返しは同じ回だけ。1 回きりの予定は、時刻を動かしていても見つける */
+export function findLinkedEvent(events: MacEvent[], l: CalendarLink): MacEvent | null {
+  if (l.detached) return null;
+  const same = events.filter((e) => (!!l.id && e.id === l.id) || (!!l.uid && e.uid === l.uid));
+  const exact = same.filter((e) => sameTime(l.start, e.start));
+  const pool = exact.length ? exact : same.filter((e) => !e.recurring);
+  return pool.find((e) => !!l.calendarId && e.calendarId === l.calendarId) ?? pool[0] ?? null;
 }

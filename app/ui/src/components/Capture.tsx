@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, audioSrc, errorMessage, isWeb, on, onCaptureFailure } from "../api";
 import type { CaptureItem, CaptureTarget } from "../types";
 import { clock } from "../format";
+import { askConfirm } from "./askConfirm";
 import { toast } from "./Toast";
 
 
@@ -89,9 +90,11 @@ export function CaptureControls({ meetingId }: { meetingId: string }) {
     });
   }, [meetingId]);
   useEffect(() => on("captures_changed", (e) => {
-    if (e.meetingId !== meetingId) return;
+    // 消したとき（removed）は、残りの最後の 1 枚を「いま撮ったもの」と取り違えない
+    if (e.meetingId !== meetingId || e.removed) return;
     const item = e.captures[e.captures.length - 1];
-    if (item?.source) setTarget(item.source);
+    // 貼った画像は、撮る対象ではない
+    if (item?.source && item.source !== "貼り付け") setTarget(item.source);
   }), [meetingId]);
 
   return (
@@ -263,34 +266,18 @@ function TargetPicker({ meetingId, onClose, onPicked, onPermission }: { meetingI
 
 /** 撮った画像。押すと大きく見る */
 export function CaptureImage({ meetingId, item, start, compact }: { meetingId: string; item: CaptureItem; start: Date; compact?: boolean }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, failed, fail] = useCaptureSrc(meetingId, item.file);
   const [big, setBig] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [failure, setFailure] = useState("");
   const dlg = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    let alive = true;
-    setSrc(null);
-    setFailed(false);
-    api.captureSrc(meetingId, item.file).then(
-      (r) => {
-        if (!alive) return;
-        const url = r?.path ? audioSrc(r.path) : (r?.url ?? null);
-        setSrc(url);
-        setFailed(!url);
-      },
-      () => { if (alive) setFailed(true); },
-    );
-    return () => {
-      alive = false;
-    };
-  }, [meetingId, item.file]);
   useEffect(() => {
     if (big) dlg.current?.showModal();
   }, [big]);
   return (
-    <figure className={`cap-fig${compact ? " compact" : ""}`}>
+    <figure data-capture={item.id} className={`cap-fig${compact ? " compact" : ""}`}>
       <button type="button" className="cap-thumb" onClick={() => setBig(true)} disabled={!src || failed} aria-label={`${clock(start, item.ms)} のキャプチャを大きく見る`}>
-        {src && !failed ? <img onError={() => setFailed(true)} src={src} alt={`${clock(start, item.ms)} のキャプチャ${item.source ? `（${item.source}）` : ""}`} loading="lazy" /> : <span className="cap-ph">{failed ? "画像を読み込めませんでした" : "画像を読み込んでいます…"}</span>}
+        {src && !failed ? <img onError={fail} src={src} alt={`${clock(start, item.ms)} のキャプチャ${item.source ? `（${item.source}）` : ""}`} loading="lazy" /> : <span className="cap-ph">{failed ? "画像を読み込めませんでした" : "画像を読み込んでいます…"}</span>}
       </button>
       <figcaption className="muted small">
         <span className="mono">{clock(start, item.ms)}</span> のキャプチャ{item.source ? ` ・ ${item.source}` : ""}
@@ -303,12 +290,34 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
               <span className="mono">{clock(start, item.ms)}</span>
               {item.source ? ` ・ ${item.source}` : ""}
             </span>
-            <span style={{ flex: 1 }} />
+            <span className="small error-text" role="alert" style={{ flex: 1, textAlign: "right" }}>{failure}</span>
             {src && (
               <a className="btn btn-sm" href={src} download={item.file} target="_blank" rel="noreferrer">
                 保存
               </a>
             )}
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={deleting}
+              onClick={() => {
+                void (async () => {
+                  if (!(await askConfirm("この画像を消します。ほかの端末からも消え、元に戻せません。", { title: "画像を消しますか？", ok: "消す", danger: true }))) return;
+                  setDeleting(true);
+                  setFailure("");
+                  try {
+                    await api.deleteCapture(meetingId, item.id);
+                    toast("画像を消しました");
+                  } catch (e) {
+                    // 知らせ（toast）はこの画面の裏に隠れるので、ここに出す
+                    setFailure(`消せませんでした：${errorMessage(e)}`);
+                    setDeleting(false);
+                  }
+                })();
+              }}
+            >
+              {deleting ? "消しています…" : "消す"}
+            </button>
             <button type="button" className="btn btn-sm" onClick={() => dlg.current?.close()}>
               閉じる
             </button>
@@ -317,6 +326,63 @@ export function CaptureImage({ meetingId, item, start, compact }: { meetingId: s
       )}
     </figure>
   );
+}
+
+/** 17.89 この会議の画像を時刻順に並べた帯。押すと、字幕の中のその画像へ移る */
+export function CaptureStrip({ meetingId, items, start, onGo }: { meetingId: string; items: CaptureItem[]; start: Date; onGo?: () => void }) {
+  const box = useRef<HTMLElement>(null);
+  if (!items.length) return null;
+  const go = (id: string) => {
+    const el = [...(box.current?.parentElement?.querySelectorAll<HTMLElement>("[data-capture]") ?? [])].find((x) => x.dataset.capture === id);
+    if (!el) return;
+    onGo?.();
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("flash");
+    void el.offsetWidth; // 続けて押しても、もう一度光らせる
+    el.classList.add("flash");
+  };
+  return (
+    <section className="cap-strip" ref={box} aria-label={`画像 ${items.length}枚`}>
+      <span className="cap-strip-n">画像 {items.length}枚</span>
+      {[...items].sort((a, b) => a.ms - b.ms).map((c) => (
+        <CaptureThumb key={c.id} meetingId={meetingId} item={c} at={clock(start, c.ms)} onClick={() => go(c.id)} />
+      ))}
+    </section>
+  );
+}
+
+function CaptureThumb({ meetingId, item, at, onClick }: { meetingId: string; item: CaptureItem; at: string; onClick: () => void }) {
+  const [src] = useCaptureSrc(meetingId, item.file);
+  return (
+    <button type="button" onClick={onClick} title={`${at}${item.source ? ` ・ ${item.source}` : ""}：字幕の中のこの画像へ`} aria-label={`${at} の画像へ移る`}>
+      {src ? <img src={src} alt="" loading="lazy" /> : <span className="cap-strip-ph" aria-hidden="true" />}
+      <span className="mono">{at.slice(0, 5)}</span>
+    </button>
+  );
+}
+
+/** 画像の置き場所（Mac はファイル、ブラウザ版は期限つきの URL） */
+function useCaptureSrc(meetingId: string, file: string): [src: string | null, failed: boolean, fail: () => void] {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setSrc(null);
+    setFailed(false);
+    api.captureSrc(meetingId, file).then(
+      (r) => {
+        if (!alive) return;
+        const url = r?.path ? audioSrc(r.path) : (r?.url ?? null);
+        setSrc(url);
+        setFailed(!url);
+      },
+      () => { if (alive) setFailed(true); },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [meetingId, file]);
+  return [src, failed, () => setFailed(true)];
 }
 
 /** 会議のキャプチャの一覧（増えたら追う） */

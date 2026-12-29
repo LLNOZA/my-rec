@@ -11,7 +11,7 @@ const SUGGEST_DONE = ["要点を3行で", "決まったことは？", "次にや
  * 質問と答えは会議の qa に残り、同期でほかの端末にも届く。
  * onJump があれば、答えの中の [13:28] を押すとその時刻の字幕へ移る。
  */
-export function AskClaude({ meetingId, initial, live, start, onJump }: { meetingId: string; initial: QaItem[]; live: boolean; start: Date; onJump?: (ms: number) => void }) {
+export function AskClaude({ meetingId, initial, live, start, onJump, onMemo }: { meetingId: string; initial: QaItem[]; live: boolean; start: Date; onJump?: (ms: number) => void; onMemo?: (text: string) => void }) {
   const [items, setItems] = useState<QaItem[]>(initial);
   const [q, setQ] = useState("");
   const [asking, setAsking] = useState<string | null>(null);
@@ -72,6 +72,11 @@ export function AskClaude({ meetingId, initial, live, start, onJump }: { meeting
             <div className="ask-a">
               <Answer text={it.a} start={start} onJump={onJump} />
             </div>
+            {onMemo && (
+              <button type="button" className="ask-memo" onClick={() => onMemo(it.a)} title="この答えを、会議のメモの末尾に足します">
+                ＋ メモに入れる
+              </button>
+            )}
           </div>
         ))}
         {asking && (

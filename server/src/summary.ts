@@ -16,7 +16,7 @@ export interface SummaryInput {
   vocabulary: string[];
 }
 export interface SummaryItem { text: string; ms: number | null; /** 決まったこと・次にやること：はっきり合意されていない（要確認） */ tentative?: boolean }
-export interface SummaryTodo extends SummaryItem { owner: string | null; due: string | null }
+export interface SummaryTodo extends SummaryItem { owner: string | null; due: string | null; /** 17.85 完了・利用者が触った */ done?: boolean; touched?: boolean }
 export interface Summary {
   v: 1;
   overview: string;
@@ -132,7 +132,7 @@ export function summaryText(s: Pick<Summary, "overview" | "decisions" | "issues"
   const flag = (x: SummaryItem) => (x.tentative ? "（要確認）" : "");
   if (s.decisions.length) parts.push("【決まったこと】\n" + s.decisions.map((x) => `・${x.text}${flag(x)}`).join("\n"));
   if (s.issues.length) parts.push("【課題】\n" + s.issues.map((x) => `・${x.text}`).join("\n"));
-  if (s.todos.length) parts.push("【次にやること】\n" + s.todos.map((x) => `・${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : x.due ? `（${x.due}）` : ""}${flag(x)}`).join("\n"));
+  if (s.todos.length) parts.push("【次にやること】\n" + s.todos.map((x) => `・${x.done ? "（済み）" : ""}${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : x.due ? `（${x.due}）` : ""}${flag(x)}`).join("\n"));
   return parts.join("\n\n");
 }
 
@@ -522,6 +522,8 @@ export interface AskInput {
   /** 要約があれば（終わった会議） */
   summary: string | null;
   question: string;
+  /** 17.88 答えを利用者のメモにそのまま入れる（Markdown で書かせる） */
+  memo?: boolean;
   /** この会議でのこれまでの質問と答え（古い順） */
   history: { q: string; a: string }[];
   vocabulary: string[];
@@ -559,6 +561,7 @@ export function parseAskInput(body: unknown): AskInput {
     notes: typeof b.notes === "string" && b.notes.trim() ? b.notes.slice(0, 8000) : null,
     summary: typeof b.summary === "string" && b.summary.trim() ? b.summary.slice(0, 20_000) : null,
     question,
+    memo: b.memo === true,
     history,
     vocabulary: [],
   };
@@ -578,8 +581,13 @@ export function buildAskMessages(input: AskInput): { system: string; messages: {
     "- 答えは字幕・メモ・要約に書かれていることを根拠にする。会議で出ていないことは「会議では出ていません」と言い、推測するときは推測だと分かるように書く。",
     "- 根拠になった発言の時刻を [13:28] のように添える（字幕の時刻を時:分で）。",
     "- 字幕は音声認識の結果で、誤変換や言い間違いがある。用語集があればその表記を使い、意味の通る読み方で読む。",
-    "- 短く、要点から。前置きや質問の言い直しはしない。",
-    "- 画面は Markdown を表示しないので、見出し（#）・太字（**）・表は使わない。箇条書きは行頭の「- 」だけにする。",
+    ...(input.memo
+      ? [
+          "- 答えは、そのまま利用者の会議メモの続きに入る。メモの本文だけを書く（前置き・結び・「以下にまとめます」などは書かない）。",
+          "- Markdown で書く。見出しは「## 」、箇条書きは「- 」、やることは「- [ ] 内容（担当・期限）」、大事な語だけ「**太字**」。表・画像・HTML は使わない。",
+          "- 利用者のメモにもう書いてあることは繰り返さない。あとで読んで分かるように、短い言い切りの文で書く。",
+        ]
+      : ["- 短く、要点から。前置きや質問の言い直しはしない。", "- 画面は Markdown を表示しないので、見出し（#）・太字（**）・表は使わない。箇条書きは行頭の「- 」だけにする。"]),
     "- 会議の内容と関係のない質問（一般的な知識、文章の下書きなど）にも答えてよいが、会議の内容を使える場面では使う。",
     `- ${en ? "英語" : "日本語"}で答える。`,
   ].join("\n");
@@ -642,6 +650,7 @@ export async function askWithClaude(key: string, input: AskInput, model: string 
 /** 試験と画面確認用：質問と最後の発言をそのまま返す */
 export async function askMock(_key: string, input: AskInput): Promise<AskResult> {
   const last = input.utterances[input.utterances.length - 1];
+  if (input.memo) return { ok: true, answer: `## まとめ（模擬）\n- ${last?.text ?? "まだありません"}\n- [ ] ${input.question}`, model: "mock" };
   return { ok: true, answer: `（模擬の答え）「${input.question}」について：最後の発言は ${last ? `[${askClock(input, last.ms).slice(0, 5)}]「${last.text}」` : "まだありません"} です。`, model: "mock" };
 }
 

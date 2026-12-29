@@ -11,6 +11,7 @@ import { copyConsent, useConsent } from "../components/Consent";
 import { AskClaude } from "../components/AskClaude";
 import { SpeechmaticsSwitch, useSpeechmaticsPartials } from "../components/Speechmatics";
 import { BrowserPicker } from "../components/BrowserPicker";
+import { MemoAI, MemoEditor, NotesState, putIntoMemo, useMeetingNotes } from "../components/MemoNotes";
 import { CaptureControls, CaptureImage, imageFromTransfer, pasteCapture, useCaptures } from "../components/Capture";
 import { IssuesPanel } from "../components/Issues";
 import { ASSIST_MODE, AssistPanel } from "../components/Assist";
@@ -158,7 +159,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
 
   // ---- 印とメモ（P0）：同期で他の端末にも届く ----
   const [highlights, setHighlights] = useState<Highlight[]>(initial.extra?.highlights ?? []);
-  const [notes, setNotes] = useState(initial.extra?.notes ?? "");
+  const notes = useMeetingNotes(mid, initial.extra?.notes ?? "");
   // ---- 17.7 論点整理モード（会議ごとに明示的にオン）と、欄の大きさ（ドラッグで変え、この端末に覚える）----
   const [issueMode, setIssueModeState] = useState(!!initial.extra?.issueMode);
   const toggleIssueMode = (on: boolean) => {
@@ -194,20 +195,6 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     }
   };
   const [dockReset, setDockReset] = useState(0);
-  const [notesState, setNotesState] = useState<"saved" | "saving" | "dirty">("saved");
-  const notesTimer = useRef<number | null>(null);
-  const onNotes = (v: string) => {
-    setNotes(v);
-    setNotesState("dirty");
-    if (notesTimer.current) clearTimeout(notesTimer.current);
-    notesTimer.current = window.setTimeout(() => {
-      setNotesState("saving");
-      api.setMeetingExtra(mid, "notes", v).then(
-        () => setNotesState("saved"),
-        (e) => (setNotesState("dirty"), toast(`メモを保存できませんでした：${errorMessage(e)}`)),
-      );
-    }, 800);
-  };
   const mark = () => {
     const ms = Math.max(0, Date.now() - new Date(meeting.startedAt).getTime());
     const last = [...utts].reverse().find((u) => !u.hidden);
@@ -233,14 +220,6 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         if (e.meetingId !== mid) return;
         setHighlights(e.highlights);
         if (!(e as { _remote?: boolean })._remote) toast("印をつけました");
-      }),
-      // 17.11：ほかの端末で書いたメモ。いま自分が打っていなければ取り込む
-      on("extra_changed", (e) => {
-        if (e.meetingId !== mid || e.key !== "notes" || !e._remote) return;
-        setNotesState((st) => {
-          if (st === "saved") setNotes(typeof e.value === "string" ? e.value : "");
-          return st;
-        });
       }),
     ];
     return () => uns.forEach((u) => u());
@@ -409,7 +388,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       title: "メモ",
       actions: (
         <>
-          <span className="muted small">{notesState === "saved" ? "保存済み" : notesState === "saving" ? "保存しています…" : "入力中"}</span>
+          <NotesState notes={notes} />
           {!assistMode && (
             <>
               <button type="button" className="btn btn-sm issue-cta" onClick={() => setAssistMode("cue")} title={ASSIST_MODE.cue.hint}>
@@ -431,19 +410,12 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         <div className="live-memo">
           {!remote && <LiveEventLinks link={initial.extra?.calendarEvent} />}
           {!issueMode && !assistMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
-          <textarea
-            className="input live-notes-text"
-            value={notes}
-            onChange={(e) => onNotes(e.target.value)}
-            onDragOver={(e) => canPaste && e.dataTransfer.types.includes("Files") && e.preventDefault()}
-            onDrop={(e) => {
-              const img = canPaste ? imageFromTransfer(e.dataTransfer) : null;
-              if (!img) return;
-              e.preventDefault();
-              void pasteCapture(mid, img);
-            }}
+          <MemoAI meetingId={mid} live />
+          <MemoEditor
+            value={notes.value}
+            onChange={(v) => notes.edit(v)}
+            onImage={canPaste ? (img) => void pasteCapture(mid, img) : undefined}
             placeholder={canPaste ? "自分用のメモ。会議のあとも詳細画面で読めます。自分で撮った画面は ⌘V で貼り付けると、字幕のその時刻に入ります。" : "自分用のメモ。会議のあとも詳細画面で読めます。"}
-            aria-label="メモ"
           />
           {highlights.length > 0 && (
             <details className="live-marks-box">
@@ -504,7 +476,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       title: "AI に聞く",
       body: (
         <div className="live-ask">
-          <AskClaude meetingId={mid} initial={initial.extra?.qa ?? []} live start={start} />
+          <AskClaude meetingId={mid} initial={initial.extra?.qa ?? []} live start={start} onMemo={(t) => putIntoMemo(mid, t)} />
         </div>
       ),
     },

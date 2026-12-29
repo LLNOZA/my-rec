@@ -66,6 +66,14 @@ function getBackend(): Promise<Backend> {
   return backendPromise;
 }
 
+const base64 = (b: Blob) =>
+  new Promise<string>((ok, ng) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] ?? "");
+    r.onerror = () => ng(new Error("ファイルを読めませんでした"));
+    r.readAsDataURL(b);
+  });
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return (await getBackend()).invoke<T>(cmd, args);
 }
@@ -115,6 +123,24 @@ export const api = {
     call<void>("switch_speechmatics", { meetingId, enabled, useExisting }),
   callBot: (meetingId: string, meetingUrl: string) => call<BotSession>("call_bot", { meetingId, meetingUrl }),
   leaveBot: (meetingId: string) => call<void>("leave_bot", { meetingId }),
+  /** 17.90 ほかの道具の文字起こしを、終わった会議として取り込む。会議の ID を返す */
+  importTranscript: (title: string, startedAt: string, lines: { startMs: number; endMs: number; text: string; speaker: string | null; me: boolean }[]) =>
+    call<string>("import_transcript", { title, startedAt, lines }),
+  /** 17.90 録音のファイルを取り込んで文字にする。ブラウザ版は文字にし終えてから、Mac は受け取って並べたところで返る */
+  importAudio: async (file: File, title: string, startedAt: string, onProgress: (label: string, rate: number) => void, signal: AbortSignal): Promise<string> => {
+    const ext = /\.([a-z0-9]{1,5})$/i.exec(file.name)?.[1].toLowerCase() ?? "";
+    if (!isTauri) return call<string>("import_audio", { file, ext, title, startedAt, onProgress, signal });
+    const upload = crypto.randomUUID().replace(/-/g, "");
+    const step = 3 * 1024 * 1024; // 3 の倍数（base64 の区切り）
+    for (let offset = 0; offset < file.size; offset += step) {
+      signal.throwIfAborted();
+      onProgress("ファイルを読んでいます", offset / file.size);
+      await call("import_audio_chunk", { upload, offset, data: await base64(file.slice(offset, offset + step)) });
+    }
+    signal.throwIfAborted();
+    onProgress("音声を区切っています", 1);
+    return call<string>("import_audio", { upload, ext, title, startedAt });
+  },
   /** 17.33 ボットの録音を全部文字にし直す（Mac） */
   retranscribeFromBot: (meetingId: string) => call<number>("retranscribe_from_bot", { meetingId }),
   endMeeting: (meetingId: string) => call<void>("end_meeting", { meetingId }),
@@ -214,7 +240,7 @@ export const api = {
   relaunchApp: () => call<void>("relaunch_app"),
   openPrivacy: (pane: "mic" | "speech" | "audio" | "calendar") => call<void>("open_privacy", { pane }),
   /** 会議のメモ・印を保存する（同期で他の端末にも届く） */
-  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent" | "assistMode", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
+  setMeetingExtra: (meetingId: string, key: "notes" | "highlights" | "participants" | "prep" | "calendarEvent" | "assistMode" | "summary" | "summaryData" | "minutes", value: unknown) => call<void>("set_meeting_extra", { meetingId, key, value }),
   /** 17.2：話者名を直す。from は今の話者名（名前のない発言なら null）、to が空なら名前を外す。直した発言の数を返す */
   renameSpeaker: (meetingId: string, speaker: Speaker, from: string | null, to: string) => call<number>("rename_speaker", { meetingId, speaker, from, to }),
   /** 15章：要約を作る（字幕を Claude に送る）。できた要約は会議に保存される */
@@ -223,6 +249,8 @@ export const api = {
   nameMeeting: (meetingId: string) => call<string | null>("name_meeting", { meetingId }),
   /** 17.6：会議について Claude に質問する。答えは会議の extra.qa にも残る */
   askMeeting: (meetingId: string, question: string) => call<QaItem>("ask_meeting", { meetingId, question }),
+  /** 17.88 字幕・要約をもとに、メモに入れる文（Markdown）を書かせる。質問の記録には残らない */
+  draftMemo: (meetingId: string, instruction: string) => call<QaItem>("ask_meeting", { meetingId, question: instruction, memo: true }).then((r) => r.a),
   /** 17.12：すべての会議について Claude に質問する（クラウドに同期した会議から） */
   askAll: (question: string, history: { q: string; a: string }[]) => call<AskAllAnswer>("ask_all", { question, history }),
   /** 17.10：議事メモの共有リンク（ログインなしで読むだけ） */
@@ -311,6 +339,8 @@ export const api = {
   undoTermFixes: (meetingId: string, batch?: string) => call<number>("undo_term_fixes", { meetingId, batch }),
   addCaptureImage: (meetingId: string, data: string, width?: number, height?: number) => call<CaptureItem>("add_capture_image", { meetingId, data, width, height }),
   /** 画像の場所：Mac の手元なら path（audioSrc で表示）、なければ url */
+  /** 17.91 画像を 1 枚消す（ほかの端末からも消える） */
+  deleteCapture: (meetingId: string, captureId: string) => call<void>("delete_capture", { meetingId, captureId }),
   captureSrc: (meetingId: string, file: string) => call<{ path?: string; url?: string } | null>("capture_src", { meetingId, file }),
   /** Mac：取り込むブラウザを選ぶ（録音中ならその場で切り替える） */
   currentAudioTarget: () => call<string | null>("current_audio_target"),

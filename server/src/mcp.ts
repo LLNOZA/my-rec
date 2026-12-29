@@ -278,6 +278,11 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
       if (!d) return toolError("会議が見つかりません。list_meetings で id を確かめてください。");
       const s = summaryOf(d);
       const highlights = (d.highlights ?? []).map((h) => ({ at: clock(h.ms), text: h.text ?? null }));
+      // 17.85 議事メモの文と、「次にやること」（済みも分かるように）
+      const x = d as { minutes?: { text?: unknown; data?: { todos?: unknown } }; summaryData?: { todos?: unknown; manual?: unknown } };
+      const minutes = typeof x.minutes?.text === "string" && x.minutes.text.trim() ? x.minutes.text.trim() : null;
+      const rawTodos = minutes ? x.minutes?.data?.todos : x.summaryData?.todos;
+      const todos = (Array.isArray(rawTodos) ? rawTodos : []).filter((t) => typeof t?.text === "string").map((t) => ({ text: t.text as string, owner: (t.owner as string) || null, due: (t.due as string) || null, done: t.done === true }));
       let links: ReturnType<Directory["getMeeting"]> | null = null;
       try {
         links = dir ? dir.getMeeting(d.meeting.id) : null;
@@ -285,7 +290,7 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
         links = null;
       }
       const out = {
-        ...s, meetingUrl: d.meeting.meetingUrl ?? null, notes: d.notes ?? null, highlights, summary: d.summary ?? null,
+        ...s, meetingUrl: d.meeting.meetingUrl ?? null, notes: d.notes ?? null, highlights, summary: d.summary ?? null, minutes, todos,
         companies: links?.companies.map((c) => ({ id: c.id, name: c.name, ...profileFields(c) })) ?? [],
         people: links?.people.map((p) => ({ id: p.id, name: p.name, companyId: p.companyId, companyName: p.companyName, emails: p.emails, ...profileFields(p) })) ?? [],
         unresolvedNames: links?.unresolved ?? [],
@@ -301,6 +306,8 @@ function callTool(db: SqlDb, userId: string, name: string, args: Json, dir: Dire
         ...out.companies.map((c) => profileText("会社", c)),
         ...out.people.map((p) => profileText("人", p)),
         s.hasSummary ? `\n## 要約\n${d.summary}` : "",
+        minutes ? `\n## 議事メモ\n${minutes}` : "",
+        !minutes && x.summaryData?.manual === true && todos.length ? `\n## 次にやること\n${todos.map((t) => `- [${t.done ? "x" : " "}] ${t.text}${t.owner || t.due ? `（${[t.owner, t.due].filter(Boolean).join("・")}）` : ""}`).join("\n")}` : "",
         d.notes?.trim() ? `\n## メモ\n${d.notes.trim()}` : "",
         highlights.length ? `\n## 印（★）\n${highlights.map((h) => `- ${h.at} ${h.text ?? ""}`).join("\n")}` : "",
       ].filter(Boolean);

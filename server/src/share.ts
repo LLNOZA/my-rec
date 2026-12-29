@@ -1,5 +1,5 @@
-// 議事メモの共有リンク（17.10）：会議の議事メモ（なければ要約・メモ）を、ログインなしで読めるページにする。
-// 字幕・録音・録画は出さない。リンクは止められる（止めたら同じ URL は二度と開けない）。
+// 議事メモの共有リンク（17.10）：会議の議事メモ（なければ要約）を、ログインなしで読めるページにする。
+// 自分用のメモ・字幕・録音・録画は出さない。リンクは止められる（止めたら同じ URL は二度と開けない）。
 import type { SqlDb } from "./sql.ts";
 
 const KEY = (t: string) => `share:${t}`;
@@ -70,20 +70,21 @@ export function mdToHtml(md: string): string {
   return out.join("\n");
 }
 
-/** 会議の文書から、共有ページに出す Markdown を作る：議事メモ ＞ 要約 ＞ メモ */
+/** 会議の文書から、共有ページに出す Markdown を作る：議事メモ ＞ 要約。自分用のメモは、ほかになくても出さない（17.84） */
 export function shareMarkdown(doc: any): { title: string; md: string } | null {
   const title = String(doc?.meeting?.title ?? "会議");
   if (typeof doc?.minutes?.text === "string" && doc.minutes.text.trim()) return { title, md: doc.minutes.text };
   const s = doc?.summaryData;
-  if (s && typeof s === "object") {
+  if (s && typeof s === "object" && !(s.manual && !s.todos?.length)) {
     const parts: string[] = [`# ${title}`];
-    if (s.overview) parts.push(`\n## 概要\n${s.overview}`);
+    const overview = s.overview || (s.manual && typeof doc.summary === "string" ? doc.summary.trim() : "");
+    if (overview) parts.push(`\n## 概要\n${overview}`);
+    const box = (x: any) => ({ ...x, text: `[${x?.done ? "x" : " "}] ${x?.text}` });
     const sec = (h: string, items: any[]) => (Array.isArray(items) && items.length ? `\n## ${h}\n${items.map((x) => `- ${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : ""}`).join("\n")}` : "");
-    parts.push(sec("決まったこと", s.decisions), sec("課題", s.issues), sec("次にやること", s.todos));
+    parts.push(sec("決まったこと", s.decisions), sec("課題", s.issues), sec("次にやること", Array.isArray(s.todos) ? s.todos.map(box) : []));
     return { title, md: parts.filter(Boolean).join("\n") };
   }
   if (typeof doc?.summary === "string" && doc.summary.trim()) return { title, md: `# ${title}\n\n${doc.summary}` };
-  if (typeof doc?.notes === "string" && doc.notes.trim()) return { title, md: `# ${title}\n\n## メモ\n${doc.notes}` };
   return null;
 }
 

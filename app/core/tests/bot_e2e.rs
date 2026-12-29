@@ -249,19 +249,83 @@ async fn ask_claude_against_mock_server() {
     let (_srv, url, token) = start_server(d.path());
     let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
     let m = c.create_meeting(None, None).unwrap();
-    assert!(c.ask_meeting(&m.id, "  ").await.unwrap_err().to_string().contains("質問"));
+    assert!(c.ask_meeting(&m.id, "  ", false).await.unwrap_err().to_string().contains("質問"));
     let u = Utterance {
         id: "Q1".into(), meeting_id: m.id.clone(), speaker: Speaker::parse("browser"), start_ms: 65_000, end_ms: 68_000,
         text: "見積もりは来週お送りします。".into(), engine: "mac".into(), finalized_at: "2026-11-30T00:00:00.000Z".into(), revision: 0, hidden: false,
     };
     c.db.upsert_utterance(&u, None).unwrap();
-    let a = c.ask_meeting(&m.id, "見積もりはいつ？").await.unwrap();
+    let a = c.ask_meeting(&m.id, "見積もりはいつ？", false).await.unwrap();
     assert_eq!(a["q"], "見積もりはいつ？");
     assert!(a["a"].as_str().unwrap().contains("見積もりは来週"), "{a}");
-    c.ask_meeting(&m.id, "ほかには？").await.unwrap();
+    c.ask_meeting(&m.id, "ほかには？", false).await.unwrap();
     let qa = c.get_meeting(&m.id).unwrap().extra.unwrap()["qa"].as_array().unwrap().clone();
     assert_eq!(qa.len(), 2);
     assert_eq!(qa[1]["q"], "ほかには？");
+    // 17.88 メモの下書きは、質問の記録に残さない
+    let memo = c.ask_meeting(&m.id, "まとめる", true).await.unwrap();
+    assert!(memo["a"].as_str().unwrap().contains("- [ ] まとめる"), "{memo}");
+    assert_eq!(c.get_meeting(&m.id).unwrap().extra.unwrap()["qa"].as_array().unwrap().len(), 2);
+    // 17.85 利用者が触った「次にやること」は、要約を作り直しても残る
+    let todos = serde_json::json!([{"text": "自分で足した宿題", "owner": null, "due": null, "ms": null, "done": true, "touched": true}]);
+    c.set_meeting_extra(&m.id, "summaryData", serde_json::json!({"v": 1, "overview": "", "decisions": [], "issues": [], "todos": todos, "manual": true})).unwrap();
+    let listed = |id: &str| c.list_meetings(None).unwrap().into_iter().find(|x| x.id == id).unwrap();
+    assert!(!listed(&m.id).has_summary);
+    let s = c.summarize_meeting(&m.id).await.unwrap();
+    assert_eq!(s["todos"][0]["text"], "自分で足した宿題");
+    assert_eq!(s["todos"][0]["done"], true);
+    assert!(listed(&m.id).has_summary);
+    assert!(c.set_meeting_extra(&m.id, "video", serde_json::json!({})).is_err());
+}
+
+/// 17.90 取り込み：終わった会議になり、検索・同期の対象になる。だめなものは会議を残さない
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_transcripts_and_leaves_nothing_on_failure() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
+    let lines = [
+        json!({"startMs": 0, "endMs": 1500, "text": "始めます。", "me": true, "speaker": "自分"}),
+        json!({"startMs": 60_000, "endMs": 61_000, "text": "見積もりを送ります。", "speaker": "山田"}),
+        json!({"startMs": 70_000, "endMs": 1, "text": "  "}),
+    ];
+    let id = c.import_transcript("前の打ち合わせ", "2026-11-20T05:00:00.000Z", &lines).unwrap();
+    let m = c.get_meeting(&id).unwrap();
+    assert_eq!((m.meeting.title.as_str(), m.meeting.started_at.as_str()), ("前の打ち合わせ", "2026-11-20T05:00:00.000Z"));
+    assert_eq!(m.meeting.ended_at.as_deref(), Some("2026-11-20T05:01:01.000Z"));
+    assert_eq!(m.meeting.status, MeetingStatus::Ended);
+    assert_eq!(m.utterances.len(), 2);
+    assert_eq!(m.speaker_names.values().collect::<Vec<_>>(), ["山田"]);
+    assert_eq!(c.list_meetings(Some("見積もり")).unwrap().len(), 1);
+    assert!(c.import_transcript("x", "いつか", &lines).is_err());
+    assert!(c.import_transcript("x", "2026-11-20T05:00:00Z", &[]).is_err());
+
+    // 録音：続きの位置が合わないもの・名前の怪しいものは受け取らない。文字にできなければ会議を残さない（ここでは音声ヘルパーがない）
+    c.import_audio_chunk("abc1", 0, "AAAA").unwrap();
+    c.import_audio_chunk("abc1", 3, "AAAA").unwrap();
+    assert!(c.import_audio_chunk("abc1", 3, "AAAA").is_err());
+    assert!(c.import_audio_chunk("../x", 0, "AAAA").is_err());
+    assert!(c.import_audio("abc1", "m4a", "録音", "2026-11-20T05:00:00Z").await.is_err());
+    assert!(c.import_audio("abc1", "../m", "録音", "2026-11-20T05:00:00Z").await.is_err());
+    assert_eq!(c.list_meetings(None).unwrap().len(), 1);
+}
+
+/// 17.91 送ったキャプチャを消すと、クラウドの画像もなくなる
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_uploaded_capture_from_cloud() {
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (c, _sink) = core_at(&d.path().join("a"), &url, &token).await;
+    let m = c.create_meeting(Some("画像"), None).unwrap();
+    let item = c.add_capture_image(&m.id, "iVBORw0KGgoAAAAA", None, None).await.unwrap();
+    let caps = || c.get_meeting(&m.id).unwrap().extra.unwrap()["captures"].as_array().unwrap().clone();
+    assert!(wait_until(|| caps()[0]["uploaded"] == true, 10).await);
+    let stored = d.path().join("files/meetings").join(&m.id).join(item["file"].as_str().unwrap());
+    assert!(stored.exists(), "{stored:?}");
+    c.delete_capture(&m.id, item["id"].as_str().unwrap()).await.unwrap();
+    assert!(!stored.exists());
+    assert!(caps().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

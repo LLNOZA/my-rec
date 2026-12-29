@@ -86,9 +86,14 @@ test("撮った直後に一覧へ出て、送り終えると読み取り専用�
 
   const key = new URL(url).pathname.split("/").at(-1)!;
   assert.equal((await c.req("GET", `/v1/files/meetings/${id}/cap-a.jpg`, undefined, key)).status, 403);
+  // 17.91 消せるのは、自分の会議の画像だけ
+  assert.equal((await c.req("DELETE", `/v1/files/meetings/${id}/cap-a.jpg`, undefined, key)).status, 403);
+  assert.equal((await c.req("DELETE", `/v1/files/meetings/${id}/rec-a.m4a`)).status, 403);
   const batch = Array.from({ length: 3 }, (_, i) => ({ jsonrpc: "2.0", id: i, method: "tools/call", params: { name: "get_capture", arguments: { id, capture_id: "a" } } }));
   assert.equal((await c.req("POST", new URL(url).pathname, batch, null)).status, 400);
   assert.equal((await c.req("POST", new URL(url).pathname, batch.slice(1), null)).json.length, 2);
+  assert.equal((await c.req("DELETE", `/v1/files/meetings/${id}/cap-a.jpg`)).status, 200);
+  assert.equal((await c.req("GET", `/v1/files/meetings/${id}/cap-a.jpg`)).status, 404);
 });
 
 test("再送や失効後の一覧で差分を増やさず、新しい 1 枚だけを返す", async t => {

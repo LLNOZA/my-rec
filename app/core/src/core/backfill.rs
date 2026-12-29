@@ -96,7 +96,7 @@ impl Core {
         let v = helper
             .call("decode_audio", json!({"path": audio, "out": raw.to_string_lossy()}), Duration::from_secs(900))
             .await
-            .map_err(|e| anyhow!("ボットの録音を読めませんでした: {}", e.message))?;
+            .map_err(|e| anyhow!("録音を読めませんでした: {}", e.message))?;
         let dur = v["duration_ms"].as_i64().unwrap_or(0);
         let offset = b.recording_offset_ms.unwrap_or(0).max(0);
         let bytes = std::fs::read(&raw)?;
@@ -172,6 +172,9 @@ impl Core {
         }
         self.sink.emit("meeting_changed", json!({"meetingId": meeting_id}));
         self.sync_kick.notify_one();
+        if self.db.meeting_extra(meeting_id).ok().and_then(|(e, _)| e).is_some_and(|e| e.get("imported").is_some()) {
+            return Ok(n); // 17.90 取り込んだ録音：画面で知らせる
+        }
         self.notices.raise(
             "bot_transcript",
             Some(meeting_id),

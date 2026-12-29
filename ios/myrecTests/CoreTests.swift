@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import myrec
 
@@ -104,6 +105,152 @@ final class CoreTests: XCTestCase {
         let b = ulid(now: Date(timeIntervalSince1970: 1_800_000_000))
         XCTAssertEqual(a.count, 26)
         XCTAssertLessThan(a, b)
+    }
+}
+
+/// 17.85・17.88・17.90・17.91 で iPhone に足したもの
+final class DigestAndImportTests: XCTestCase {
+    private func doc(_ fields: [String: JSON]) -> MeetingDoc { MeetingDoc(json: .obj(fields)) }
+    private let summary: JSON = .obj([
+        "v": .num(1), "overview": .str("概要"), "decisions": .arr([.obj(["text": .str("決"), "ms": .num(1), "tentative": .bool(true)])]), "issues": .arr([]),
+        "todos": .arr([.obj(["text": .str("送る"), "owner": .null, "due": .str("金曜"), "ms": .null])]), "generatedAt": .str("2026-12-29T02:00:00Z"), "model": .str("m"),
+    ])
+
+    func testTodosGoBackToSummaryAndItsText() {
+        var d = doc(["summaryData": summary, "summary": .str("古い")])
+        var t = d.todoItems[0]
+        XCTAssertEqual(t.who, "金曜")
+        t.done = true
+        d.setTodo(d.todoItems[0], to: t)
+        d.addTodo(" 電話する ")
+        XCTAssertEqual(d.json["summary"].string, "概要\n\n【決まったこと】\n・決（要確認）\n\n【次にやること】\n・（済み）送る（金曜）\n・電話する")
+        XCTAssertEqual(d.json["summaryData"]["todos"].array.map { $0["touched"].bool }, [true, true])
+        // ほかの端末で並びが変わっていても、同じ文のものを直す。もうなければ何もしない
+        let phone = d.todoItems[1]
+        d.setTodo(d.todoItems[0], to: nil)
+        d.setTodo(phone, to: nil)
+        XCTAssertTrue(d.todoItems.isEmpty)
+        d.setTodo(phone, to: phone)
+        XCTAssertTrue(d.todoItems.isEmpty)
+    }
+
+    func testTodosGoToMinutesWhenThereAreMinutes() {
+        let data: JSON = .obj(["purpose": .str("目的"), "decisions": .arr([.obj(["text": .str("A"), "at": .str("13:28")])]), "todos": .arr([.obj(["text": .str("送る"), "owner": .str("佐藤"), "due": .str("金曜")])]), "topics": .arr([]), "pending": .arr([]), "next": .str("")])
+        var d = doc(["summaryData": summary, "minutes": .obj(["data": data, "text": .str("# 定例\n2026/12/29 10:00\n\n## 目的\n古い")])])
+        d.addTodo("書く")
+        XCTAssertEqual(d.json["minutes"]["text"].string, "# 定例\n2026/12/29 10:00\n\n## 目的\n目的\n\n## 決定事項\n1. A（13:28）\n\n## 宿題\n- [ ] 送る（佐藤・金曜）\n- [ ] 書く")
+        XCTAssertEqual(d.json["summaryData"], summary)
+    }
+
+    func testHandWrittenTodosDoNotCountAsSummary() {
+        var d = doc(["summary": .str("外から来た要約")])
+        d.addTodo("書く")
+        XCTAssertNil(d.summary)
+        XCTAssertEqual(d.json["summary"].string, "外から来た要約")
+        XCTAssertEqual(d.json["summaryData"]["manual"].bool, true)
+        XCTAssertEqual(MeetingRowInfo(d).snippet, "外から来た要約")
+    }
+
+    func testMemoIsAppended() {
+        XCTAssertEqual(appendedNote("", "\n下書き\n"), "下書き")
+        XCTAssertEqual(appendedNote("自分の文 \n\n", "下書き"), "自分の文\n\n下書き")
+    }
+
+    func testParseTranscript() {
+        let a = parseTranscript("山田 太郎  0:05\nおはようございます。\n\nSato  1:12\nよろしく お願いします。\n")
+        XCTAssertEqual(a.lines, [ImportLine(startMs: 5000, endMs: 6500, text: "おはようございます。", speaker: "山田 太郎"), ImportLine(startMs: 72_000, endMs: 73_800, text: "よろしく お願いします。", speaker: "Sato")])
+        let b = parseTranscript("[23:59:50] 自分：始めます。\n（中断 23:59:52–23:59:55）\n[00:00:10] 山田：どうぞ。\n")
+        XCTAssertEqual(b.lines.map(\.startMs), [50_000, 70_000])
+        XCTAssertEqual(b.clockStartMs, 86_340_000)
+        let c = parseTranscript("山田：進めます。\n佐藤：はい。\n結論：来週 10:30 に決める\n山田：以上。\n佐藤：どうも")
+        XCTAssertFalse(c.timed)
+        XCTAssertEqual(c.speakers, ["山田", "佐藤"])
+    }
+
+    /// 1〜3 秒と 5〜7 秒に音がある 8 秒の録音
+    private func makeAudio(_ name: String, _ settings: [String: Any]) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
+        let f = try AVAudioFile(forWriting: url, settings: settings)
+        let rate = f.processingFormat.sampleRate, n = AVAudioFrameCount(rate * 8)
+        let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: n))
+        b.frameLength = n
+        for ch in 0..<Int(f.processingFormat.channelCount) {
+            let p = try XCTUnwrap(b.floatChannelData)[ch]
+            for i in 0..<Int(n) {
+                let t = Double(i) / rate
+                p[i] = (1..<3).contains(t) || (5..<7).contains(t) ? Float(0.3 * sin(t * 1500)) : 0
+            }
+        }
+        try f.write(from: b)
+        return url
+    }
+
+    func testAudioFileReaderCutsM4aAndWav() throws {
+        for (name, settings) in [
+            ("a.m4a", [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 2] as [String: Any]),
+            ("a.wav", [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]),
+        ] {
+            let url = try makeAudio(name, settings)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let r = try AudioFileReader(url)
+            XCTAssertTrue((7_900...8_200).contains(r.durationMs), "\(name) \(r.durationMs)")
+            var segs: [Recorder.Segment] = []
+            while let s = try r.next() { segs += s }
+            XCTAssertEqual(segs.count, 2, name)
+            XCTAssertTrue((700...1_100).contains(segs[0].startMs), "\(name) \(segs[0].startMs)")
+            XCTAssertTrue((4_700...5_100).contains(segs[1].startMs), "\(name) \(segs[1].startMs)")
+            XCTAssertEqual(r.progress, 1, accuracy: 0.01)
+        }
+        let bad = FileManager.default.temporaryDirectory.appendingPathComponent("bad.m4a")
+        try Data("音ではない".utf8).write(to: bad)
+        XCTAssertThrowsError(try AudioFileReader(bad))
+    }
+
+    /// 手元のサーバー（mock）を相手に、録音のファイルを取り込んでクラウドまで届くか。渡さなければ飛ばす
+    @MainActor
+    func testImportAudioReachesServer() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["MYREC_SERVER"], let password = env["MYREC_PASSWORD"] else { throw XCTSkip("MYREC_SERVER がありません") }
+        let url = try makeAudio("b.m4a", [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let m = AppModel()
+        try await m.login(server: server, email: "", password: password)
+        let before = m.engine
+        m.engine = .server
+        defer { m.engine = before }
+        let id = try await m.importAudio(url, title: "取り込んだ録音", startedAt: Date(timeIntervalSince1970: 1_790_000_000)) { _ in }
+        XCTAssertEqual(m.doc(id)?.visibleUtterances.count, 2)
+        XCTAssertEqual(m.doc(id)?.json["imported"]["kind"].string, "audio")
+        XCTAssertTrue(m.hasAudio(id))
+        for _ in 0..<40 where m.doc(id)?.audioFile == nil {
+            await m.sync()
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertEqual(m.doc(id)?.audioFile, "rec-import.m4a")
+        XCTAssertGreaterThan(m.docs[id]?.seq ?? 0, 0, "録音より先に、会議がサーバーに届いている")
+        let (data, _) = try await URLSession.shared.data(from: try await m.playbackURL(id))
+        XCTAssertGreaterThan(data.count, 10_000)
+        m.deleteMeeting(id)
+        await m.sync()
+    }
+}
+
+/// 同期の目印（meta.json）は、会議の文書を書き終えてから残す。逆だと、その間にアプリが落ちたとき会議が一覧から消えたままになる
+final class DocWriterTests: XCTestCase {
+    func testSyncMarkIsWrittenAfterDocs() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = DocWriter(dir: dir)
+        for i in 0..<100 { w.save(Cached(id: "m\(i)", seq: i, doc: .obj(["t": .str("会議")]), dirty: false, deleted: false)) }
+        let mark = dir.appendingPathComponent("meta")
+        w.writeAfterDocs(Data("{}".utf8), to: mark)
+        // 会議は 2 秒まとめてから書く。目印が見えた時点で、もう全部あること
+        let end = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: mark.path), Date() < end { usleep(1_000) }
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(files.contains("meta"))
+        XCTAssertEqual(files.filter { $0.hasSuffix(".json") }.count, 100)
     }
 }
 

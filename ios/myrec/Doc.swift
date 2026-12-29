@@ -31,6 +31,8 @@ struct MeetingSummary: Equatable {
     var todos: [SummaryLine]
     var generatedAt: Date?
     var truncated: Bool
+    /// 17.85 宿題だけを手で書いた入れ物。要約があるとは数えない
+    var manual: Bool
 
     init?(_ j: JSON) {
         guard let o = j["overview"].string else { return nil }
@@ -47,6 +49,7 @@ struct MeetingSummary: Equatable {
         todos = lines(j["todos"].array)
         generatedAt = parseIso(j["generatedAt"].string)
         truncated = j["truncated"].bool ?? false
+        manual = j["manual"].bool ?? false
     }
 }
 
@@ -110,7 +113,7 @@ struct MeetingDoc: Equatable {
     }
 
     /// 要約：myrec が作ったもの（時刻つき）があればそれ、なければ文だけの要約
-    var summary: MeetingSummary? { MeetingSummary(json["summaryData"]) }
+    var summary: MeetingSummary? { MeetingSummary(json["summaryData"]).flatMap { $0.manual ? nil : $0 } }
     var summaryText: String? { json["summary"].string }
     var notes: String? { json["notes"].string.flatMap { $0.isEmpty ? nil : $0 } }
     var highlights: [Highlight] {
@@ -151,6 +154,7 @@ struct MeetingDoc: Equatable {
                 .obj(["ms": .num(Double(u.startMs)), "speaker": .str(u.speakerLabel), "text": .str(u.text)])
             }),
             "notes": json["notes"], "prepFiles": aiPrepFiles(json), "highlights": json["highlights"].isNull ? .arr([]) : json["highlights"],
+            "keepTodos": json["summaryData"]["todos"],
         ])
     }
 

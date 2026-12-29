@@ -12,6 +12,12 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",
+    "@tiptap/core": "^3.35.3",
+    "@tiptap/extension-list": "^3.35.3",
+    "@tiptap/extensions": "^3.35.3",
+    "@tiptap/pm": "^3.35.3",
+    "@tiptap/react": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

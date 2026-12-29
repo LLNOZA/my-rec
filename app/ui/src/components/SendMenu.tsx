@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import type { MeetingExtra } from "../types";
+import { todoLine } from "../digest";
+import { inlineToText } from "../notesMarkdown";
 import { toast } from "./Toast";
 import { Pop } from "./usePopup";
 
@@ -10,10 +12,12 @@ export function shareText(title: string, startedAt: string, extra: MeetingExtra)
   if (extra.minutes?.text?.trim()) return extra.minutes.text;
   const when = new Date(startedAt).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const s = extra.summaryData;
-  if (s) {
+  if (s && !(s.manual && !s.todos.length)) {
+    // 宿題だけを書いた入れ物（17.85）なら、前からある要約の文を概要に出す
+    const overview = s.overview || (s.manual ? extra.summary?.trim() : "");
     const sec = (h: string, items: { text: string; owner?: string | null; due?: string | null }[]) =>
       items.length ? `\n## ${h}\n${items.map((x) => `- ${x.text}${x.owner ? `（${x.owner}${x.due ? `・${x.due}` : ""}）` : ""}`).join("\n")}` : "";
-    return [`# ${title}`, when, s.overview ? `\n## 概要\n${s.overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), sec("次にやること", s.todos)].filter(Boolean).join("\n");
+    return [`# ${title}`, when, overview ? `\n## 概要\n${overview}` : "", sec("決まったこと", s.decisions), sec("課題", s.issues), s.todos.length ? `\n## 次にやること\n${s.todos.map(todoLine).join("\n")}` : ""].filter(Boolean).join("\n");
   }
   if (extra.summary?.trim()) return `# ${title}\n${when}\n\n${extra.summary}`;
   if (extra.notes?.trim()) return `# ${title}\n${when}\n\n## メモ\n${extra.notes}`;
@@ -26,12 +30,12 @@ export function slackText(md: string): string {
     .split("\n")
     .map((l) => {
       const h = /^#{1,3}\s+(.*)$/.exec(l);
-      if (h) return `*${h[1]}*`;
-      const c = /^\s*-\s+\[( |x)\]\s+(.*)$/i.exec(l);
-      if (c) return `${c[1].trim() ? "☑" : "☐"} ${c[2]}`;
-      const b = /^\s*-\s+(.*)$/.exec(l);
-      if (b) return `• ${b[1]}`;
-      return l;
+      if (h) return `*${inlineToText(h[1])}*`;
+      const c = /^(\s*)-\s+\[( |x)\]\s+(.*)$/i.exec(l);
+      if (c) return `${c[1]}${c[2].trim() ? "☑" : "☐"} ${inlineToText(c[3], "*", "~")}`;
+      const b = /^(\s*)-\s+(.*)$/.exec(l);
+      if (b) return `${b[1]}• ${inlineToText(b[2], "*", "~")}`;
+      return inlineToText(l, "*", "~");
     })
     .join("\n");
 }
@@ -42,12 +46,12 @@ function mailText(md: string): string {
     .split("\n")
     .map((l) => {
       const h = /^(#{1,3})\s+(.*)$/.exec(l);
-      if (h) return h[1].length === 1 ? h[2] : `■ ${h[2]}`;
-      const c = /^\s*-\s+\[( |x)\]\s+(.*)$/i.exec(l);
-      if (c) return `・${c[2]}`;
-      const b = /^\s*-\s+(.*)$/.exec(l);
-      if (b) return `・${b[1]}`;
-      return l;
+      if (h) return `${h[1].length === 1 ? "" : "■ "}${inlineToText(h[2])}`;
+      const c = /^(\s*)-\s+\[( |x)\]\s+(.*)$/i.exec(l);
+      if (c) return `${c[1]}・${inlineToText(c[3])}${c[2].trim() ? "（済み）" : ""}`;
+      const b = /^(\s*)-\s+(.*)$/.exec(l);
+      if (b) return `${b[1]}・${inlineToText(b[2])}`;
+      return inlineToText(l);
     })
     .join("\n");
 }
@@ -69,6 +73,8 @@ export function SendMenu({ meetingId, title, startedAt, extra }: { meetingId: st
   const [fresh, setFresh] = useState<MeetingExtra | null>(null);
   const ex = fresh ?? extra;
   const text = shareText(title, startedAt, ex);
+  // 共有リンクに出るのは議事メモか要約だけ。メモしかない会議では作らせない（17.84）
+  const linkable = !!(ex.minutes?.text?.trim() || (ex.summaryData && (!ex.summaryData.manual || ex.summaryData.todos.length)) || ex.summary?.trim());
   useEffect(() => {
     if (!open) return;
     api.getShareLink(meetingId).then(setLink, () => setLink(null));
@@ -106,7 +112,7 @@ export function SendMenu({ meetingId, title, startedAt, extra }: { meetingId: st
           <hr />
           {link ? (
             <>
-              <button type="button" role="menuitem" onClick={() => (close(), void copy(link, "共有リンクをコピーしました（ログインなしで議事メモだけ読めます）"))}>
+              <button type="button" role="menuitem" onClick={() => (close(), void copy(link, "共有リンクをコピーしました（ログインなしで議事メモ・要約だけ読めます）"))}>
                 共有リンクをコピー
               </button>
               <button
@@ -133,13 +139,14 @@ export function SendMenu({ meetingId, title, startedAt, extra }: { meetingId: st
             <button
               type="button"
               role="menuitem"
-              disabled={busy || !text}
+              disabled={busy || !linkable}
+              title={linkable ? undefined : "議事メモか要約ができると作れます。自分用のメモは共有リンクに出しません"}
               onClick={async () => {
                 setBusy(true);
                 try {
                   const u = await api.createShareLink(meetingId);
                   setLink(u);
-                  if (u) await copy(u, "共有リンクを作ってコピーしました（ログインなしで議事メモだけ読めます。字幕と録音は出ません）");
+                  if (u) await copy(u, "共有リンクを作ってコピーしました（ログインなしで議事メモ・要約だけ読めます。自分用のメモ・字幕・録音は出ません）");
                 } catch (e) {
                   toast(`共有リンクを作れませんでした：${errorMessage(e)}`);
                 } finally {

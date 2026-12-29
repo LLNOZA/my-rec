@@ -65,6 +65,7 @@ test("MCP：発行した URL で、自分の会議の一覧・詳細・字幕・
     const m2 = await call("get_meeting", { id: "m2" });
     assert.equal(m2.structuredContent.hasSummary, false);
     assert.doesNotMatch(m2.content[0].text, /## 要約/);
+    assert.deepEqual(m2.structuredContent.todos, []);
     // 字幕：消した発言は出ない。話者は自分・相手・名前
     const tr = await call("get_transcript", { id: "m1" });
     assert.match(tr.content[0].text, /\[00:01\] 相手: 来週の締め切りは金曜日です。/);
@@ -175,7 +176,7 @@ test("17.38 MCP の書き込み：「書き込みも許す」トークンだけ�
     assert.equal(r.json.result.isError, false);
     const pulled = (await c.req("GET", `/v1/sync/pull?since=${seq0}`)).json.docs.find((d: any) => d.id === "m1");
     assert.ok(pulled, "新しい版として取れる");
-    assert.match(pulled.data.notes, /^最初のメモ\n\n（AI より .+ UTC）\n宿題：見積もりを送る$/);
+    assert.match(pulled.data.notes, /^最初のメモ\n\n（AI より \d{4}-\d\d-\d\d \d\d:\d\d）\n宿題：見積もりを送る$/);
     // ほかの人の会議には書けない
     assert.equal((await call(rw, "add_meeting_note", { id: "x1", text: "x" })).json.result.isError, true);
 

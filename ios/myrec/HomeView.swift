@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var path: [String] = []
     @State private var showSettings = false
     @State private var showBot = false
+    @State private var showImport = false
     @State private var showLive = false
     @State private var starting = false
     @State private var alert: String?
@@ -61,12 +62,16 @@ struct HomeView: View {
             .navigationDestination(for: String.self) { DetailView(id: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { showImport = true } label: { Image(systemName: "square.and.arrow.down") }.accessibilityLabel("録音・文字起こしを取り込む").disabled(model.live != nil)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("設定")
                 }
             }
             .safeAreaInset(edge: .bottom) { actionBar }
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showImport) { ImportSheet { id in path = [id] } }
         .sheet(isPresented: $showBot) { BotSheet { id in path = [id] } }
         .fullScreenCover(isPresented: $showLive) { LiveView() }
         .alert("始められませんでした", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {

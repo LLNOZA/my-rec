@@ -8,6 +8,7 @@ import type { EngineId, MeetingSummary } from "../types";
 import { fmtShort } from "../format";
 import { openMeeting } from "../router";
 import { Sparkle } from "../components/Sparkle";
+import { ImportDialog } from "../components/ImportDialog";
 import { TodayEvents } from "../components/TodayEvents";
 import { useConsent } from "../components/Consent";
 import { Pop } from "../components/usePopup";
@@ -170,6 +171,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     }
   })();
   const [query, setQuery] = useState("");
+  const [importing, setImporting] = useState(false);
   const [list, setList] = useState<MeetingSummary[] | null>(null);
   // 一覧は最初の10件だけ出し、「もっと見る」で20件ずつ足す。検索の言葉を変えたら戻す
   const [limit, setLimit] = useState(10);
@@ -463,7 +465,11 @@ export function Home({ focusUrl = null, onFocused }: Props) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          <button type="button" className="btn btn-md" onClick={() => setImporting(true)}>
+            取り込む
+          </button>
         </div>
+        {importing && <ImportDialog onClose={() => setImporting(false)} />}
         <div className="history-filters">
           <div className="seg" role="group" aria-label="記録の種類で絞り込む">
             {KINDS.map(([k, label]) => (
@@ -571,6 +577,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
                           {show("badges") && m.hasTranscript && <span className="badge badge-tag">字幕</span>}
                           {show("badges") && m.hasVideo && <span className="badge badge-tag">録画</span>}
                           {show("badges") && m.hasRecording && <span className="badge badge-tag">録音</span>}
+                          {show("badges") && !!m.captureCount && <span className="badge badge-tag">画像 {m.captureCount}</span>}
                           {show("badges") && m.hasSummary && <span className="badge badge-tag">要約</span>}
                         </span>
                         <span className="history-dur">{show("duration") && m.durationMin != null ? `${m.durationMin}分` : ""}</span>
