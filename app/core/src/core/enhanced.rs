@@ -1,6 +1,8 @@
 //! 既定エンジンを変えずに、この Mac で進行中の記録だけを切り替える。
 use super::*;
 use crate::{session::Switch, speechmatics};
+mod account;
+use account::{Account, Status};
 
 const KEY: &str = "speechmatics_api_key";
 const STOPPED: &str = "このMacではこの会議の文字起こしをしていません。";
@@ -42,24 +44,107 @@ fn existing_key() -> Option<String> {
     None
 }
 
+const KEYCHAIN: &str = "このMacのキーチェーンを確認できませんでした。";
+const MISSING: &str = "このMacに myrec 専用の Speechmatics API キーが登録されていません。";
+
+fn validate_key(value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > 2048 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        bail!("Speechmatics のAPIキーを確認してください。");
+    }
+    Ok(())
+}
+
 impl Core {
-    pub fn set_speechmatics_key(&self, key: Option<&str>) -> Result<()> {
+    async fn local_speechmatics_key(&self) -> Result<String> {
+        let secrets = self.secrets.clone();
+        let key = tokio::task::spawn_blocking(move || secrets.get_uncached(KEY))
+            .await
+            .map_err(|_| anyhow!(KEYCHAIN))?
+            .context(MISSING)?;
+        validate_key(&key)?;
+        Ok(key)
+    }
+
+    pub async fn set_speechmatics_key(&self, key: Option<&str>) -> Result<()> {
         let value = key.map(str::trim);
-        if value.is_some_and(|s| {
-            s.is_empty() || s.len() > 2048 || !s.bytes().all(|b| b.is_ascii_graphic())
-        }) {
-            bail!("Speechmatics のAPIキーを確認してください。");
+        if let Some(v) = value {
+            validate_key(v)?;
         }
-        self.secrets
-            .set(KEY, value)
-            .map_err(|_| anyhow!("キーチェーンを更新できませんでした。"))
+        if let Some(account) = self.speechmatics_account()? {
+            return account.save(self, value, false).await;
+        }
+        let secrets = self.secrets.clone();
+        let value = value.map(str::to_owned);
+        let saved = tokio::task::spawn_blocking(move || {
+            secrets.set(KEY, value.as_deref()).is_ok() && secrets.get_uncached(KEY) == value
+        })
+        .await
+        .map_err(|_| anyhow!(KEYCHAIN))?;
+        if !saved {
+            bail!("このMacのキーチェーンを更新できませんでした。");
+        }
+        self.check_speechmatics_owner(None)
+    }
+
+    /// 明示操作だけで、myrec 用のキーを本人の未登録アカウントにコピーする。
+    pub async fn import_speechmatics_key(&self) -> Result<()> {
+        let account = self
+            .speechmatics_account()?
+            .context("ログイン後にキーをコピーしてください。")?;
+        if account.status(self).await?.configured {
+            bail!("アカウントには既に Speechmatics API キーが登録されています。");
+        }
+        let key = self.local_speechmatics_key().await?;
+        account.save(self, Some(&key), true).await
+    }
+
+    pub async fn test_speechmatics_key(&self) -> Result<Value> {
+        let result: Result<bool> = async {
+            if let Some(account) = self.speechmatics_account()? {
+                return account.test(self).await;
+            }
+            let key = self.local_speechmatics_key().await?;
+            self.check_speechmatics_owner(None)?;
+            speechmatics::test(&key).await.map_err(anyhow::Error::msg)?;
+            self.check_speechmatics_owner(None)?;
+            Ok(true)
+        }
+        .await;
+        let msg = match &result {
+            Ok(true) => "Speechmatics に接続できました。".to_owned(),
+            Ok(false) => {
+                "接続を確認できません。Speechmatics のAPIキー、利用権限、通信状態を確認してください。".to_owned()
+            }
+            Err(error) => error.to_string(),
+        };
+        Ok(json!({"ok":matches!(result,Ok(true)),"message":msg}))
     }
 
     pub async fn speechmatics_status(&self) -> Result<Value> {
         let secrets = self.secrets.clone();
-        let (configured, existing) =
-            tokio::task::spawn_blocking(move || (secrets.get(KEY).is_some(), has_existing_key()))
-                .await?;
+        let (local, existing) = tokio::task::spawn_blocking(move || {
+            (secrets.contains(KEY), secrets.is_keychain() && has_existing_key())
+        })
+        .await
+        .map_err(|_| anyhow!(KEYCHAIN))?;
+        let owner = self.speechmatics_account();
+        let scope = if matches!(owner, Ok(None)) {
+            "local"
+        } else {
+            "account"
+        };
+        let state = match owner {
+            Ok(Some(account)) => account.status(self).await,
+            Ok(None) => Ok(Status {
+                configured: local,
+                ..Default::default()
+            }),
+            Err(e) => Err(e),
+        };
+        let (status, error) = match state {
+            Ok(s) => (s, None),
+            Err(e) => (Status::default(), Some(e.to_string())),
+        };
         let current = self
             .active
             .lock()
@@ -70,15 +155,34 @@ impl Core {
             Some((id, tx)) => (Some(id), Switch::status(&tx).await.unwrap_or(false)),
             None => (None, false),
         };
-        Ok(json!({"configured":configured,"hasExisting":existing,"meetingId":meeting,"active":active}))
+        Ok(json!({
+            "scope":scope,"configured":status.configured,"hasLocal":local,"hasExisting":existing,
+            "updatedAt":status.updated_at,"verified":status.verified,"syncError":error,
+            "meetingId":meeting,"active":active
+        }))
     }
 
-    pub async fn switch_speechmatics(
-        &self,
-        meeting_id: &str,
-        enabled: bool,
-        use_existing: bool,
-    ) -> Result<()> {
+    /// 接続の度に本人用の一時キーを1回だけ発行する。都度利用のキーはこのMacの中で直接使う。
+    async fn recognition_key(&self, use_existing: bool) -> Result<(String, Option<Account>)> {
+        let owner = self.speechmatics_account()?;
+        let key = if use_existing {
+            let keychain = self.secrets.is_keychain();
+            tokio::task::spawn_blocking(move || if keychain { existing_key() } else { None })
+                .await
+                .map_err(|_| anyhow!(KEYCHAIN))?
+                .context(
+                    "このMacの既存キーを読み取れませんでした。キーチェーンのアクセス許可を確認してください。",
+                )?
+        } else if let Some(account) = &owner {
+            account.temporary_token(self).await?
+        } else {
+            self.local_speechmatics_key().await?
+        };
+        self.check_speechmatics_owner(owner.as_ref())?;
+        Ok((key, owner))
+    }
+
+    pub async fn switch_speechmatics(&self, meeting_id: &str, enabled: bool, use_existing: bool) -> Result<()> {
         let _guard = self
             .speechmatics_lock
             .try_lock()
@@ -99,24 +203,12 @@ impl Core {
             return Ok(());
         }
         let streams = if enabled {
-            let secrets = self.secrets.clone();
-            let message = if use_existing {
-                "このMacの既存キーを読み取れませんでした。キーチェーンのアクセス許可を確認するか、APIキーを登録してください。"
-            } else {
-                "Speechmatics のAPIキーを登録してください。"
-            };
-            let key = tokio::task::spawn_blocking(move || {
-                if use_existing {
-                    existing_key()
-                } else {
-                    secrets.get(KEY)
-                }
-            })
-            .await?
-            .context(message)?;
+            let (key, owner) = self.recognition_key(use_existing).await?;
             // 準備が失敗しても元の認識を続ける。接続待ちで録音終了を妨げない。
             let pair = tokio::try_join!(speechmatics::connect(&key), speechmatics::connect(&key))
                 .map_err(anyhow::Error::msg)?;
+            drop(key);
+            self.check_speechmatics_owner(owner.as_ref())?;
             Some((pair, self.queue.clone(), tokio::runtime::Handle::current()))
         } else {
             None
@@ -124,3 +216,6 @@ impl Core {
         Switch::change(&tx, streams).await.context(STOPPED)
     }
 }
+
+#[cfg(test)]
+mod tests;

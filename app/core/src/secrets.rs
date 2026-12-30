@@ -30,6 +30,26 @@ impl Secrets {
         self.file_dir.is_none()
     }
 
+    /// 保存状態だけを表示するため、値もキャッシュも読まない。
+    pub(crate) fn contains(&self, account: &str) -> bool {
+        if let Some(dir) = &self.file_dir {
+            return dir.join(account).metadata().is_ok_and(|m| m.len() > 0);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use security_framework::item::{ItemClass, ItemSearchOptions};
+            ItemSearchOptions::new()
+                .class(ItemClass::generic_password())
+                .service(SERVICE)
+                .account(account)
+                .load_attributes(true)
+                .search()
+                .is_ok_and(|items| !items.is_empty())
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     pub fn get(&self, account: &str) -> Option<String> {
         if self.file_dir.is_none() {
             if let Some(v) = self.cache.lock().unwrap().get(account) {
@@ -42,7 +62,7 @@ impl Secrets {
         self.get_uncached(account)
     }
 
-    fn get_uncached(&self, account: &str) -> Option<String> {
+    pub(crate) fn get_uncached(&self, account: &str) -> Option<String> {
         match &self.file_dir {
             Some(d) => std::fs::read_to_string(d.join(account)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             None => {

@@ -2496,7 +2496,18 @@ impl Core {
             (false, Some(t)) => Some(BotClient::new(url.trim(), &t)),
             _ => None,
         };
-        *self.bot.write().unwrap() = client.clone();
+        let auth_changed = {
+            let mut old = self.bot.write().unwrap();
+            let changed = old.as_ref().map(|c| (&c.base, &c.token)) != client.as_ref().map(|c| (&c.base, &c.token));
+            *old = client.clone();
+            changed
+        };
+        // ログアウト・アカウントの切り替え後に旧キーで音声を送り続けない。
+        if auth_changed {
+            if let Some(a) = self.active.lock().unwrap().as_ref() {
+                session::Switch::account_changed(&a.tx);
+            }
+        }
         {
             let me = self.clone();
             crate::rt::spawn(async move { me.refresh_server_openai_key().await });

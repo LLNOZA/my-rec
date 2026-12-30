@@ -548,6 +548,7 @@ export function createMockBackend(): Backend {
   // ?speechmatics=configured / fail / fallback / remote で切り替え動作を確認。キーの内容は保持しない。
   const speechMode = params.get("speechmatics");
   let speechConfigured = ["configured", "fail", "fallback"].includes(speechMode ?? "");
+  let speechVerified: boolean | null = null;
   let localMeeting: string | null = speechMode === "remote" ? null : "m-live";
   let speechSession: { meetingId: string } | null = null;
   function stopSpeechmatics(meetingId: string, error?: string) {
@@ -1013,8 +1014,13 @@ export function createMockBackend(): Backend {
     export_meeting: ({ meetingId, format }) => exportText(get(String(meetingId)), format as ExportFormat),
     get_settings: () => ({ ...settings }),
     web_live_meeting: () => localMeeting,
-    speechmatics_status: () => ({ meetingId: localMeeting, active: !!speechSession, configured: speechConfigured, hasExisting: true }),
-    set_speechmatics_key: ({ key }) => { speechConfigured = !!key; },
+    speechmatics_status: () => ({ meetingId: localMeeting, active: !!speechSession, configured: speechConfigured, hasExisting: true,
+      scope: "local", hasLocal: speechConfigured, verified: speechVerified, updatedAt: null, syncError: null }),
+    set_speechmatics_key: ({ key }) => { speechConfigured = !!key; speechVerified = null; },
+    test_speechmatics_key: () => {
+      speechVerified = speechConfigured && speechMode !== "fail";
+      return { ok: speechVerified, message: "" };
+    },
     switch_speechmatics: async ({ meetingId, enabled, useExisting }) => {
       await sleep(450);
       if (typeof meetingId !== "string" || meetingId !== localMeeting) throw new Error("この Mac で文字起こし中の会議ではありません。");

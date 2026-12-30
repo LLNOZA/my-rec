@@ -19,8 +19,12 @@ enum Command {
     Status(oneshot::Sender<bool>),
     Change(Option<Box<Ready>>, Tx, oneshot::Sender<()>),
     Failed(u64, String),
+    AccountChanged,
 }
 impl Switch {
+    pub(crate) fn account_changed(tx: &Tx) {
+        let _ = tx.send(SessionMsg::Speechmatics(Self(Command::AccountChanged)));
+    }
     pub(crate) async fn status(tx: &Tx) -> Option<bool> {
         let (reply, rx) = oneshot::channel();
         tx.send(SessionMsg::Speechmatics(Self(Command::Status(reply))))
@@ -187,6 +191,7 @@ impl Pipe {
 impl Session {
     pub(super) fn switch_enhanced(&mut self, command: Switch) {
         match command.0 {
+            Command::AccountChanged => self.end_enhanced(None),
             Command::Status(reply) => {
                 let _ = reply.send(self.enhanced.is_some());
             }

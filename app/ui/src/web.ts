@@ -22,6 +22,8 @@ import type {
   Notice,
   Permissions,
   Settings,
+  SpeechmaticsKeyInfo,
+  SpeechmaticsStatus,
   SyncStatus,
   TranscriptionRun,
   Usage,
@@ -1849,6 +1851,20 @@ export function createWebBackend(): Backend {
         /* */
       }
     },
+    // 個人のキー。管理者のチーム設定や会議データの同期とは別に扱う。
+    speechmatics_status: async (): Promise<SpeechmaticsStatus> => {
+      const info = await http<SpeechmaticsKeyInfo>("GET", "/v1/speechmatics");
+      if (typeof info?.configured !== "boolean") throw new Error("登録状況を確認できませんでした。");
+      return {
+        scope: "account", hasLocal: false, hasExisting: false, syncError: null, meetingId: null, active: false,
+        configured: info.configured, updatedAt: info.updatedAt, verified: info.verified,
+      };
+    },
+    set_speechmatics_key: async ({ key }) => {
+      const info = await http<SpeechmaticsKeyInfo>("PUT", "/v1/speechmatics", { key });
+      if (info?.configured !== (key !== null)) throw new Error("保存結果を確認できませんでした。");
+    },
+    test_speechmatics_key: () => http("POST", "/v1/speechmatics/test", {}),
     get_server_config: () => http("GET", "/v1/config"),
     save_server_config: ({ input }) => http("PUT", "/v1/config", input),
     test_recall: () => http("POST", "/v1/config/test"),
