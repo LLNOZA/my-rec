@@ -229,12 +229,15 @@
 .mm .mm-dialog::backdrop { background: rgb(11 12 12 / .35); }
 .mm .mm-dialog[open], .mm .mm-dialog > form {
   display: grid;
+  /* WebKit でダイアログが画面の高さまで伸びないよう、各行を中身の高さにする。 */
+  align-content: start;
+  grid-auto-rows: max-content;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--mm-space-4);
 }
 .mm .mm-dialog :is(h2, h3, p) { margin: 0; }
 .mm .mm-dialog :is(h2, h3) { font-size: var(--mm-text-section); line-height: 1.5; }
-.mm .mm-dialog footer { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--mm-space-2); }
+.mm .mm-dialog footer { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: var(--mm-space-2); }
 
 /* 会議ノート。読み順を見出しと余白で示す。 */
 .mm .mm-note {

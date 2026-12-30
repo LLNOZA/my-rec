@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, errorMessage } from "../api";
 import { href } from "../router";
 import type { CalendarLink, DirEventLinks, DirEventRef, MacEvent } from "../types";
 import { toast } from "./Toast";
 import { LinkedProfiles } from "./MeetingLinks";
 import { DirPicker, companyItem, personItem } from "./DirPicker";
+import "./event-links.css";
 
 type Kind = "person" | "company";
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
@@ -18,7 +19,7 @@ export function EventLinks({ event }: { event: DirEventRef & Pick<MacEvent, "att
 
 function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: MacEvent["attendees"] }) {
   const [links, setLinks] = useState<DirEventLinks>();
-  const [adding, setAdding] = useState<Kind>();
+  const fieldId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -29,16 +30,11 @@ function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: 
     return () => { alive = false; };
   }, [retry]); // event の識別子は親の key に含まれる
 
-  const edit = (kind: Kind | undefined) => {
-    setAdding(kind);
-    setError("");
-  };
   const change = async (kind: Kind, id: string, remove: boolean) => {
     setBusy(true);
     setError("");
     try {
       setLinks(await api.dir.changeEvent(event, kind === "person" ? { personIds: [id] } : { companyIds: [id] }, remove));
-      setAdding(undefined);
     } catch (e) {
       const message = errorMessage(e);
       setError(message);
@@ -53,20 +49,19 @@ function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: 
 
   // 予定の参加者のメールアドレスから、人・会社をおすすめに出す（全件は読まない）
   const guests = [...new Set(attendees.filter(a => !a.self && a.email).map(a => a.email!.trim().toLowerCase()))].filter(e => EMAIL_RE.test(e)).slice(0, 20);
-  const person = adding === "person";
-  const linked = (person ? links.people : links.companies).map(x => x.id);
-  const suggest = () => !guests.length ? Promise.resolve([]) : person
-    ? api.dir.suggestPeople(guests).then(r => r.suggestions.map(x => personItem(x.person, x.reason)))
-    : api.dir.suggestCompanies({ emails: guests }).then(r => r.suggestions.map(x => companyItem(x.company, x.reason)));
   // 紐づけた会社と同じ会社名は、人のチップに繰り返さない
   const linkedCompanies = new Set(links.companies.map(c => c.name));
   const row = (kind: Kind, title: string) => {
-    const entries = kind === "person" ? links.people : links.companies;
-    const open = adding === kind;
+    const person = kind === "person";
+    const entries = person ? links.people : links.companies;
+    const inputId = fieldId + kind;
+    const suggest = !guests.length ? undefined : () => person
+      ? api.dir.suggestPeople(guests).then(r => r.suggestions.map(x => personItem(x.person, x.reason)))
+      : api.dir.suggestCompanies({ emails: guests }).then(r => r.suggestions.map(x => companyItem(x.company, x.reason)));
     return (
       <div className="event-link-row">
-        <span className="cal-field-name">{title}</span>
-        <span className="people-chips">
+        <label className="cal-field-name" htmlFor={inputId}>{title}</label>
+        <div className="people-chips">
           {entries.map(x => {
             const company = "companyName" in x && x.companyName && !linkedCompanies.has(x.companyName) ? x.companyName : "";
             return (
@@ -77,10 +72,11 @@ function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: 
               </span>
             );
           })}
-          <button type="button" className={"link-add" + (open ? " on" : "")} disabled={busy} aria-expanded={open}
-            aria-label={open ? title + "の検索を閉じる" : title + "を追加"}
-            onClick={() => edit(open ? undefined : kind)}>{open ? "閉じる" : entries.length ? "＋ 追加" : "＋ " + title + "を追加"}</button>
-        </span>
+          <DirPicker kind={kind} inputId={inputId} label={title + "を追加"} value={null} disabled={busy}
+            floating exclude={entries.map(x => x.id)} suggest={suggest}
+            placeholder={person ? "名前・会社・メールで検索" : "会社名・ドメインで検索"}
+            onChange={x => x && void change(kind, x.id, false)} />
+        </div>
       </div>
     );
   };
@@ -88,15 +84,10 @@ function EventLinkEditor({ event, attendees }: { event: DirEventRef; attendees: 
     <div className="event-links" aria-busy={busy}>
       {row("person", "人物")}
       {row("company", "会社")}
-      {adding && (
-        <div className="event-picker">
-          <DirPicker key={adding} kind={adding} label={person ? "人物を検索" : "会社を検索"} value={null} autoFocus exclude={linked} suggest={suggest}
-            placeholder={person ? "名前・会社・メールアドレスで検索" : "会社名・ドメインで検索"}
-            onChange={x => x && void change(adding, x.id, false)} onClose={() => edit(undefined)} />
-          <a className="small" href={href({ name: "directory" })}>会社・人の一覧で新しく登録</a>
-        </div>
-      )}
-      {busy && <div role="status" className="small muted">保存しています…</div>}
+      <div className="event-link-footer small">
+        <a href={href({ name: "directory" })}>会社・人の一覧で新しく登録</a>
+        {busy && <span role="status" className="muted">保存しています…</span>}
+      </div>
       {error && <div role="alert" className="small error-text">{error}</div>}
       <LinkedProfiles links={links} />
     </div>

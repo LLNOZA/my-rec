@@ -35,6 +35,20 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     };
     await open("");
     await page.locator(".meeting-note").waitFor();
+    // WebKit で画面が縦に長いほど「完了」まで伸びていた。小さい画面では中身だけをスクロールする。
+    await page.setViewportSize({ width: 1280, height: 1112 });
+    await button("表示する項目").click();
+    const columns = page.getByRole("dialog", { name: "履歴に表示する項目" });
+    assert.equal(await columns.getByRole("checkbox").count(), 4);
+    assert.equal(await columns.evaluate(d => getComputedStyle(d).alignContent), "start");
+    assert.ok((await columns.boundingBox()).height < 450);
+    const done = columns.getByRole("button", { name: "完了" });
+    assert.ok((await done.boundingBox()).height <= 48);
+    await page.setViewportSize({ width: 390, height: 275 });
+    assert.ok(await columns.evaluate(d => d.clientHeight <= innerHeight && d.scrollHeight > d.clientHeight));
+    await done.click();
+    await columns.waitFor({ state: "hidden" });
+    await resize(1280);
     await page.locator(".memo-pane").getByRole("button", { name: "編集", exact: true }).click();
     const memo = page.getByRole("textbox", { name: "メモ", exact: true });
     await memo.fill("編集中のメモを保持する");
