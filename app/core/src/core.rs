@@ -186,7 +186,11 @@ pub fn ai_notes(extra: &Value) -> Value {
     let notes = get(&extra["notes"]);
     let mut parts: Vec<String> = vec![];
     if let Some(a) = agenda {
-        let items: Vec<String> = a.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("- {}", l.trim_start_matches(['-', '・', '*', ' ']))).collect();
+        // web.ts と同じく、箇条書きの記号だけを外す。行頭の太字や金額の符号は残す。
+        let items: Vec<String> = a.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+            let text = l.strip_prefix('・').or_else(|| l.strip_prefix("- ")).or_else(|| l.strip_prefix("* ")).unwrap_or(l);
+            format!("- {}", text.trim_start())
+        }).collect();
         parts.push(format!("【この会議の議題（会議の前に利用者が決めたもの。論点の出発点にする。まだ話していなければ「未着手」として扱う）】\n{}", items.join("\n")));
     }
     if let Some(p) = premises {

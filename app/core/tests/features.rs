@@ -283,6 +283,10 @@ async fn event_prep_flows_into_meeting_and_ai_notes() {
     assert!(n.contains("【この会議の議題"), "{n}");
     assert!(n.contains("- 見積もりの確認\n- 導入時期"), "{n}");
     assert!(n.contains("予算は 300 万円まで"), "{n}");
+    let rich = myrec_core::core::ai_notes(&serde_json::json!({
+        "prep": {"agenda": "**見積もり**の確認\n- [x] 契約更新\n-5% の条件\n* 納期"}
+    }));
+    assert!(rich.as_str().unwrap().contains("- **見積もり**の確認\n- [x] 契約更新\n- -5% の条件\n- 納期"));
     // 会議の中で書き足す（画面の set_meeting_extra）
     c.set_meeting_extra(&m.id, "prep", serde_json::json!({"agenda": "", "premises": "決裁者は部長"})).unwrap();
     c.set_meeting_extra(&m.id, "notes", serde_json::json!("自分用")).unwrap();

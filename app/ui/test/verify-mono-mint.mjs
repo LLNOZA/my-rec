@@ -61,6 +61,24 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     await button("一覧を表示").click();
     assert.equal(await seek.inputValue(), position);
     assert.equal(await memo.innerText(), "編集中のメモを保持する");
+    // 会議の「前提・議題」にだけ簡易エディタを出す。折りたたんでもメモと混ざらない。
+    const prep = page.locator(".meeting-note .prep-box");
+    await prep.locator("summary").click();
+    const topic = prep.getByRole("textbox", { name: "議題", exact: true });
+    await topic.fill("次回の日程を決める");
+    await topic.press("ControlOrMeta+a");
+    await prep.getByRole("button", { name: "太字", exact: true }).click();
+    await topic.locator("strong").waitFor();
+    const background = prep.getByRole("textbox", { name: "前提条件", exact: true });
+    await background.fill("候補は来週の午後");
+    await prep.locator("summary").click();
+    await prep.locator("summary").click();
+    await topic.locator("strong").waitFor();
+    assert.equal(await topic.textContent(), "次回の日程を決める");
+    assert.equal(await background.textContent(), "候補は来週の午後");
+    assert.equal(await memo.innerText(), "編集中のメモを保持する");
+    await fits(".prep-fields, .prep-field, .prep-box .memo-ed, .prep-box .memo-scroll");
+    await prep.locator("summary").click();
     await button("横並び").click();
     await page.locator(".meeting-note.is-split").waitFor();
     await button("字幕を書き出す").click();

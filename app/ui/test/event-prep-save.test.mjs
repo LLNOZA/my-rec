@@ -115,17 +115,26 @@ test("予定の両欄だけを8,000文字に制限し、上限の案内と横並
       if (name === "react") return { ...React, useState: (init) => React.useState(init === null ? loaded : init) };
       if (name.startsWith("react/")) return require(name);
       if (name === "../eventPrepSave") return exports;
+      if (name === "../agendaText") return { agendaLines: text => text.split("\n").filter(Boolean) };
+      if (name === "./MemoNotes") return {
+        MemoEditor: ({ prepLabel, value, maxLength }) =>
+          React.createElement("div", { role: "textbox", "aria-label": prepLabel, "data-limit": maxLength }, value),
+      };
       if (name === "../format") return { hm: () => "" };
       return {};
     },
   });
   const render = (split) => renderToStaticMarkup(React.createElement(view.EventPrep, { event, panel: true, split }));
   const wide = render(true);
-  assert.equal(wide.match(/maxlength="8000"/gi)?.length, 2);
+  assert.equal(wide.match(/data-limit="8000"/g)?.length, 2);
+  for (const name of ["議題", "前提条件"]) assert.match(wide, new RegExp(`role="textbox" aria-label="${name}"`));
   assert.equal(wide.match(/8,000文字の上限/g)?.length, 2);
   assert.match(wide, /prep-save-state/);
   assert.doesNotMatch(wide, /閉じる/);
   assert.match(render(false), /閉じる/);
-  const meeting = renderToStaticMarkup(React.createElement(view.PrepBox, { meetingId: "m", initial: loaded }));
-  assert.doesNotMatch(meeting, /maxlength=|8,000文字の上限/i);
+  const meeting = renderToStaticMarkup(React.createElement(view.PrepBox, { meetingId: "m", initial: loaded, defaultOpen: true }));
+  assert.equal(meeting.match(/role="textbox"/g)?.length, 2);
+  assert.doesNotMatch(meeting, /data-limit=|8,000文字の上限/i);
+  const folded = renderToStaticMarkup(React.createElement(view.PrepBox, { meetingId: "m", initial: loaded, defaultOpen: false }));
+  assert.doesNotMatch(folded, /role="textbox"/);
 });

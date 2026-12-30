@@ -3,7 +3,10 @@
 // 保存は Markdown の文字のまま（notesMarkdown.ts）。「# 」「- 」「1. 」「[ ] 」と打っても書式になる。
 import { useEffect, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { InputRule, wrappingInputRule } from "@tiptap/core";
+import { Extension, InputRule, wrappingInputRule } from "@tiptap/core";
+import { Plugin } from "@tiptap/pm/state";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { PrepEditorTools } from "./PrepEditorTools";
 import StarterKit from "@tiptap/starter-kit";
 import { BulletList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
@@ -49,10 +52,45 @@ const EXTENSIONS = [
   Tasks.configure({ nested: true, a11y: { checkboxLabel: (n) => `完了：${n.textContent || "（空の項目）"}` } }),
 ];
 
+// 書式記号・リンク先も含む保存値で判定する。貼り付けや書式を途中で切らず、
+// 上限を超えた 1 操作を適用前に断る。元から超えている文は短くできる。
+function notesLimit(limit: () => number | undefined, rejected: () => void) {
+  return Extension.create({
+    name: "notesLimit",
+    addProseMirrorPlugins() {
+      return [new Plugin({
+        filterTransaction(tr, state) {
+          const max = limit();
+          if (max == null || !tr.docChanged || tr.getMeta("preventUpdate")) return true;
+          const next = markdown(tr.doc).length;
+          if (next <= max || next < markdown(state.doc).length) return true;
+          rejected();
+          return false;
+        },
+      })];
+    },
+  });
+}
+
+// 同じ編集の上限判定と onUpdate で、文書全体を二度変換しない。
+const markdownCache = new WeakMap<PMNode, string>();
+function markdown(doc: PMNode) {
+  let text = markdownCache.get(doc);
+  if (text === undefined) {
+    text = docToNotes(doc.toJSON() as NNode);
+    markdownCache.set(doc, text);
+  }
+  return text;
+}
+
 export interface MemoEditorProps {
   value: string;
   onChange: (md: string) => void;
   placeholder: string;
+  /** 議題・前提条件では常設バーの代わりに、選択時と空行の / から書式を出す。 */
+  prepLabel?: string;
+  /** Markdown の UTF-16 単位の上限 */
+  maxLength?: number;
   /** 画像を落としたとき（貼り付けは画面の側で受ける） */
   onImage?: (f: File) => void;
   /** 欄の下に出すもの（保存の状態）。高さはいつも取っておき、本文を動かさない */
@@ -60,28 +98,34 @@ export interface MemoEditorProps {
 }
 type LinkEdit = { url: string; text: string; needText: boolean };
 
-export default function MemoEditor({ value, onChange, placeholder, onImage, status }: MemoEditorProps) {
+export default function MemoEditor({ value, onChange, placeholder, onImage, status, prepLabel, maxLength }: MemoEditorProps) {
   const last = useRef(value);
-  const cb = useRef({ onChange, onImage });
-  cb.current = { onChange, onImage };
+  const cb = useRef({ onChange, onImage, maxLength });
+  cb.current = { onChange, onImage, maxLength };
+  const [overLimit, setOverLimit] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<LinkEdit | null>(null);
   const [bubble, setBubble] = useState<{ href: string; top: number; left: number } | null>(null);
   const openLink = useRef(() => {});
 
   const editor = useEditor({
-    extensions: [...EXTENSIONS, Placeholder.configure({ placeholder })],
+    extensions: [
+      ...EXTENSIONS,
+      Placeholder.configure({ placeholder }),
+      ...(maxLength == null ? [] : [notesLimit(() => cb.current.maxLength, () => setOverLimit(true))]),
+    ],
     content: notesToDoc(value),
     injectCSS: false,
     onUpdate: ({ editor: ed }) => {
       setBubble(null);
-      const md = docToNotes(ed.getJSON() as NNode);
+      setOverLimit(false);
+      const md = markdown(ed.state.doc);
       if (md === last.current) return;
       last.current = md;
       cb.current.onChange(md);
     },
     editorProps: {
-      attributes: { class: "memo-body", role: "textbox", "aria-multiline": "true", "aria-label": "メモ" },
+      attributes: { class: "memo-body", role: "textbox", "aria-multiline": "true", "aria-label": prepLabel || "メモ" },
       // 何行も写したときは Markdown の文にする（ほかの所に貼っても、箇条書きやチェックが分かる）
       clipboardTextSerializer: (slice) => (slice.content.childCount < 2 && slice.content.firstChild?.isTextblock ? slice.content.textBetween(0, slice.content.size, "\n", "\n") : docToNotes({ type: "doc", content: slice.content.toJSON() as NNode[] })),
       handleKeyDown: (_, e) => {
@@ -134,6 +178,7 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
   useEffect(() => {
     if (!editor || value === last.current) return;
     last.current = value;
+    setOverLimit(false);
     const { from, to } = editor.state.selection;
     editor.commands.setContent(notesToDoc(value), { emitUpdate: false });
     const end = editor.state.doc.content.size;
@@ -182,72 +227,93 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
   );
   const c = () => editor.chain().focus();
 
+  const linkForm = link && (
+    <div className="rn-link-edit memo-link">
+      {link.needText && <input className="input" placeholder="表示する文字（なければ URL）" aria-label="リンクの文字" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} />}
+      <input
+        className="input"
+        autoFocus
+        placeholder="https://…"
+        aria-label="リンク先の URL"
+        value={link.url}
+        onChange={(e) => setLink({ ...link, url: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) (e.preventDefault(), applyLink());
+          if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), closeLink());
+        }}
+      />
+      <button type="button" className="btn btn-sm btn-primary" disabled={!link.url.trim()} onClick={applyLink}>
+        付ける
+      </button>
+      <button type="button" className="btn btn-sm" onClick={closeLink}>
+        やめる
+      </button>
+    </div>
+  );
+  const linkBubble = bubble && (
+    <div className="rn-bubble" style={prepLabel ? undefined : { top: bubble.top, left: bubble.left }} role="dialog" aria-label="リンク">
+      <a className="rn-bubble-url" href={bubble.href} target="_blank" rel="noreferrer" onClick={() => setBubble(null)}>
+        {bubble.href}
+      </a>
+      <button type="button" className="btn btn-sm" onClick={() => openLink.current()}>
+        変える
+      </button>
+      <button type="button" className="btn btn-sm" onClick={() => (setBubble(null), c().extendMarkRange("link").unsetLink().run())}>
+        外す
+      </button>
+    </div>
+  );
+  const inlineTools = (
+    <>
+      {tool("太字", !!st?.bold, () => c().toggleBold().run(), <b>B</b>, "太字（⌘B）")}
+      {tool("斜体", !!st?.italic, () => c().toggleItalic().run(), <i>I</i>, "斜体（⌘I）")}
+      {tool("取り消し線", !!st?.strike, () => c().toggleStrike().run(), <s>S</s>, "取り消し線（⌘⇧S）")}
+      {tool("リンク", !!st?.link, () => openLink.current(), <LinkIcon />, "リンク（⌘K）")}
+    </>
+  );
+
   return (
-    <div className="memo-ed" ref={box}>
-      <div className="memo-tools" role="toolbar" aria-label="メモの書式" onMouseDown={(e) => (e.target as HTMLElement).closest("button") && e.preventDefault()}>
-        <select
-          className="memo-style"
-          aria-label="文字の種類"
-          title="文字の種類（行の頭で「# 」「## 」と打っても見出しになります）"
-          value={Math.min(st?.heading ?? 0, 3)}
-          onChange={(e) => {
-            const level = Number(e.target.value) as 0 | 1 | 2 | 3;
-            if (level) c().setHeading({ level }).run();
-            else c().setParagraph().run();
-          }}
-        >
-          <option value={0}>本文</option>
-          <option value={1}>見出し 大</option>
-          <option value={2}>見出し 中</option>
-          <option value={3}>見出し 小</option>
-        </select>
-        {tool("太字", !!st?.bold, () => c().toggleBold().run(), <b>B</b>, "太字（⌘B）")}
-        {tool("斜体", !!st?.italic, () => c().toggleItalic().run(), <i>I</i>, "斜体（⌘I）")}
-        {tool("取り消し線", !!st?.strike, () => c().toggleStrike().run(), <s>S</s>, "取り消し線（⌘⇧S）")}
-        <span className="memo-sep" aria-hidden="true" />
-        {tool("箇条書き", !!st?.bulletList, () => c().toggleBulletList().run(), <ListIcon kind="ul" />, "箇条書き（行の頭で「- 」）")}
-        {tool("番号付き", !!st?.orderedList, () => c().toggleOrderedList().run(), <ListIcon kind="ol" />, "番号付き（行の頭で「1. 」）")}
-        {tool("チェック", !!st?.taskList, () => c().toggleTaskList().run(), <ListIcon kind="todo" />, "チェック（行の頭で「[ ] 」）")}
-        <span className="memo-sep" aria-hidden="true" />
-        {tool("リンク", !!st?.link, () => openLink.current(), <LinkIcon />, "リンク（⌘K）")}
-      </div>
-      {link && (
-        <div className="rn-link-edit memo-link">
-          {link.needText && <input className="input" placeholder="表示する文字（なければ URL）" aria-label="リンクの文字" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} />}
-          <input
-            className="input"
-            autoFocus
-            placeholder="https://…"
-            aria-label="リンク先の URL"
-            value={link.url}
-            onChange={(e) => setLink({ ...link, url: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) (e.preventDefault(), applyLink());
-              if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), closeLink());
+    <div className={prepLabel ? "memo-ed memo-prep" : "memo-ed"} ref={box}>
+      {prepLabel ? (
+        <PrepEditorTools
+          editor={editor} label={prepLabel} inlineTools={inlineTools} linkTools={linkForm || linkBubble}
+          dismissLink={() => { setLink(null); setBubble(null); }}
+        />
+      ) : (
+        <div className="memo-tools" role="toolbar" aria-label="メモの書式" onMouseDown={(e) => (e.target as HTMLElement).closest("button") && e.preventDefault()}>
+          <select
+            className="memo-style"
+            aria-label="文字の種類"
+            title="文字の種類（行の頭で「# 」「## 」と打っても見出しになります）"
+            value={Math.min(st?.heading ?? 0, 3)}
+            onChange={(e) => {
+              const level = Number(e.target.value) as 0 | 1 | 2 | 3;
+              if (level) c().setHeading({ level }).run();
+              else c().setParagraph().run();
             }}
-          />
-          <button type="button" className="btn btn-sm btn-primary" disabled={!link.url.trim()} onClick={applyLink}>
-            付ける
-          </button>
-          <button type="button" className="btn btn-sm" onClick={closeLink}>
-            やめる
-          </button>
+          >
+            <option value={0}>本文</option>
+            <option value={1}>見出し 大</option>
+            <option value={2}>見出し 中</option>
+            <option value={3}>見出し 小</option>
+          </select>
+          {tool("太字", !!st?.bold, () => c().toggleBold().run(), <b>B</b>, "太字（⌘B）")}
+          {tool("斜体", !!st?.italic, () => c().toggleItalic().run(), <i>I</i>, "斜体（⌘I）")}
+          {tool("取り消し線", !!st?.strike, () => c().toggleStrike().run(), <s>S</s>, "取り消し線（⌘⇧S）")}
+          <span className="memo-sep" aria-hidden="true" />
+          {tool("箇条書き", !!st?.bulletList, () => c().toggleBulletList().run(), <ListIcon kind="ul" />, "箇条書き（行の頭で「- 」）")}
+          {tool("番号付き", !!st?.orderedList, () => c().toggleOrderedList().run(), <ListIcon kind="ol" />, "番号付き（行の頭で「1. 」）")}
+          {tool("チェック", !!st?.taskList, () => c().toggleTaskList().run(), <ListIcon kind="todo" />, "チェック（行の頭で「[ ] 」）")}
+          <span className="memo-sep" aria-hidden="true" />
+          {tool("リンク", !!st?.link, () => openLink.current(), <LinkIcon />, "リンク（⌘K）")}
         </div>
       )}
+      {!prepLabel && linkForm}
       <EditorContent editor={editor} className="memo-scroll" onScroll={() => bubble && setBubble(null)} />
       {status && <div className="memo-foot">{status}</div>}
-      {bubble && (
-        <div className="rn-bubble" style={{ top: bubble.top, left: bubble.left }} role="dialog" aria-label="リンク">
-          <a className="rn-bubble-url" href={bubble.href} target="_blank" rel="noreferrer" onClick={() => setBubble(null)}>
-            {bubble.href}
-          </a>
-          <button type="button" className="btn btn-sm" onClick={() => openLink.current()}>
-            変える
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => (setBubble(null), c().extendMarkRange("link").unsetLink().run())}>
-            外す
-          </button>
-        </div>
+      {!prepLabel && linkBubble}
+      {overLimit && maxLength != null && (
+        <div role="alert" className="memo-limit-warning">書式を含めて{maxLength.toLocaleString("ja-JP")}文字以内にしてください。直前の変更は反映していません。</div>
       )}
     </div>
   );

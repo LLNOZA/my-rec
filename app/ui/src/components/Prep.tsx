@@ -1,11 +1,13 @@
 // 17.15 前提・議題：利用者が myrec の AI に伝えること。論点整理・議事メモ・要約・会議への質問の AI が読む。
 // 会議の中（PrepBox）でも、会議の前に予定から（EventPrep）でも書ける。議題は相手に送れる（前提は送らない）。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import type { CalendarEvent, EventPrepData, MeetingPrep, PrepFile } from "../types";
 import { askConfirm } from "./askConfirm";
 import { hm } from "../format";
 import { toast } from "./Toast";
+import { MemoEditor } from "./MemoNotes";
+import { agendaLines } from "../agendaText";
 import { createPrepSave, loadEventPrep, prepKeys, writePrep, type PrepSaveState } from "../eventPrepSave";
 
 export { prepKeys };
@@ -29,13 +31,6 @@ function PrepIcon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-function agendaLines(a: string) {
-  return a
-    .split("\n")
-    .map((l) => l.trim().replace(/^[-・*•\d.、)）\s]+/, ""))
-    .filter(Boolean);
-}
-
 /** 書いたら少し待って保存する */
 function useAutosave(save: (p: MeetingPrep) => Promise<unknown>) {
   const timer = useRef<number | null>(null);
@@ -57,30 +52,34 @@ function useAutosave(save: (p: MeetingPrep) => Promise<unknown>) {
   return { state, push };
 }
 
-function PrepFields({ value, onChange, compact, split, maxLength }: {
+function PrepFields({ value, onChange, maxLength }: {
   value: MeetingPrep;
   onChange: (p: MeetingPrep) => void;
-  compact?: boolean;
-  split?: boolean;
   maxLength?: number;
 }) {
-  const hint = (text: string) => maxLength && text.length >= maxLength && (
-    <span className="muted small" role="status">
-      {text.length === maxLength ? "8,000文字の上限に達しました" : "8,000文字以内にすると保存できます"}
-    </span>
+  const field = (key: "agenda" | "premises", label: string, hint: string, placeholder: string) => (
+    <div className="field prep-field">
+      <span className="prep-label" onClick={e => e.currentTarget.parentElement?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus()}>
+        {label}<span className="prep-field-hint">{hint}</span>
+      </span>
+      <MemoEditor
+        prepLabel={label}
+        value={value[key]}
+        onChange={text => onChange({ ...value, [key]: text })}
+        placeholder={placeholder}
+        maxLength={maxLength}
+      />
+      {maxLength && value[key].length >= maxLength && (
+        <span className="muted small" role="status">
+          {value[key].length === maxLength ? "8,000文字の上限に達しました" : "8,000文字以内にすると保存できます"}
+        </span>
+      )}
+    </div>
   );
   return (
     <div className="prep-fields">
-      <label className="field prep-field">
-        <span>議題<span className="prep-field-hint">（1 行に 1 つ）</span></span>
-        <textarea className="input" maxLength={maxLength} rows={compact ? 3 : 4} value={value.agenda} onChange={(e) => onChange({ ...value, agenda: e.target.value })} placeholder={split ? "1 行に 1 つずつ議題を入力" : "例：\n見積もりの確認\n導入時期"} />
-        {hint(value.agenda)}
-      </label>
-      <label className="field prep-field">
-        <span>前提条件<span className="prep-field-hint">（AI にだけ伝える）</span></span>
-        <textarea className="input" maxLength={maxLength} rows={compact || split ? 3 : 4} value={value.premises} onChange={(e) => onChange({ ...value, premises: e.target.value })} placeholder={split ? "予算や前回の経緯などを入力" : "例：予算は 300 万円まで。先方は 4 月導入を希望。決裁者は部長。前回は価格で保留になった。"} />
-        {hint(value.premises)}
-      </label>
+      {field("agenda", "議題", "1 行に 1 つ", "話したいことを入力。空行で / を押すと書式を選べます")}
+      {field("premises", "前提条件", "AI にだけ伝える", "予算や前回の経緯などを入力")}
     </div>
   );
 }
@@ -112,7 +111,7 @@ export function PrepBox({ meetingId, initial, defaultOpen }: { meetingId: string
     filesRef.current = next;
     await api.setMeetingExtra(meetingId, "prep", { ...p, files: next });
   };
-  const n = agendaLines(p.agenda).length;
+  const n = useMemo(() => agendaLines(p.agenda).length, [p.agenda]);
   const summary = [n ? `議題 ${n} 件` : "", p.premises.trim() ? "前提あり" : "", files.length ? `資料 ${files.length}` : ""].filter(Boolean).join("・");
   return (
     <details className="prep-box" open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
@@ -123,14 +122,13 @@ export function PrepBox({ meetingId, initial, defaultOpen }: { meetingId: string
           {state !== "saved" && `（${state === "saving" ? "保存しています…" : "入力中"}）`}
         </span>
       </summary>
-      <PrepFields
+      {open && <PrepFields
         value={p}
-        compact
         onChange={(v) => {
           setP(v);
           push(v);
         }}
-      />
+      />}
       <PrepFiles
         files={files}
         compact
@@ -283,8 +281,7 @@ function PrepFiles({
   );
 }
 
-function shareText(e: CalendarEvent, agenda: string) {
-  const items = agendaLines(agenda);
+function shareText(e: CalendarEvent, items: string[]) {
   const d = new Date(e.start);
   const date = `${d.getMonth() + 1}/${d.getDate()} ${hm(e.start)}〜${hm(e.end)}`;
   return [`${date}「${e.title}」の議題です。`, "", ...items.map((x, i) => `${i + 1}. ${x}`), "", "ほかに話したいことがあれば、事前にお知らせください。"].join("\n");
@@ -344,6 +341,7 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
       )}
     </div>
   );
+  const items = useMemo(() => agendaLines(p?.agenda ?? ""), [p?.agenda]);
   const cls = split ? "event-prep event-prep-split" : "event-prep";
   if (!p) return (
     <div className={cls}>
@@ -362,21 +360,20 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
     const data = await writePrep(key, run);
     setP((cur) => cur && { ...cur, files: data.files });
   };
-  const items = agendaLines(p.agenda);
   const emails = (event.attendees ?? []).map((a) => a.email).filter((x): x is string => !!x && /@/.test(x));
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(shareText(event, p.agenda));
+      await navigator.clipboard.writeText(shareText(event, items));
       toast("議題をコピーしました（前提条件は入れていません）");
     } catch {
       toast("コピーできませんでした");
     }
   };
-  const mail = `mailto:${emails.map(encodeURIComponent).join(",")}?subject=${encodeURIComponent(`【議題】${event.title}`)}&body=${encodeURIComponent(shareText(event, p.agenda))}`;
+  const mail = () => `mailto:${emails.map(encodeURIComponent).join(",")}?subject=${encodeURIComponent(`【議題】${event.title}`)}&body=${encodeURIComponent(shareText(event, items))}`;
   return (
     <div className={cls}>
       {heading}
-      <PrepFields value={p} onChange={edit} split={split} maxLength={EVENT_TEXT_LIMIT} />
+      <PrepFields value={p} onChange={edit} maxLength={EVENT_TEXT_LIMIT} />
       <PrepFiles
         split={split}
         files={p.files}
@@ -389,7 +386,7 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
         <button type="button" className="btn btn-sm" disabled={!items.length} onClick={() => void copy()}>
           {split && <PrepIcon name="copy" />}議題をコピー
         </button>
-        <button type="button" className="btn btn-sm" disabled={!items.length} onClick={() => (window.location.href = mail)} title={emails.length ? `${emails.length} 人の参加者あてにメールの下書きを作る` : "メールの下書きを作る"}>
+        <button type="button" className="btn btn-sm" disabled={!items.length} onClick={() => (window.location.href = mail())} title={emails.length ? `${emails.length} 人の参加者あてにメールの下書きを作る` : "メールの下書きを作る"}>
           {split && <PrepIcon name="mail" />}議題をメールで送る
         </button>
         {!split && <button type="button" className="btn btn-sm" onClick={onClose}>閉じる</button>}

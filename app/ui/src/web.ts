@@ -74,7 +74,8 @@ function aiNotes(doc: Record<string, unknown>): string | null {
         .split("\n")
         .map((l) => l.trim())
         .filter(Boolean)
-        .map((l) => `- ${l.replace(/^[-・* ]+/, "")}`)
+        // 箇条書きの記号だけを外す。太字の ** や金額のマイナスは残す。
+        .map((l) => `- ${l.replace(/^(?:・|[-*] )\s*/, "")}`)
         .join("\n")}`,
     );
   if (premises) parts.push(`【前提条件（利用者が myrec に伝えた背景・決まっていること・制約。字幕には出てこないことがある。整理と判断の前提にする）】\n${premises}`);
