@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { api, errorMessage, on } from "../api";
 import type { MeetingDetail, TranscriptionRun } from "../types";
 import { href } from "../router";
@@ -6,7 +6,10 @@ import { Live } from "./Live";
 import { Detail } from "./Detail";
 
 /** 会議が進行中なら「会議中」、終わっていれば「会議の詳細」を出す */
-export function MeetingScreen({ id }: { id: string }) {
+export function MeetingScreen({ id, onLiveChange }: {
+  id: string;
+  onLiveChange?: (id: string, live: boolean) => void;
+}) {
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   // ブラウザ版：このタブで文字起こし中の会議
@@ -76,10 +79,16 @@ export function MeetingScreen({ id }: { id: string }) {
     return () => { alive = false; clearTimeout(timer); uns.forEach((un) => un()); };
   }, [id, reload]);
 
+  // 履歴の状態は同期が遅れることがあるため、取得した会議本体で表示を確定する。
+  const status = detail?.meeting.status;
+  useLayoutEffect(() => {
+    if (status) onLiveChange?.(id, status === "active");
+  }, [id, status, onLiveChange]);
+
   // 読み直しに失敗しても、出ている画面は消さない
   if (error && !detail) {
     return (
-      <main className="main-scroll">
+      <div className="main-scroll">
         <div className="page">
           <a href={href({ name: "home" })} style={{ fontSize: 14, textDecoration: "none" }}>
             ← 会議一覧
@@ -88,14 +97,14 @@ export function MeetingScreen({ id }: { id: string }) {
             会議を開けませんでした：{error}
           </p>
         </div>
-      </main>
+      </div>
     );
   }
   if (!detail) {
     return (
-      <main className="main-scroll">
+      <div className="main-scroll">
         <p className="empty">読み込んでいます…</p>
-      </main>
+      </div>
     );
   }
   // ほかの端末で文字起こし中の会議（17.11）：会議中の画面を、録音の操作なしで開く。字幕・メモ・論点はすぐ届く
@@ -106,8 +115,8 @@ export function MeetingScreen({ id }: { id: string }) {
   }
   // 会議のあとも、会議中と同じ欄の並び（画面いっぱい・欄ごとにスクロール）
   return (
-    <main className="main-fill">
+    <div className="main-fill">
       <Detail key={detail.meeting.id} initial={detail} reload={load} />
-    </main>
+    </div>
   );
 }

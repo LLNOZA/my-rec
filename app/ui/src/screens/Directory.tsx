@@ -141,7 +141,10 @@ function ListPage({ tab }: { tab: NonNullable<DirRoute["tab"]> }) {
 
 const PAGE = 50;
 /** 会社・人の一覧。サーバーで絞り込み、50 件ずつ読む（何千件あっても全件は読まない） */
-function PagedList({ kind, q, noCompany, version, empty }: { kind: "company" | "person"; q: string; noCompany: boolean; version: unknown; empty: string }) {
+function PagedList({ kind, q, noCompany, version, empty, selection }: {
+  kind: "company" | "person"; q: string; noCompany: boolean; version: unknown; empty: string;
+  selection?: { id: string; dirty: boolean };
+}) {
   const [items, setItems] = useState<(DirCompany | DirPerson)[] | null>(null);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -183,7 +186,23 @@ function PagedList({ kind, q, noCompany, version, empty }: { kind: "company" | "
   if (!items) return null;
   return (
     <>
-      <DirectoryList kind={kind === "company" ? "company" : "person"} entries={items} query={q} noCompany={noCompany} matched={total} empty={empty} />
+      {selection ? (
+        <div className="dir-index-items">
+          {!items.length && <p className="muted small">{empty}</p>}
+          {items.map(entry => (
+            <button type="button" className="mm-item" key={entry.id} aria-pressed={entry.id === selection.id}
+              onClick={async () => {
+                if (selection.id === entry.id) return;
+                if (selection.dirty && !(await askConfirm("保存していない変更を破棄して移動しますか？", { ok: "破棄して移動", danger: true }))) return;
+                navigate({ name: "directory", kind, id: entry.id });
+              }}>
+              <strong>{entry.name}</strong>
+              <span>{"emails" in entry ? entry.companyName || entry.emails[0] : entry.domains[0]}</span>
+              <small>会議 {entry.meetings} 件</small>
+            </button>
+          ))}
+        </div>
+      ) : <DirectoryList kind={kind} entries={items} query={q} noCompany={noCompany} matched={total} empty={empty} />}
       {shown < total && (
         <div className="dir-more-row">
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void more()}>
@@ -333,6 +352,33 @@ function LogList({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+/** 広い画面だけ検索用の一覧を読み、編集欄は幅を変えても同じ要素を保つ。 */
+function ProfileIndex({ kind, id, dirty, version }: {
+  kind: "company" | "person"; id: string; dirty: boolean; version: unknown;
+}) {
+  const [wide, setWide] = useState(() => matchMedia("(min-width: 1080px)").matches);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const media = matchMedia("(min-width: 1080px)");
+    const resize = () => setWide(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  if (!wide) return null;
+  const label = kind === "company" ? "会社" : "人";
+  return (
+    <aside className="dir-index" aria-label={label + "の切り替え"}>
+      <h2 className="h2">{label}の一覧</h2>
+      <input type="search" className="mm-input" aria-label={label + "を検索"} placeholder={label + "を検索"}
+        value={query} onChange={e => setQuery(e.target.value)} />
+      <div className="dir-index-scroll">
+        <PagedList kind={kind} q={query} noCompany={false} version={version}
+          empty="一致する項目がありません。" selection={{ id, dirty }} />
+      </div>
+    </aside>
+  );
+}
+
 function Back({ tab }: { tab: "companies" | "people" }) {
   return (
     <a className="back dir-back" href={href({ name: "directory", tab })}>
@@ -408,7 +454,8 @@ function CompanyPage({ id }: { id: string }) {
     await run(api.dir.deleteCompany(id), "消しました", () => navigate({ name: "directory", tab: "companies" }));
   };
   return (
-    <div className="page dir">
+    <div className="page dir dir-record">
+      <ProfileIndex kind="company" id={id} dirty={dirty} version={data} />
       <Back tab="companies" />
       <section className="card dir-detail">
         <label className="field">
@@ -534,7 +581,8 @@ function PersonPage({ id }: { id: string }) {
     await run(api.dir.deletePerson(id), "消しました", () => navigate({ name: "directory", tab: "people" }));
   };
   return (
-    <div className="page dir">
+    <div className="page dir dir-record">
+      <ProfileIndex kind="person" id={id} dirty={dirty} version={data} />
       <Back tab="people" />
       <section className="card dir-detail">
         <label className="field">

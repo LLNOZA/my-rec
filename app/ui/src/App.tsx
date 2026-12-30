@@ -16,10 +16,9 @@ import { MeetingModal } from "./components/MeetingModal";
 import { AccountBadge } from "./components/AccountBadge";
 import { NavUpdate } from "./components/NavUpdate";
 import { NoticeStack } from "./components/NoticeStack";
-import { BrandLogo } from "./components/BrandLogo";
 import { ToastHost, toast } from "./components/Toast";
 import { Home } from "./screens/Home";
-import { MeetingScreen } from "./screens/MeetingScreen";
+import { Icon } from "./components/Icon";
 import { getWebToken, setWebToken } from "./webAuth";
 // ログイン・確かめ・消去はブラウザ版だけ。web.ts はブラウザ版のときに読み込む
 const web = () => import("./web");
@@ -130,12 +129,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     }
   };
 
-  // 一覧・カレンダーから開いた会議は、その画面を後ろに残したままモーダルで出す
+  // カレンダーなどの別画面から開いた会議は、その画面を後ろに残したままモーダルで出す
   const modal = useMeetingModal();
   const inModal = route.name === "meeting" && modal !== null;
   const screen = inModal ? modal!.bg : route;
   const inMeetings = screen.name === "home" || screen.name === "meeting";
-  // 17.54 左のメニューを細く（アイコンだけ）。この端末に覚える
+  // メニューのラベルを隠す設定は端末ごとに引き継ぐ
   const [compact, setCompactState] = useState(() => {
     try {
       return localStorage.getItem("myrec.navCompact") === "1";
@@ -151,54 +150,46 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       /* 覚えられなくても続ける */
     }
   };
-  const tip = (label: string) => (compact ? label : undefined);
+  const foldTitle = compact ? "メニューに文字を表示" : "メニューをアイコンだけにする";
+  const links = [
+    ["calendar", "カレンダー", "calendar"],
+    ["home", "会議", "audio-lines"],
+    ["directory", "会社・人", "people"],
+    ["ask", "AI に聞く", "chat"],
+    ["settings", "設定", "sliders"],
+  ] as const;
 
   return (
     <div className="app">
-      <nav className={`nav${compact ? " compact" : ""}`} aria-label="メインメニュー">
-        {/* 17.59 ロゴを押すとカレンダー */}
+      <header className={`app-bar${compact ? " compact" : ""}`}>
         <a className="nav-logo" href={href({ name: "calendar" })} title="カレンダーを開く" aria-label="myrec（カレンダーを開く）">
-          {compact ? <BrandMark /> : <BrandLogo className="nav-brand" />}
+          <BrandMark /><span>myrec</span>
         </a>
-        <a className="nav-item" href={href({ name: "calendar" })} aria-current={screen.name === "calendar" ? "page" : undefined} title={tip("カレンダー")}>
-          <NavIcon d="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" />
-          <span className="nav-label">カレンダー</span>
-        </a>
-        <a className="nav-item" href={href({ name: "home" })} aria-current={inMeetings ? "page" : undefined} title={tip("会議")}>
-          <NavIcon d="M4 5h16M4 10h16M4 15h10M4 20h7" />
-          <span className="nav-label">会議</span>
-        </a>
-        <a className="nav-item" href={href({ name: "directory" })} aria-current={screen.name === "directory" ? "page" : undefined} title={tip("会社・人")}>
-          <NavIcon d="M4 20V6l7-3v17M11 9h9v11M4 20h16M7 9h1M7 13h1M14 13h3M14 16h3" />
-          <span className="nav-label">会社・人</span>
-        </a>
-        <a className="nav-item" href={href({ name: "ask" })} aria-current={screen.name === "ask" ? "page" : undefined} title={tip("AI に聞く")}>
-          <NavIcon d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5" />
-          <span className="nav-label">AI に聞く</span>
-        </a>
-        <a className="nav-item" href={href({ name: "settings" })} aria-current={screen.name === "settings" ? "page" : undefined} title={tip("設定")}>
-          <NavIcon d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4" />
-          <span className="nav-label">設定</span>
-        </a>
-        <button
-          type="button"
-          className="nav-item nav-fold"
-          aria-pressed={compact}
-          title={compact ? "メニューを広げる" : "メニューを細くする（アイコンだけ）"}
-          onClick={() => setCompact(!compact)}
-        >
-          <NavIcon d={compact ? "M4 5h16v14H4zM9 5v14M13 10l2 2-2 2" : "M4 5h16v14H4zM9 5v14M16 10l-2 2 2 2"} />
-          <span className="nav-label">メニューを細く</span>
-        </button>
-        <NavUpdate />
-        <AccountBadge onLogout={isWeb ? onLogout : undefined} />
-      </nav>
+        <div id="meeting-history-toggle" />
+        <nav className="nav" aria-label="メインメニュー">
+          {links.map(([name, label, icon]) => (
+            <a key={name} className="nav-item" href={href({ name })} title={label}
+              aria-current={(name === "home" ? inMeetings : screen.name === name) ? "page" : undefined}>
+              <Icon name={icon} className="nav-icon" size={18} />
+              <span className="nav-label">{label}</span>
+            </a>
+          ))}
+          <button type="button" className="nav-fold" aria-pressed={compact} aria-label={foldTitle} title={foldTitle}
+            onClick={() => setCompact(!compact)}>
+            <Icon name={compact ? "expand" : "shrink"} />
+          </button>
+          <NavUpdate />
+          <AccountBadge onLogout={isWeb ? onLogout : undefined} />
+        </nav>
+        <div id="meeting-actions" />
+        <div id="calendar-actions" />
+      </header>
       <div className="main">
         {isTauri && <CaptionBanner meetingId={route.name === "meeting" ? route.id : undefined} />}
         <NoticeStack notices={notices} busy={busy} onAction={onAction} />
-        {screen.name === "home" && (
-          <main className="main-scroll">
-            <Home focusUrl={focusUrl} onFocused={() => setFocusUrl(null)} />
+        {inMeetings && (
+          <main className="main-fill meetings-page">
+            <Home meetingId={screen.name === "meeting" ? screen.id : undefined} focusUrl={focusUrl} onFocused={() => setFocusUrl(null)} />
           </main>
         )}
         {screen.name === "ask" && (
@@ -221,7 +212,6 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             <Suspense fallback={null}>{isWeb ? <WebSettings onLogout={onLogout} /> : <SettingsScreen />}</Suspense>
           </main>
         )}
-        {screen.name === "meeting" && <MeetingScreen key={screen.id} id={screen.id} />}
         {inModal && route.name === "meeting" && <MeetingModal id={route.id} ids={modal!.ids} />}
       </div>
       <ToastHost />
@@ -229,23 +219,14 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-/** 17.54 細いメニューの上に出す、ロゴのマークだけ（文字の色に合わせる：暗い画面でも見える） */
+/** ヘッダーのロゴ（文字の色に合わせる：暗い画面でも見える） */
 function BrandMark() {
   return (
-    <span className="nav-mark" role="img" aria-label="myrec">
+    <span className="nav-mark" aria-hidden="true">
       <svg viewBox="151 323 475 261" width="32" height="18" aria-hidden="true">
         <path d="M161 574 V465 C161 392.1 219.5 333 292 333 C329.6 333 363.9 346.8 388 369 C412.1 346.8 446.4 333 483 333 C556.4 333 616 392.1 616 465 V574 H335 V477 C335 452.8 316.2 433 292 433 C267.8 433 248 452.8 248 477 V574 Z" fill="currentColor" />
-        <circle cx="483" cy="476" r="50.5" fill="#4fd1a5" />
+        <circle cx="483" cy="476" r="50.5" fill="var(--mm-mint)" />
       </svg>
     </span>
-  );
-}
-
-/** メニューの小さな絵（スマホの下のタブと、細いメニューで使う。広いメニューでは隠す） */
-function NavIcon({ d }: { d: string }) {
-  return (
-    <svg className="nav-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }

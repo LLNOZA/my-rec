@@ -1,5 +1,5 @@
 // 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
-// 左の一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
+// カレンダーの一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
 import { GuestInput } from "./GuestInput";
 import { JoinChooser } from "./JoinChooser";
 import { copyEventShare } from "./copyEventShare";
@@ -29,6 +29,8 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.g
 export interface MacState {
   /** 17.27 カレンダーの一覧と、表示している期間の予定を読み終えた */
   loaded: boolean;
+  /** 表示期間を移動した直後。読み終わるまではリストをさらに過去へ伸ばさない。 */
+  loading: boolean;
   /** null：読み込み中、または使えない（reason） */
   calendars: MacCalendar[] | null;
   /** 17.17 Google と直接つないだアカウント */
@@ -38,7 +40,7 @@ export interface MacState {
   /** メインのカレンダー（同じ予定をまとめるとき優先・新しい予定を作るところ） */
   primary: string | null;
   setPrimary: (id: string | null) => void;
-  /** 左の一覧のアカウントの並び（accountId の順） */
+  /** カレンダーの一覧のアカウントの並び（accountId の順） */
   accountOrder: string[];
   setAccountOrder: (ids: string[]) => void;
   /** 書いた予定を、読み直しを待たずに画面へ（動かす・伸ばす・直す・消す） */
@@ -137,11 +139,11 @@ export function prefetchAround<T>(cache: RangeCache<T>, from: Date, to: Date, lo
 }
 
 /** 表示している期間の予定と、カレンダーの一覧 */
-export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState {
+export function useMacCalendar(from: Date, to: Date, enabled: boolean, paged = false): MacState {
   const lc = lastCalendars;
   const [rawCalendars, setCalendars] = useState<MacCalendar[] | null>(lc?.calendars ?? null);
   const [colors, setColorsState] = useState<Record<string, string>>(lc?.colors ?? {});
-  // 色を変えたカレンダーは、ここで色を差し替える（表・左の一覧・詳細・ホバーがみな同じ色になる）
+  // 色を変えたカレンダーは、ここで色を差し替える（表・一覧・詳細・ホバーがみな同じ色になる）
   const calendars = useMemo(
     () => rawCalendars?.map((c) => (colors[c.id] ? { ...c, color: colors[c.id], baseColor: c.color } : c)) ?? null,
     [rawCalendars, colors],
@@ -158,6 +160,7 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   // 17.27 予定を読み終えた期間（読み終えるまで表を出さない。先に記録だけの表が一瞬出ないように）
   const [eventsKey, setEventsKey] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const listRange = useRef<{ from: Date; to: Date; tick: number } | null>(null);
   // メインを変えた回数。変える前に頼んだ読み直しの答えで、変えたメインを古い値に戻さない
   const primarySeq = useRef(0);
   useEffect(
@@ -215,6 +218,36 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     let alive = true;
     const key = `${from.toISOString()}|${to.toISOString()}`;
     const load = (f: Date, t: Date) => api.listEventsRange(f.toISOString(), t.toISOString());
+    if (paged) {
+      // リストでは過去へ伸ばした分だけを読む。予定が変わったら表示期間を読み直す。
+      // Google の一度の取得は100日まで。複数の期間にかかる予定は同じ回を重複させない。
+      const prev = listRange.current;
+      const append = prev && prev.tick === tick && +prev.to === +to && prev.from > from;
+      const end = append ? prev.from : to;
+      const read = async () => {
+        const rows = new Map<string, MacEvent>();
+        for (let f = from; alive && f < end; f = addDays(f, 84)) {
+          const t = new Date(Math.min(+addDays(f, 84), +end));
+          for (const ev of await load(f, t)) rows.set(macEventsCache.key(ev), ev);
+        }
+        if (!alive) return;
+        listRange.current = { from, to, tick };
+        setEvents((cur) => {
+          const unique = new Map(rows);
+          if (append) for (const ev of cur) unique.set(macEventsCache.key(ev), ev);
+          return [...unique.values()];
+        });
+        setEventsKey(key);
+      };
+      void read().catch((e) => {
+        if (!alive) return;
+        if (!append) setEvents([]);
+        setEventsKey(key);
+        toast(`予定を読めませんでした：${errorMessage(e).replace(/^calendar_(off|denied): /, "")}`);
+      });
+      return () => { alive = false; };
+    }
+    listRange.current = null;
     // 覚えていれば、すぐ出す。1 分以内に読んだものなら読み直さない（古ければ読み直して差し替える）
     const hit = cacheGet(macEventsCache, from, to);
     if (hit) {
@@ -245,7 +278,7 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
     return () => {
       alive = false;
     };
-  }, [enabled, from.getTime(), to.getTime(), tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, from.getTime(), to.getTime(), tick, paged]); // eslint-disable-line react-hooks/exhaustive-deps
   const setHidden = (ids: Set<string>) => {
     setHiddenState(ids);
     api.setHiddenCalendars([...ids]).catch((e) => toast(`保存できませんでした：${errorMessage(e)}`));
@@ -283,7 +316,8 @@ export function useMacCalendar(from: Date, to: Date, enabled: boolean): MacState
   const everLoaded = useRef(false);
   if ((calendars !== null || reason !== null) && eventsKey === `${from.toISOString()}|${to.toISOString()}`) everLoaded.current = true;
   const loaded = !enabled || everLoaded.current;
-  return { loaded, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => (macEventsCache.weeks.clear(), setTick((t) => t + 1)) };
+  const loading = enabled && eventsKey !== `${from.toISOString()}|${to.toISOString()}`;
+  return { loaded, loading, calendars, google, macReason, primary, setPrimary, accountOrder, setAccountOrder, patchEvent, upsertEvent, hidden, events, reason, setHidden, colors, setColor, reload: () => (macEventsCache.weeks.clear(), setTick((t) => t + 1)) };
 }
 
 /** カレンダーの色を選ぶ（Google カレンダー・Notion と同じく、決まった色から選ぶか、好きな色を選ぶ） */
@@ -355,7 +389,11 @@ function ColorMenu({ name, current, changed, onPick, onClose }: { name: string; 
     const down = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault(); // 色だけを閉じ、親のカレンダー一覧は残す
+      onClose();
+    };
     const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     ref.current?.querySelector<HTMLButtonElement>("button[aria-checked=true], button")?.focus();
@@ -448,7 +486,7 @@ function MiniMonth({ anchor, onPick }: { anchor: Date; onPick: (d: Date) => void
         {days.map((d) => {
           const k = dayKey(d);
           return (
-            <button key={k} type="button" className={`mini-day${d.getMonth() !== month.getMonth() ? " out" : ""}${k === today ? " today" : ""}${k === a ? " sel" : ""}`} onClick={() => onPick(d)}>
+            <button key={k} type="button" aria-label={`${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`} aria-pressed={k === a} aria-current={k === today ? "date" : undefined} className={`mini-day${d.getMonth() !== month.getMonth() ? " out" : ""}${k === today ? " today" : ""}${k === a ? " sel" : ""}`} onClick={() => onPick(d)}>
               {d.getDate()}
             </button>
           );
@@ -458,7 +496,7 @@ function MiniMonth({ anchor, onPick }: { anchor: Date; onPick: (d: Date) => void
   );
 }
 
-/** 左の一覧：小さな月、記録した会議、アカウントごとのカレンダー */
+/** カレンダーの一覧：小さな月、記録した会議、アカウントごとのカレンダー */
 export function CalSidebar({
   anchor,
   onPick,
@@ -621,6 +659,7 @@ export function CalSidebar({
                         <button
                           type="button"
                           className={`cal-star${main ? " on" : ""}`}
+                          aria-label={`${c.title}をメインのカレンダーにする`}
                           aria-pressed={main}
                           title={main ? "メインのカレンダー（同じ予定はこのカレンダーのものを出し、新しい予定はここに作る）。押すと外す" : "メインのカレンダーにする"}
                           onClick={() => mac.setPrimary(main ? null : c.id)}
@@ -700,7 +739,7 @@ export function EventPanel({
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
-  /** 左の一覧のアカウントの並び（カレンダー選びも同じ順に） */
+  /** カレンダーの一覧のアカウントの並び（カレンダー選びも同じ順に） */
   accountOrder?: string[];
   meetingId: string | null;
   /** 17.18 あとから紐付けられる記録（myrec の会議） */
@@ -754,6 +793,16 @@ export function EventPanel({
     box.current?.scrollTo(0, 0);
     box.current?.querySelector<HTMLElement>(next === "prep" ? ".cal-prep-pane" : ".cal-detail-pane")?.focus({ preventScroll: true });
   };
+  // キーボードで開いた予定の操作に移り、閉じたら元の予定に戻す。
+  useLayoutEffect(() => {
+    const el = box.current;
+    const back = document.activeElement;
+    if (!el || !(back instanceof HTMLElement) || el.contains(back) || !back.matches(":focus-visible")) return;
+    el.querySelector<HTMLButtonElement>(".cal-panel-head .btn-icon")?.focus({ preventScroll: true });
+    return () => {
+      if (back.isConnected && (el.contains(document.activeElement) || document.activeElement === document.body)) back.focus({ preventScroll: true });
+    };
+  }, []);
   // 広い詳細は押した予定の横に収まらなければ中央に置く。
   useLayoutEffect(() => {
     const el = box.current;
@@ -852,7 +901,7 @@ export function EventPanel({
   const fromCal = calendars.find((c) => c.id === event.calendarId);
   const switched = !isNew && e.calendarId !== event.calendarId;
   const crossAccount = switched && (event.calendarId.startsWith("g:") !== isGoogle || (isGoogle && fromCal?.accountId !== cal?.accountId));
-  // 17.46 カレンダー選び：書けるものを、左の一覧と同じアカウントの並びでまとめる
+  // 17.46 カレンダー選び：書けるものを、カレンダーの一覧と同じアカウントの並びでまとめる
   const pickGroups = groupCalendars(
     calendars
       .filter((c) => c.writable || c.id === e.calendarId)
@@ -1484,7 +1533,7 @@ function Row({ icon, label, children }: { icon: keyof typeof IC; label: string; 
   );
 }
 /**
- * カレンダーをアカウントごとにまとめる（左の一覧と、予定のカレンダー選び）。[見出し, カレンダー, アカウントのキー] の並び。
+ * カレンダーをアカウントごとにまとめる（カレンダーの一覧と、予定のカレンダー選び）。[見出し, カレンダー, アカウントのキー] の並び。
  * Mac はどの Google アカウントも「Google」という名前で持つので、アカウントの ID で分け、メールアドレスの名前のカレンダーを見出しにする
  */
 export function groupCalendars(calendars: MacCalendar[], accountOrder: string[] = []): [string, MacCalendar[], string][] {

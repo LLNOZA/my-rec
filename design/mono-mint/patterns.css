@@ -1,0 +1,571 @@
+/* 共通部品を組み合わせる画面例。コンテナの幅に応じて配置を切り替える。 */
+.mm .mm-screen {
+  container: mm-screen / inline-size;
+  --soft: color-mix(in srgb, var(--mm-line) 66%, transparent);
+  background: var(--mm-surface);
+  border: 1px solid var(--mm-line);
+  border-radius: var(--mm-radius-lg);
+  overflow: hidden;
+  & :where(h2, h3, h4, p) {
+    margin: 0;
+  }
+  & * {
+    min-width: 0;
+  }
+  & :where(.mr-bar, .row, .tools, .mr-line, .mr-guests, .mr-faces) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--mm-space-2);
+  }
+  & .tools,
+  & .end,
+  & .mr-line button {
+    margin-left: auto;
+  }
+  & .mr-bar {
+    border-bottom: 1px solid var(--mm-line);
+    padding: var(--mm-space-3) var(--mm-space-4);
+  }
+  & .count,
+  & .muted,
+  & #progress,
+  & .memo .row,
+  & .cal-foot,
+  & .mr-guests,
+  & .mr-eyebrow {
+    font-size: var(--mm-text-meta);
+    color: var(--mm-muted);
+  }
+  & .mr-eyebrow {
+    margin-bottom: var(--mm-space-1);
+    font-variant-numeric: tabular-nums;
+  }
+  & .mr-eyebrow svg,
+  & .modes [data-open="ask"] svg {
+    color: var(--mm-mint-ink);
+  }
+  & .mr-eyebrow .end svg {
+    color: var(--mm-muted);
+  }
+  & .mr-guests {
+    margin: var(--mm-space-2) 0 var(--mm-space-3);
+  }
+  & .mr-faces {
+    gap: 0;
+  }
+  & .mr-faces b {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--mm-sunken);
+    border: 2px solid var(--mm-surface);
+    font-size: var(--mm-text-small);
+  }
+  & .mr-faces b:first-child {
+    background: var(--mm-mint-soft);
+    color: var(--mm-mint-ink);
+  }
+  & .mr-faces b + b {
+    margin-left: -5px;
+  }
+  & .meeting {
+    display: grid;
+    grid-template-columns: clamp(250px, 29cqi, 340px) minmax(0, 1fr);
+    min-height: 580px;
+  }
+  & .meeting.closed {
+    grid-template-columns: 1fr;
+  }
+  & .meeting aside {
+    background: var(--mm-sunken);
+    border-right: 1px solid var(--mm-line);
+    padding: var(--mm-space-3);
+  }
+  & .hist-head {
+    margin: 0 0 var(--mm-space-2) var(--mm-space-1);
+    gap: 5px;
+  }
+  & .hist-head h3 {
+    font-size: var(--mm-text-section);
+  }
+  & .hist-head button {
+    padding-right: 2px;
+  }
+  & .search {
+    display: block;
+    position: relative;
+  }
+  & .search svg {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--mm-muted);
+  }
+  & .search input {
+    padding-left: 31px;
+    font-size: var(--mm-text-meta);
+  }
+  & .filters {
+    margin: 8px 0 4px;
+    width: 100%;
+  }
+  & .filters button {
+    padding: 3px 4px;
+  }
+  & .people select {
+    width: auto;
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--mm-muted);
+    padding: 2px;
+    min-height: 28px;
+    font-size: var(--mm-text-meta);
+  }
+  & .mr-entries {
+    display: grid;
+    gap: 3px;
+  }
+  & .mr-entries h4 {
+    font-size: var(--mm-text-small);
+    color: var(--mm-muted);
+    font-weight: 600;
+    margin: 11px 10px 2px;
+  }
+  & .mr-entries small {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--mm-space-1);
+    justify-content: space-between;
+  }
+  & .mr-entries :is([aria-pressed="true"] small, .hit) {
+    color: var(--mm-mint-ink);
+  }
+  & .mm-detail {
+    width: 100%;
+    max-width: 830px;
+    justify-self: center;
+    padding: var(--mm-space-6) clamp(20px, 3.6cqi, 40px);
+  }
+  & .modes {
+    display: flex;
+    border-bottom: 1px solid var(--mm-line);
+    align-items: center;
+  }
+  & .modes .mm-btn {
+    font-size: var(--mm-text-meta);
+    padding-inline: 5px;
+  }
+  & .mr-body,
+  .mr-transcript {
+    margin-top: var(--mm-space-5);
+  }
+  & .mr-line {
+    margin-bottom: var(--mm-space-2);
+  }
+  & .mr-context-body label:has(input:checked) {
+    text-decoration: line-through;
+    color: var(--mm-muted);
+  }
+  & .memo {
+    border-top: 1px solid var(--mm-line);
+    padding-top: var(--mm-space-3);
+  }
+  & .recording {
+    margin-top: var(--mm-space-5);
+    padding: 4px 10px;
+    background: var(--mm-sunken);
+    border-radius: var(--mm-radius-md);
+    font-variant-numeric: tabular-nums;
+    color: var(--mm-muted);
+    font-size: var(--mm-text-small);
+  }
+  & .recording div {
+    height: 3px;
+    background: var(--mm-line);
+    flex: 1;
+  }
+  & .mr-transcript input {
+    flex: 1;
+    min-width: 125px;
+  }
+  & .mr-transcript select {
+    width: auto;
+  }
+  & .quotes p {
+    margin-top: 18px;
+  }
+  & .quotes b {
+    display: block;
+    font-size: var(--mm-text-meta);
+    color: var(--mm-mint-ink);
+  }
+  & .calendar {
+    padding: 0 var(--mm-space-4) var(--mm-space-2);
+    --hour: 56px;
+  }
+  & .cal-tools {
+    padding: var(--mm-space-4) 0;
+  }
+  & .cal-head {
+    gap: 2px;
+  }
+  & .cal-head h3 {
+    font-size: var(--mm-text-section);
+    margin-left: 6px;
+  }
+  & .cal-tools .search {
+    margin-left: auto;
+    width: clamp(150px, 20cqi, 240px);
+  }
+  & .cal-foot {
+    margin-top: var(--mm-space-2);
+  }
+  & :where(.day-title, .slot, .month button, .agenda-row) {
+    appearance: none;
+    background: transparent;
+    font: inherit;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+  }
+  & :where(.day-title, .month button, .agenda-row):hover {
+    background: var(--mm-sunken);
+  }
+  & .week {
+    display: grid;
+    grid-template-columns: 48px repeat(var(--days), minmax(0, 1fr));
+    border-bottom: 1px solid var(--mm-line);
+  }
+  & .day-title,
+  & .clock-title {
+    height: 59px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    flex-direction: column;
+    font-size: var(--mm-text-meta);
+    color: var(--mm-muted);
+    border-bottom: 1px solid var(--mm-line);
+    width: 100%;
+    border-radius: 0;
+    padding: 3px 0 8px;
+  }
+  & .day-title strong {
+    font-weight: 600;
+    font-size: 18px;
+    line-height: 26px;
+    color: var(--mm-ink);
+    width: 31px;
+    border-radius: 8px;
+  }
+  & .day-title.today strong,
+  & .month .today strong {
+    background: var(--mm-mint-soft);
+    color: var(--mm-mint-ink);
+  }
+  & .day-title.today {
+    color: var(--mm-mint-ink);
+  }
+  & .timecol,
+  & .daycol {
+    position: relative;
+    height: calc(9 * var(--hour));
+  }
+  & .timecol span {
+    position: absolute;
+    right: 8px;
+    font: var(--mm-text-small)/1.5 var(--mm-mono);
+    color: var(--mm-muted);
+  }
+  & .daycol {
+    border-left: 1px solid var(--soft);
+    background: repeating-linear-gradient(
+      transparent 0 calc(var(--hour) - 1px),
+      var(--soft) calc(var(--hour) - 1px) var(--hour)
+    );
+  }
+  & .daycol.weekend {
+    background-color: color-mix(in srgb, var(--mm-sunken) 55%, var(--mm-surface));
+  }
+  & .slot {
+    width: 100%;
+    height: var(--hour);
+    display: flex;
+    border-radius: 0;
+    position: relative;
+    padding: 0;
+  }
+  & .slot:hover:after {
+    content: "＋";
+    color: var(--mm-mint-ink);
+  }
+  & .event {
+    position: absolute;
+    min-height: 0;
+    left: 3px;
+    right: 3px;
+    width: calc(100% - 6px);
+    padding: 3px 6px;
+    overflow: hidden;
+  }
+  & .event:not(.mm-external) {
+    background: color-mix(in srgb, var(--mm-line) 52%, var(--mm-surface));
+  }
+  & .event small {
+    font-size: var(--mm-text-small);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  & .event strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-width: 100%;
+  }
+  & .event.long strong {
+    -webkit-line-clamp: 2;
+  }
+  & .event.long {
+    padding-block: 1px;
+    gap: 0;
+    line-height: 1.24;
+  }
+  & .event.short {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 10px;
+  }
+  & .month {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    border-bottom: 1px solid var(--mm-line);
+  }
+  & .month > span {
+    text-align: center;
+    color: var(--mm-muted);
+    font-size: var(--mm-text-meta);
+    padding: var(--mm-space-2);
+  }
+  & .month button {
+    display: flex;
+    min-height: 91px;
+    flex-direction: column;
+    gap: var(--mm-space-1);
+    align-items: flex-start;
+    justify-content: flex-start;
+    border-top: 1px solid var(--mm-line);
+    border-radius: 0;
+    padding: 7px;
+    white-space: normal;
+    text-align: left;
+  }
+  & .month strong {
+    font-size: var(--mm-text-control);
+    padding: 2px 5px;
+    font-weight: 500;
+    border-radius: var(--mm-radius-sm);
+  }
+  & .month small {
+    font-size: var(--mm-text-small);
+    color: var(--mm-mint-ink);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  & .agenda-row {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 120px 114px 1fr;
+    justify-items: start;
+    text-align: left;
+    border-bottom: 1px solid var(--mm-line);
+    padding: 13px 9px;
+    border-radius: 0;
+    white-space: normal;
+  }
+  & .agenda-row span {
+    color: var(--mm-muted);
+    font-size: var(--mm-text-meta);
+  }
+
+  & .screen-form,
+  & .popup-content [data-pane],
+  & .popup-content label:not(.mm-check) {
+    display: grid;
+    gap: var(--mm-space-4);
+  }
+  & .screen-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .popup-title {
+    flex-wrap: nowrap;
+  }
+  & .popup-title h3 {
+    font-size: 18px;
+  }
+  & .popup-content label:not(.mm-check) {
+    font-size: var(--mm-text-control);
+    font-weight: 500;
+    gap: 6px;
+  }
+  & .mm-dialog.wide {
+    width: min(800px, 100vw - 32px);
+  }
+  & .event-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--mm-space-6);
+  }
+  & .event-split > div {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mm-space-3);
+  }
+  & .event-split > div + div {
+    border-left: 1px solid var(--mm-line);
+    padding-left: var(--mm-space-5);
+  }
+  & #feedback {
+    color: var(--mm-mint-ink);
+    font-size: var(--mm-text-control);
+  }
+}
+@container mm-screen (max-width:850px) {
+  .mm .mm-screen {
+    & .mm-detail {
+      padding: var(--mm-space-4);
+    }
+    & .mm-note h2 {
+      font-size: 22px;
+    }
+    & .modes {
+      gap: 2px;
+    }
+    & .modes button {
+      padding-inline: var(--mm-space-1);
+    }
+    & .cal-tools .search {
+      order: 4;
+      width: 100%;
+    }
+    & .cal-tools .switch {
+      margin-left: auto;
+    }
+    & .event {
+      font-size: var(--mm-text-small);
+      padding-inline: var(--mm-space-1);
+    }
+    & .calendar {
+      padding-inline: 10px;
+    }
+  }
+}
+@container mm-screen (max-width:710px) {
+  .mm .mm-screen {
+    & .meeting {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    & .meeting aside {
+      border-right: 0;
+      border-bottom: 1px solid var(--mm-line);
+    }
+    & .mr-bar {
+      padding: 10px;
+      gap: 6px;
+    }
+    & .tools {
+      flex: 1;
+      justify-content: end;
+      gap: var(--mm-space-1);
+    }
+    & .mr-entries {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    & .mr-entries button {
+      flex: 1 1 190px;
+    }
+    & .mr-entries h4 {
+      width: 100%;
+    }
+    & .month button {
+      padding: 4px 1px;
+      min-height: 60px;
+    }
+    & .agenda-row {
+      grid-template-columns: 1fr 1fr;
+    }
+    & .agenda-row strong {
+      grid-column: 1/-1;
+    }
+    & .event-split {
+      display: flex;
+      flex-direction: column;
+    }
+    & .event-split > div + div {
+      padding: 16px 0 0;
+      border: 0;
+      border-top: 1px solid var(--mm-line);
+    }
+  }
+}
+@container mm-screen (max-width:550px) {
+  .mm .mm-screen {
+    & .tools {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr;
+    }
+    & .tools button {
+      padding-inline: var(--mm-space-1);
+      font-size: var(--mm-text-meta);
+    }
+    & .meeting-tools button:not(.mm-primary) svg {
+      display: none;
+    }
+    & .modes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    & .modes .end,
+    & .cal-tools .switch {
+      margin-left: 0;
+    }
+    & .cal-head {
+      width: 100%;
+    }
+    & .cal-head h3 {
+      font-size: var(--mm-text-control);
+    }
+    & .cal-head button {
+      padding-inline: 5px;
+    }
+    & .cal-tools {
+      gap: var(--mm-space-1);
+    }
+    & .mr-entries button {
+      flex-basis: 100%;
+    }
+    & .mr-bar .mr-fold {
+      align-self: start;
+    }
+    & .mm-detail {
+      padding: 14px;
+    }
+    & .mr-guests .end {
+      margin-left: 0;
+    }
+    & .mr-eyebrow {
+      gap: var(--mm-space-1);
+    }
+  }
+}

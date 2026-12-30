@@ -1,0 +1,285 @@
+/* Mono Mint | tokens.css と併用。画面のレイアウトやカレンダーの配置は呼び出し側で決める。 */
+.mm {
+  --_mm-target: var(--mm-height-sm);
+  background: var(--mm-surface);
+  color: var(--mm-ink);
+  font: 400 var(--mm-text-body)/1.65 var(--mm-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mm, .mm *, .mm *::before, .mm *::after { box-sizing: border-box; }
+.mm [hidden]:not([hidden="until-found"]) { display: none !important; }
+
+.mm :focus-visible {
+  outline: 2px solid var(--mm-mint-ink);
+  outline-offset: 2px;
+}
+
+/* 操作部品。最小の高さを持たせ、長いラベルや文字の拡大時は折り返す。 */
+.mm :where(.mm-btn, .mm-tabs > button, .mm-segment > button, .mm-item, .mm-event) {
+  appearance: none;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: var(--_mm-target);
+  margin: 0;
+  padding: var(--mm-space-1) var(--mm-space-3);
+  border: 0;
+  border-radius: var(--mm-radius-md);
+  background: transparent;
+  color: var(--mm-ink);
+  font: 500 var(--mm-text-control)/1.5 var(--mm-sans);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.mm :where(.mm-btn, .mm-tabs > button, .mm-segment > button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mm-space-2);
+  min-inline-size: var(--_mm-target);
+}
+
+.mm :is(.mm-btn, .mm-tabs > button, .mm-segment > button) > svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.mm .mm-btn {
+  min-block-size: max(var(--mm-height-md), var(--_mm-target));
+  padding-inline: var(--mm-space-4);
+  font-weight: 600;
+}
+.mm .mm-btn.mm-primary { background: var(--mm-action); color: var(--mm-on-action); }
+.mm .mm-btn.mm-primary > svg { color: var(--mm-mint-on-action); }
+.mm .mm-btn.mm-secondary {
+  background: var(--mm-surface);
+  border: 1px solid var(--mm-line);
+}
+.mm .mm-btn.mm-ghost { color: var(--mm-muted); font-weight: 500; }
+.mm .mm-btn.mm-danger { color: var(--mm-danger); }
+.mm .mm-btn.mm-sm {
+  min-block-size: var(--_mm-target);
+  padding-inline: var(--mm-space-2);
+  border-radius: var(--mm-radius-sm);
+  font-size: var(--mm-text-meta);
+}
+.mm .mm-btn.mm-lg {
+  min-block-size: var(--mm-height-lg);
+  padding-inline: var(--mm-space-5);
+  font-size: var(--mm-text-body);
+}
+
+/* aria-busy は処理中の表示。再実行の抑止には button の disabled も併用する。 */
+.mm :where(.mm-btn, .mm-input, .mm-tabs > button, .mm-segment > button, .mm-item, .mm-event):disabled,
+.mm .mm-check:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+.mm .mm-btn[aria-busy="true"] { cursor: progress; opacity: .75; }
+.mm .mm-btn[aria-busy="true"]::before {
+  content: "";
+  inline-size: .55em;
+  block-size: .55em;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mm .mm-btn[aria-busy="true"]::before { animation: mm-pulse .8s ease-in-out infinite alternate; }
+}
+@keyframes mm-pulse { to { opacity: .3; } }
+
+/* 入力。<label class="mm-field"> と <div class="mm-field"><label> の両方に対応。 */
+.mm .mm-field {
+  display: grid;
+  gap: var(--mm-space-2);
+  min-inline-size: 0;
+  font: 600 var(--mm-text-control)/1.5 var(--mm-sans);
+}
+.mm .mm-field > small { font-size: var(--mm-text-meta); font-weight: 400; color: var(--mm-muted); }
+.mm .mm-input {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(var(--mm-height-md), var(--_mm-target));
+  margin: 0;
+  padding: var(--mm-space-1) var(--mm-space-3);
+  border: 1px solid var(--mm-line);
+  border-radius: var(--mm-radius-md);
+  background: var(--mm-surface);
+  color: var(--mm-ink);
+  font: 400 var(--mm-text-control)/1.6 var(--mm-sans);
+}
+.mm textarea.mm-input { padding-block: var(--mm-space-2); resize: vertical; }
+.mm .mm-input::placeholder { color: var(--mm-muted); opacity: 1; }
+.mm .mm-input[aria-invalid="true"] { border-color: var(--mm-danger); }
+.mm .mm-check {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--_mm-target);
+  gap: var(--mm-space-2);
+  font: 400 var(--mm-text-body)/1.65 var(--mm-sans);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.mm .mm-check > input {
+  margin: 0;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  accent-color: var(--mm-mint-ink);
+  cursor: inherit;
+}
+
+/* 角丸のないタブだけ下線で現在地を示す。表示切り替えは面と文字で示す。 */
+.mm :is(.mm-tabs, .mm-segment) {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+  gap: var(--mm-space-1);
+}
+.mm :is(.mm-tabs, .mm-segment) > button { color: var(--mm-muted); }
+.mm .mm-tabs > button {
+  position: relative;
+  min-block-size: max(var(--mm-space-10), var(--_mm-target));
+  padding-inline: var(--mm-space-2);
+  border-radius: 0;
+}
+.mm .mm-tabs > button:is([aria-pressed="true"], [aria-selected="true"]) {
+  color: var(--mm-ink);
+  font-weight: 700;
+}
+.mm .mm-tabs > button:is([aria-pressed="true"], [aria-selected="true"])::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: 2px;
+  background: var(--mm-mint);
+}
+.mm .mm-segment {
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--mm-radius-md);
+  background: var(--mm-sunken);
+}
+.mm .mm-segment > button {
+  flex: 1 1 auto;
+  padding-inline: var(--mm-space-2);
+  border-radius: var(--mm-radius-sm);
+  font-size: var(--mm-text-meta);
+}
+.mm .mm-segment > button:is([aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--mm-surface);
+  color: var(--mm-mint-ink);
+  font-weight: 700;
+}
+
+/* 会議履歴と予定。日時・件名・補足を縦に並べる。 */
+.mm :is(.mm-item, .mm-event) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  inline-size: 100%;
+  gap: 2px;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.mm :is(.mm-item, .mm-event) > strong { font-weight: inherit; }
+.mm :is(.mm-item > small, .mm-item > span, .mm-event > small) {
+  font-size: var(--mm-text-small);
+  font-weight: 400;
+}
+.mm .mm-item { padding: var(--mm-space-2) var(--mm-space-3); line-height: 1.55; }
+.mm .mm-item > :is(small, span) { color: var(--mm-muted); }
+.mm .mm-item[aria-pressed="true"] { background: var(--mm-mint-soft); font-weight: 700; }
+.mm .mm-event {
+  padding: var(--mm-space-1) var(--mm-space-2);
+  border-radius: var(--mm-radius-sm);
+  background: var(--mm-sunken);
+  font-size: var(--mm-text-meta);
+  font-weight: 600;
+  line-height: 1.35;
+}
+.mm .mm-event.mm-external { background: var(--mm-mint-soft); color: var(--mm-mint-ink); }
+
+/* 状態は文言も併記し、色以外でも区別できるようにする。 */
+.mm .mm-status {
+  margin: 0;
+  font: 400 var(--mm-text-meta)/1.6 var(--mm-sans);
+  color: var(--mm-muted);
+  overflow-wrap: anywhere;
+}
+.mm .mm-status.mm-success { color: var(--mm-mint-ink); }
+.mm .mm-status.mm-error { color: var(--mm-danger); }
+
+/* dialog の開閉・フォーカス管理には showModal() と close() を使用。 */
+.mm .mm-dialog {
+  inline-size: min(444px, 100% - var(--mm-space-8));
+  max-block-size: calc(100% - var(--mm-space-8));
+  overflow: auto;
+  padding: clamp(var(--mm-space-4), 5vw, var(--mm-space-6));
+  border: 1px solid var(--mm-line);
+  border-radius: var(--mm-radius-lg);
+  background: var(--mm-surface);
+  color: var(--mm-ink);
+  overflow-wrap: anywhere;
+}
+.mm .mm-dialog::backdrop { background: rgb(11 12 12 / .35); }
+.mm .mm-dialog[open], .mm .mm-dialog > form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mm-space-4);
+}
+.mm .mm-dialog :is(h2, h3, p) { margin: 0; }
+.mm .mm-dialog :is(h2, h3) { font-size: var(--mm-text-section); line-height: 1.5; }
+.mm .mm-dialog footer { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--mm-space-2); }
+
+/* 会議ノート。読み順を見出しと余白で示す。 */
+.mm .mm-note {
+  color: var(--mm-ink);
+  font: 400 var(--mm-text-body)/1.8 var(--mm-sans);
+  overflow-wrap: anywhere;
+}
+.mm .mm-note :is(h2, h3, p, ol) { margin: 0; }
+.mm .mm-note h2 {
+  font-size: var(--mm-text-title);
+  line-height: 1.42;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+.mm .mm-note :is(h3:not(:first-child), section:not(:first-child)) { margin-block-start: var(--mm-space-6); }
+.mm .mm-note h3 { font-size: var(--mm-text-section); line-height: 1.55; }
+.mm .mm-note :is(h2, h3, p, ol) + :is(p, ol) { margin-block-start: var(--mm-space-2); }
+.mm .mm-note ol { padding-inline-start: 2.2em; list-style: decimal-leading-zero; }
+.mm .mm-note li + li { margin-block-start: var(--mm-space-1); }
+.mm .mm-note li::marker {
+  content: counter(list-item, decimal-leading-zero) "  ";
+  font: 500 var(--mm-text-meta)/1.5 var(--mm-mono);
+  color: var(--mm-mint-ink);
+}
+.mm .mm-note p { white-space: pre-wrap; }
+
+@media (hover: hover) {
+  .mm .mm-btn:not(.mm-primary, :disabled, [aria-busy="true"]):hover { background: var(--mm-sunken); }
+  .mm .mm-btn.mm-primary:not(:disabled, [aria-busy="true"]):hover { opacity: .86; }
+  .mm .mm-btn.mm-ghost:not(:disabled):hover,
+  .mm :is(.mm-tabs, .mm-segment) > button:not(:disabled, [aria-pressed="true"], [aria-selected="true"]):hover {
+    color: var(--mm-ink);
+  }
+  .mm .mm-item:not(:disabled, [aria-pressed="true"]):hover {
+    background: color-mix(in srgb, var(--mm-muted) 10%, transparent);
+  }
+  .mm .mm-event:not(:disabled):hover { text-decoration: underline; text-underline-offset: .2em; }
+}
+@media (pointer: coarse) {
+  .mm { --_mm-target: var(--mm-height-lg); }
+  .mm .mm-input { font-size: 16px; }
+}
+@media (forced-colors: active) {
+  .mm .mm-tabs > button:is([aria-pressed="true"], [aria-selected="true"])::after { background: Highlight; }
+  .mm :is(.mm-item, .mm-segment > button):is([aria-pressed="true"], [aria-selected="true"]) {
+    text-decoration: underline;
+  }
+}

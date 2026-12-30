@@ -1,0 +1,90 @@
+/* Mono Mint | tokens.css → components.css の順で読み込み、対象の親要素に .mm を付ける。 */
+.mm {
+  color-scheme: light;
+  --mm-surface: #ffffff;
+  --mm-sunken: #f3f5f4;
+  --mm-line: #dfe3e1;
+  --mm-ink: #0b0c0c;
+  --mm-muted: #5a625f;
+  --mm-action: var(--mm-ink);
+  --mm-on-action: var(--mm-surface);
+  --mm-mint: #4fd1a5;
+  --mm-mint-ink: #0b7552;
+  --mm-mint-soft: #dff7ed;
+  --mm-mint-on-action: var(--mm-mint);
+  --mm-danger: #c0322b;
+
+  --mm-sans: "Noto Sans JP", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+  --mm-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --mm-text-title: 24px;
+  --mm-text-section: 15px;
+  --mm-text-body: 14px;
+  --mm-text-control: 13px;
+  --mm-text-meta: 12px;
+  --mm-text-small: 11px;
+
+  --mm-space-1: 4px;
+  --mm-space-2: 8px;
+  --mm-space-3: 12px;
+  --mm-space-4: 16px;
+  --mm-space-5: 20px;
+  --mm-space-6: 24px;
+  --mm-space-8: 32px;
+  --mm-space-10: 40px;
+  --mm-radius-sm: 6px;
+  --mm-radius-md: 10px;
+  --mm-radius-lg: 14px;
+  --mm-height-sm: 32px;
+  --mm-height-md: 36px;
+  --mm-height-lg: 44px;
+
+  /* 手動選択とOS連動が同じパレットを参照する。 */
+  --_mm-dark-surface: #0b0c0c;
+  --_mm-dark-sunken: #151817;
+  --_mm-dark-line: #2a2f2d;
+  --_mm-dark-ink: #f4f6f5;
+  --_mm-dark-muted: #a3aba8;
+  --_mm-dark-mint-ink: #6fe3bb;
+  --_mm-dark-mint-soft: #0f2b21;
+  --_mm-dark-mint-on-action: #0c8a60;
+  --_mm-dark-danger: #ff7a70;
+}
+
+/* グレーの指定はダーク表示のときだけ反映される。 */
+:where(html[data-dark="gray"]) .mm,
+html.mm[data-dark="gray"] {
+  --_mm-dark-surface: #26282a;
+  --_mm-dark-sunken: #303335;
+  --_mm-dark-line: #45494c;
+  --_mm-dark-mint-soft: #173a2d;
+}
+
+:where(html[data-theme="dark"]) .mm,
+html.mm[data-theme="dark"] {
+  color-scheme: dark;
+  --mm-surface: var(--_mm-dark-surface);
+  --mm-sunken: var(--_mm-dark-sunken);
+  --mm-line: var(--_mm-dark-line);
+  --mm-ink: var(--_mm-dark-ink);
+  --mm-muted: var(--_mm-dark-muted);
+  --mm-mint-ink: var(--_mm-dark-mint-ink);
+  --mm-mint-soft: var(--_mm-dark-mint-soft);
+  --mm-mint-on-action: var(--_mm-dark-mint-on-action);
+  --mm-danger: var(--_mm-dark-danger);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(html:not([data-theme="light"], [data-theme="dark"])) .mm,
+  html.mm:not([data-theme="light"], [data-theme="dark"]) {
+    color-scheme: dark;
+    --mm-surface: var(--_mm-dark-surface);
+    --mm-sunken: var(--_mm-dark-sunken);
+    --mm-line: var(--_mm-dark-line);
+    --mm-ink: var(--_mm-dark-ink);
+    --mm-muted: var(--_mm-dark-muted);
+    --mm-mint-ink: var(--_mm-dark-mint-ink);
+    --mm-mint-soft: var(--_mm-dark-mint-soft);
+    --mm-mint-on-action: var(--_mm-dark-mint-on-action);
+    --mm-danger: var(--_mm-dark-danger);
+  }
+}

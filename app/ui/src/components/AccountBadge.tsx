@@ -1,4 +1,4 @@
-// サイドメニューの左下：どのアカウントでログインしているか（Google などと同じく、丸い頭文字と名前）。
+// ナビの右端：どのアカウントでログインしているか（Google などと同じく、丸い頭文字と名前）。
 // 押すと、名前・メール・権限と「アカウント設定」「ログアウト」を出す。
 import { useEffect, useRef, useState } from "react";
 import { api, isWeb, on } from "../api";
@@ -12,7 +12,7 @@ interface Who {
   role: string;
 }
 
-/** ログインやログアウトをしたら、これを出す（左下の表示を取り直す） */
+/** ログインやログアウトをしたら、これを出す（ナビの表示を取り直す） */
 export const ACCOUNT_CHANGED = "myrec-account-changed";
 export const notifyAccountChanged = () => window.dispatchEvent(new Event(ACCOUNT_CHANGED));
 
@@ -74,7 +74,7 @@ export function AccountBadge({ onLogout }: { onLogout?: () => void }) {
   if (!who) {
     return (
       <div className="acct-badge">
-        <button type="button" className="acct-trigger" onClick={toSettings}>
+        <button type="button" className="acct-trigger" title="ログインしていません。設定でログイン" onClick={toSettings}>
           <span className="acct-avatar empty" aria-hidden="true">
             ?
           </span>
@@ -123,7 +123,7 @@ export function AccountBadge({ onLogout }: { onLogout?: () => void }) {
           </button>
         </Pop>
       )}
-      <button type="button" className="acct-trigger" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} title={`${label(who)}${who.email ? `（${who.email}）` : ""} でログイン中`}>
+      <button type="button" className="acct-trigger" aria-label={`アカウント（${label(who)}）`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} title={`${label(who)}${who.email ? `（${who.email}）` : ""} でログイン中`}>
         <span className="acct-avatar" aria-hidden="true">
           {initial(who)}
         </span>
