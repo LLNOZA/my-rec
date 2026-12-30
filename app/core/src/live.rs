@@ -31,7 +31,16 @@ pub fn to_live(name: &str, p: &Value) -> Option<(String, String, Value)> {
     }
     let mid = p.get("meetingId").and_then(Value::as_str)?.to_string();
     match name {
-        "utterance" => Some((mid, "utterance".into(), p.clone())),
+        "utterance" => {
+            // 共有窓用の識別情報・表示可否はこの Mac の中でだけ使う。
+            let mut data = p.clone();
+            if let Some(fields) = data.as_object_mut() {
+                for key in ["runId", "sourceLocale", "captionEligible"] {
+                    fields.remove(key);
+                }
+            }
+            Some((mid, "utterance".into(), data))
+        }
         "extra_changed" => Some((mid, "extra".into(), json!({"key": p["key"], "value": p["value"]}))),
         "issues_changed" => Some((mid, "extra".into(), json!({"key": "issues", "value": p["issues"]}))),
         "captures_changed" => Some((mid, "extra".into(), json!({"key": "captures", "value": p["captures"]}))),

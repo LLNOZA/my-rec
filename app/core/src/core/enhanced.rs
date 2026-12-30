@@ -83,6 +83,9 @@ impl Core {
             .speechmatics_lock
             .try_lock()
             .map_err(|_| anyhow!("文字起こしの切り替え中です。"))?;
+        if enabled && self.caption_active() {
+            bail!("同時翻訳を終了してから Speechmatics に切り替えてください。");
+        }
         // この送信先は1回の記録専用。接続中に会議を終了・再開しても次の記録には届かない。
         let tx = self
             .active

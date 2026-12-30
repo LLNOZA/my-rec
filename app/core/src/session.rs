@@ -25,6 +25,8 @@ pub struct AudioChunk {
 pub enum SessionMsg {
     Chunk(AudioChunk),
     Speechmatics(Switch),
+    /// 音と同じ列で切り替える。返すのは切り替えが完了した会議内の時刻。
+    CaptionMode { mic_locale: Option<String>, reply: tokio::sync::oneshot::Sender<i64> },
     /// 自分のマイクをミュートする（true）・戻す（false）。ミュート中のマイクの音は無音として扱う（字幕にも録音にも入れない）
     MicMuted(bool),
     Stop(tokio::sync::oneshot::Sender<Vec<(TrackKind, Vec<PathBuf>)>>),
@@ -52,6 +54,9 @@ struct Track {
     /// 次に来るはずの塊の時刻
     expected_ns: i64,
     level: f32,
+    // 切り替え時に進行中だった発話は、強制分割後も無音になるまで共有しない。
+    wait_for_pause: bool,
+    reanchor: bool,
 }
 
 /// 塊の間がこれ以上空いたら、無音で埋める
@@ -64,6 +69,9 @@ pub struct Session {
     db: Db,
     sink: Sink,
     queue: Arc<Notify>,
+    recognition: Option<Arc<crate::queue::Queue>>,
+    caption_mic: Option<String>,
+    caption_since_ms: Option<i64>,
     tracks: HashMap<TrackKind, Track>,
     last_levels_ns: i64,
     silence: SilenceWatch,
@@ -75,7 +83,54 @@ pub struct Session {
 
 impl Session {
     pub fn new(cfg: SessionConfig, db: Db, sink: Sink, queue: Arc<Notify>) -> Self {
-        Session { cfg, db, sink, queue, tracks: HashMap::new(), last_levels_ns: 0, silence: SilenceWatch::new(), mic_muted: false, enhanced: None, switch_count: 0, notices: None }
+        Session { cfg, db, sink, queue, recognition: None, caption_mic: None, caption_since_ms: None, tracks: HashMap::new(), last_levels_ns: 0, silence: SilenceWatch::new(), mic_muted: false, enhanced: None, switch_count: 0, notices: None }
+    }
+
+    pub(crate) fn set_recognition_queue(&mut self, q: Arc<crate::queue::Queue>) {
+        self.recognition = Some(q);
+    }
+
+    fn current_vad(&self) -> VadConfig {
+        let mut vad = self.cfg.vad.clone();
+        if self.caption_mic.is_some() {
+            vad.end_silence_ms = 420;
+            vad.max_segment_ms = 4500;
+        }
+        vad
+    }
+
+    fn locale(&self, track: TrackKind) -> String {
+        match (&self.caption_mic, track) {
+            (Some(mic), TrackKind::Mic) => mic.clone(),
+            (Some(mic), TrackKind::Browser) if mic == "ja-JP" => "en-US".into(),
+            (Some(_), TrackKind::Browser) => "ja-JP".into(),
+            _ => self.recognition.as_ref().map(|q| q.settings.read().unwrap().language.clone())
+                .unwrap_or_else(|| Settings::default().language),
+        }
+    }
+
+    fn caption_boundary(&mut self, mic_locale: Option<String>) -> i64 {
+        let mut pending = vec![];
+        for (&k, t) in &mut self.tracks {
+            t.wait_for_pause = mic_locale.is_some() && (t.wait_for_pause || t.seg.speech_pending());
+            pending.extend(t.seg.flush().into_iter().map(|e| (k, anchored(e, t.anchor_ms))));
+        }
+        // 旧区間の録音と文字は残し、待っている発言と古い音の余白は共有対象から外す。
+        if let Some(q) = &self.recognition { q.clear_captions(None); }
+        self.caption_since_ms = None;
+        for (k, e) in pending {
+            self.on_vad(k, e);
+        }
+        self.caption_mic = mic_locale;
+        let vad = self.current_vad();
+        for t in self.tracks.values_mut() {
+            t.seg = Segmenter::new((self.cfg.detector)(), vad.clone());
+            t.reanchor = true;
+        }
+        // 切替時刻と同じミリ秒に属する古い塊が紛れないよう、次のミリ秒から許可する。
+        let start_ms = clock::meeting_ms(self.cfg.t0_mono_ns, clock::mono_ns()) + 1;
+        self.caption_since_ms = self.caption_mic.as_ref().map(|_| start_ms);
+        start_ms
     }
 
     /// 録音中の無音を知らせる先（17.1）。なければ知らせない
@@ -114,6 +169,7 @@ impl Session {
         // 録音に使うのと同じ、ミュート適用後の音声だけを流す。
         self.feed_enhanced(&c, meeting_ms);
         let dur_ns = (c.pcm.len() as i64) * 1_000_000_000 / 16_000;
+        let vad = self.current_vad();
         if !self.tracks.contains_key(&c.track) {
             let writer = match ChunkWriter::new(&self.tmp_dir(), &format!("{}-{}", c.track.as_str(), self.cfg.run_id)) {
                 Ok(w) => w,
@@ -124,7 +180,7 @@ impl Session {
             };
             self.tracks.insert(
                 c.track,
-                Track { seg: Segmenter::new((self.cfg.detector)(), self.cfg.vad.clone()), writer, anchor_ms: meeting_ms, expected_ns: c.mono_ns, level: 0.0 },
+                Track { seg: Segmenter::new((self.cfg.detector)(), vad.clone()), writer, anchor_ms: meeting_ms, expected_ns: c.mono_ns, level: 0.0, wait_for_pause: false, reanchor: false },
             );
         }
         // 区間の時刻は「区切り器の 0ms からの ms」なので、その時点の anchor を足して会議内の時刻にする
@@ -133,12 +189,18 @@ impl Session {
         {
             let t = self.tracks.get_mut(&c.track).unwrap();
             let gap = c.mono_ns - t.expected_ns;
-            if gap > GAP_RESET_NS {
+            if t.reanchor {
+                t.reanchor = false;
+                t.anchor_ms = meeting_ms;
+                if gap > GAP_FILL_NS && gap <= GAP_RESET_NS {
+                    let _ = t.writer.write(&vec![0i16; (gap / 1_000_000) as usize * 16]);
+                }
+            } else if gap > GAP_RESET_NS {
                 gap_record = Some((clock::meeting_ms(self.cfg.t0_mono_ns, t.expected_ns), meeting_ms));
                 let old_anchor = t.anchor_ms;
                 events.extend(t.seg.flush().into_iter().map(|e| anchored(e, old_anchor)));
                 // 区切り直し：以後の区間は新しい基準から数える
-                t.seg = Segmenter::new((self.cfg.detector)(), self.cfg.vad.clone());
+                t.seg = Segmenter::new((self.cfg.detector)(), vad.clone());
                 t.anchor_ms = meeting_ms;
             } else if gap > GAP_FILL_NS {
                 let ms = gap / 1_000_000;
@@ -154,6 +216,11 @@ impl Session {
         }
         for e in events {
             self.on_vad(c.track, e);
+        }
+        // 発話の途中で切り替えた後、そのまま無音になった場合も次の発話から表示。
+        let t = self.tracks.get_mut(&c.track).unwrap();
+        if t.wait_for_pause && !t.seg.speech_pending() && t.seg.position_ms() >= vad.end_silence_ms {
+            t.wait_for_pause = false;
         }
         // ミュート中のマイクは「音が届いていない」の見張りに入れない
         if !muted {
@@ -180,6 +247,9 @@ impl Session {
                 self.sink.emit("speaking", json!({"meetingId": self.cfg.meeting_id, "speaker": track.speaker(), "active": true}));
             }
             VadEvent::SpeechEnd => {
+                if self.caption_since_ms.is_some() {
+                    if let Some(t) = self.tracks.get_mut(&track) { t.wait_for_pause = false; }
+                }
                 self.sink.emit("speaking", json!({"meetingId": self.cfg.meeting_id, "speaker": track.speaker(), "active": false}));
             }
             VadEvent::Segment { start_ms, end_ms, samples } => {
@@ -200,10 +270,19 @@ impl Session {
                     end_ms,
                     wav_path: path.to_string_lossy().into(),
                     engine: *self.cfg.engine.read().unwrap(),
+                    asr_locale: Some(self.locale(track)),
                     state: "queued".into(),
                     attempts: 0,
                     last_error: None,
                 };
+                if let Some(since) = self.caption_since_ms {
+                    let t = self.tracks.get_mut(&track).unwrap();
+                    // ヘルパーの送信待ちだった音声と、切り替え前から続いている発話を除く。
+                    if start_ms < since { t.wait_for_pause = true; }
+                    if !t.wait_for_pause && !(self.mic_muted && track == TrackKind::Mic) {
+                        if let Some(q) = &self.recognition { q.allow_caption(&row.id, track); }
+                    }
+                }
                 if let Err(e) = self.db.insert_segment(&row) {
                     crate::alog!("insert segment: {e}");
                     return;
@@ -219,6 +298,8 @@ impl Session {
     /// 停止：話し中の区間を閉じ、5分ごとの WAV のパスを返す
     pub fn stop(&mut self) -> Vec<(TrackKind, Vec<PathBuf>)> {
         self.end_enhanced(None);
+        if let Some(q) = &self.recognition { q.clear_captions(None); }
+        self.caption_since_ms = None;
         self.silence_notice(SilenceAlert::MicZero, false);
         self.silence_notice(SilenceAlert::AllQuiet, false);
         let mut out = vec![];
@@ -255,7 +336,18 @@ pub fn spawn(mut s: Session) -> std::sync::mpsc::Sender<SessionMsg> {
                 match m {
                     SessionMsg::Chunk(c) => s.handle(c),
                     SessionMsg::Speechmatics(command) => s.switch_enhanced(command),
+                    SessionMsg::CaptionMode { mic_locale, reply } => {
+                        if !reply.is_closed() && s.enhanced.is_none() {
+                            let _ = reply.send(s.caption_boundary(mic_locale));
+                        }
+                    }
                     SessionMsg::MicMuted(on) => {
+                        if on && s.caption_mic.is_some() {
+                            if let Some(q) = &s.recognition { q.clear_captions(Some(TrackKind::Mic)); }
+                            if let Some(t) = s.tracks.get_mut(&TrackKind::Mic) {
+                                t.wait_for_pause = t.seg.speech_pending();
+                            }
+                        }
                         s.mic_muted = on;
                         if on {
                             s.silence_notice(SilenceAlert::MicZero, false);
@@ -275,3 +367,6 @@ pub fn spawn(mut s: Session) -> std::sync::mpsc::Sender<SessionMsg> {
 
 #[cfg(test)]
 mod enhanced_tests;
+
+#[cfg(test)]
+mod caption_tests;

@@ -1,0 +1,65 @@
+/* このスタイルを読み込むのは共有窓だけ。画面の寸法を基準に組単位で配置する。 */
+*{box-sizing:border-box}
+html,body,#root{margin:0;height:100%;overflow:hidden;background:#101615;-webkit-user-select:none;user-select:none}
+.screen{
+  --paper:#101615; --type:#ffffff; --prior:#e7eceb; --hair:#ffffff16; --muted:#b7c1be;
+  --a:#62eabb; --b:#ffc273; --a-bg:#102822; --b-bg:#2b231a; --a-now:#12392f; --b-now:#3a2b18; --letter:#111917; --line:#35423d; --weight:570;
+  width:100%;height:100%;container-type:size;overflow:hidden;background:var(--paper);
+  color:var(--type);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;line-break:strict;overflow-wrap:anywhere;letter-spacing:.005em
+}
+.screen.light{
+  --paper:#fff; --type:#0b1510; --prior:#24322d; --hair:#d9e2dd; --muted:#52665c;
+  --a:#007358; --b:#a04e06; --a-bg:#effaf6; --b-bg:#fff7eb; --a-now:#d9f5eb; --b-now:#ffedd2; --letter:#fff; --line:#bfd0c7; --weight:600
+}
+.stage{height:100%;display:flex;flex-direction:column;--gap:5.25cqw;--edge:1.8cqw;--person:4.6cqw;--size:clamp(18px,min(2.5cqw,4.5cqh),44px);--scale:1;--text:max(16px, calc(var(--size) * var(--scale)));--small:clamp(13px,1.62cqw,23px)}
+.grid{display:grid;grid-template-columns:var(--person) minmax(0,1fr) var(--gap) minmax(0,1fr);align-items:center;padding-inline:var(--edge)}
+.head{font-size:var(--small);height:clamp(41px,8.35cqh,68px);font-weight:600;border-bottom:1px solid var(--line);flex:none}
+.head>div{display:flex;align-items:center;gap:.7em;white-space:nowrap}
+.head>div:last-child{grid-column:4}
+.head>div:first-child{color:var(--muted);font-size:.72em}
+.head small{display:block;color:var(--muted);font-size:.8em;font-weight:450;letter-spacing:.02em}
+[data-speaker=A]{--accent:var(--a);--tint:var(--a-bg);--current:var(--a-now)}
+[data-speaker=B]{--accent:var(--b);--tint:var(--b-bg);--current:var(--b-now)}
+.who{font-family:-apple-system,system-ui,sans-serif;background:var(--accent);color:var(--letter);font-size:.69em;width:1.75em;height:1.75em;line-height:1;display:inline-grid;place-items:center;font-weight:750;border-radius:25%;flex:none}
+.pair{position:relative;background:var(--tint)}
+.pair:before{content:"";position:absolute;inset:0 auto 0 0;width:clamp(3px,.4cqw,6px);background:var(--accent)}
+.pair:last-child{background:var(--current)}
+.pair+.pair[data-continuation=true]{border-top:0}
+.arrow{color:var(--accent)}
+.rows{display:flex;position:relative;flex:1;min-height:0;flex-direction:column;justify-content:flex-start;overflow:hidden}
+.pair{font-size:var(--text);color:var(--prior);line-height:1.38;font-weight:450;border-bottom:1px solid var(--hair);flex:0 0 auto;padding-block:clamp(8px,1.82cqh,20px)}
+.pair:last-child{color:var(--type);font-weight:var(--weight);border:none}
+.pair span[lang=en]{font-size:1.05em;line-height:1.31;letter-spacing:-.014em}
+.arrow{width:1.08em;display:block;justify-self:center;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.cell{display:block;min-width:0;text-wrap:balance;white-space:pre-line;hyphens:none}
+.cell[lang=ja]{word-break:auto-phrase}
+.cell .unit{white-space:nowrap}
+.cell .unit.breakable{white-space:normal;overflow-wrap:anywhere}
+.pair[data-continuation=true]:not(:first-child) .who{color:var(--accent);background:none;box-shadow:inset 0 0 0 1.5px var(--accent)}
+
+.pair .pending{font-size:.74em!important;color:var(--muted);font-weight:450}
+.center{display:flex;align-items:center;justify-content:center;text-align:center;flex-direction:column;flex:1;gap:10px;font-size:var(--text);font-weight:600}
+.center svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;margin-bottom:.45em;width:1.35em;height:1.35em;stroke-width:1.5;color:var(--muted)}
+.center span{color:var(--prior);font-size:.87em;font-weight:450}
+.stage.large{--scale:1.23}
+.stage.small{--scale:.84}
+@container (width < 720px){
+ .stage{--edge:clamp(10px,2.55cqw,20px);--size:clamp(16px,min(4.2cqw,4.35cqh),26px)}
+ .head{display:flex;justify-content:space-between;height:clamp(36px,8cqh,55px)}
+ .head>div:first-child{display:none}
+ .head small{font-size:.83em}
+ .pair{grid-template-columns:1.8em 1.44em minmax(0,1fr);row-gap:.21em}
+ .who{grid-row:1/3;grid-column:1;font-size:.74em}
+ .cell{grid-column:3;position:relative}
+ .cell:before{position:absolute;left:-2.25em;top:.3em;font:600 .56em/1.6 -apple-system,system-ui,sans-serif;letter-spacing:.04em;content:"JA";color:var(--muted)}
+ .cell[lang=en]:before{content:"EN"}
+ .pair .pending:before{font-size:.76em;left:-2.25em}
+ .arrow{display:none}
+ .pair[data-from=ja] .cell[lang=ja]:before,.pair[data-from=en] .cell[lang=en]:before{color:var(--accent);border-bottom:2px solid currentColor}
+}
+@container (height < 310px){
+ .head{height:36px;font-size:13px}
+ .pair{padding-block:7px}
+ .head small{display:none}
+}

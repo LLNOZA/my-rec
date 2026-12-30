@@ -125,6 +125,18 @@ enum SpeechEngines {
         }
     }
 
+    // 通常認識の auto と同じエンジンで、表示を始める前に両言語を用意する。
+    static func prepareCaptionLanguages() async throws {
+        for locale in ["ja-JP", "en-US"] {
+            if #available(macOS 26.0, *), SpeechTranscriber.isAvailable {
+                _ = try await AnalyzerAssets.shared.prepare(locale)
+            } else {
+                let health = await legacyHealth(locale)
+                guard health["ok"] as? Bool == true else { throw HelperError.fatal("locale unavailable: " + locale) }
+            }
+        }
+    }
+
     // ---- engine_health ----
     static func health(locale: String) async -> [String: Any] {
         var out: [String: Any] = [:]

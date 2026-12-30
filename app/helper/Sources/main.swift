@@ -235,8 +235,20 @@ func handle(_ line: String) {
         let watch = msg["watch_elsewhere"] as? Bool ?? true
         captureQueue.async {
             browser.candidates = elsewhereCandidates
-            browser.start(prefixes: prefixes, callPrefixes: (msg["call_prefixes"] as? [String]) ?? [], watchElsewhere: watch)
-            sendAck(id)
+            browser.start(prefixes: prefixes, callPrefixes: (msg["call_prefixes"] as? [String]) ?? [], watchElsewhere: watch,
+                          reuseActive: msg["reuse_active"] as? Bool ?? false)
+            sendAck(id, ["browser_running": browser.hasActiveTap, "mic_running": mic.isRunning])
+        }
+    case "prepare_caption_languages":
+        inflight.enter()
+        Task.detached {
+            defer { inflight.leave() }
+            do {
+                try await SpeechEngines.prepareCaptionLanguages()
+                sendAck(id, ["ready": true])
+            } catch {
+                sendError(id, kind: "retryable", "caption languages unavailable")
+            }
         }
     case "stop_capture":
         captureQueue.async { stopCapture(); sendAck(id) }

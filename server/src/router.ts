@@ -3,6 +3,7 @@ import type { FileStore } from "./files.ts";
 import { Directory, handleDirHttp } from "./directory.ts";
 import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesTextUnder, minutesWithClaude, parseIssuesInput } from "./issues.ts";
+import { readTranslation, TranslationLimit, type Translator } from "./translate.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
 import { HEADERS as BOOKING_HEADERS, bookingExists, bookingOf, bookingPage, bookingProblem, bookingSubmit, parseSettings, revokeBooking, saveBooking } from "./booking.ts";
@@ -113,6 +114,7 @@ export interface RouterDeps {
   suggestVocabulary?: typeof suggestVocabularyWithClaude;
   issues?: typeof issuesWithClaude;
   assist?: typeof assistWithClaude;
+  translator: Translator;
   minutes?: typeof minutesWithClaude;
   /** ボットを呼べない理由（Recall のキーが未設定など）。あれば POST /v1/bots は 503。 */
   botsDisabledReason?: string | null;
@@ -276,11 +278,15 @@ export async function route(req: Request, d0: RouterDeps): Promise<Response> {
   try {
     return await handle(req, d);
   } catch (e) {
+    const translation = new URL(req.url).pathname.startsWith("/v1/translate");
+    const headers: Record<string, string> = translation ? { "Cache-Control": "no-store" } : {};
     if (e instanceof HttpError) {
-      return json(e.status, { error: e.code, message: e.message }, e.status === 401 ? { "WWW-Authenticate": "Bearer" } : {});
+      if (e.status === 401) headers["WWW-Authenticate"] = "Bearer";
+      if (e instanceof TranslationLimit) headers["Retry-After"] = String(e.retryAfter);
+      return json(e.status, { error: e.code, message: e.message }, headers);
     }
-    console.error(e);
-    return json(500, { error: "internal", message: "サーバー内部のエラー" });
+    if (!translation) console.error(e);
+    return json(500, { error: "internal", message: "サーバー内部のエラー" }, headers);
   }
 }
 
@@ -447,6 +453,19 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
   const uid = user.id;
   // MCP 用のトークンは /mcp でしか使えない
   if (tokenKind(d.db, tokenId) === "mcp") throw new HttpError(403, "mcp_only", "この URL（トークン）は MCP 専用です");
+
+  // 翻訳字幕は有効な端末トークンだけ。会議データも同期用の経路も使わない。
+  if ((path === "/v1/translate/status" && method === "GET") || (path === "/v1/translate" && method === "POST")) {
+    if (!d.db.prepare("SELECT 1 FROM tokens WHERE id = ? AND kind = 'device' AND revoked_at IS NULL").get(tokenId)) {
+      throw new HttpError(403, "device_only", "Macアプリからログインしてください");
+    }
+    const key = getAnthropicKey(d.db);
+    const headers = { "Cache-Control": "no-store" };
+    if (method === "GET") return json(200, d.translator.status(key), headers);
+    if (!key) throw new HttpError(503, "anthropic_not_configured", "ClaudeのAPIキーが設定されていません");
+    const input = await readTranslation(req);
+    return json(200, await d.translator.translate(uid, key, input), headers);
+  }
 
   // ---- MCP 用のトークン（14章）----
   if (path === "/v1/mcp-tokens") {

@@ -1939,3 +1939,43 @@ dialog.confirm.import-dialog { width: min(620px, calc(100vw - 24px)); max-width:
 .import-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .import-row .field { flex: 1 1 160px; min-width: 0; }
 .import-dialog progress { display: block; width: 100%; margin-top: 6px; accent-color: var(--mint-ink); }
+
+/* Macで録音中の本体。共有ウィンドウは独立したスタイルを使う。 */
+.live-header:has(.caption-controls), .live-actions:has(.caption-controls) { flex-wrap: wrap; }
+.live-header:has(.caption-controls) .title { flex: 1 1 120px; }
+@media (max-width: 1100px) {
+  .live-header:has(.caption-controls) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 6px 10px; }
+  .live-header:has(.caption-controls) .end { grid-row: 1; grid-column: 5; }
+  .live-header .live-actions:has(.caption-controls) { grid-row: 2; grid-column: 1 / -1; justify-content: flex-end; }
+  .live-actions:has(.caption-controls) .btn-sm { padding-inline: 7px; }
+}
+.caption-controls, .caption-banner { display: inline-flex; align-items: center; gap: 5px; }
+.caption-controls .caption-on, .caption-banner { background: var(--mint-soft); color: var(--mint-ink); border-color: transparent; }
+.caption-banner { justify-content: center; padding: 5px 16px; gap: 14px; font-size: 13px; font-weight: 700; }
+.caption-banner .btn-sm { height: 30px; }
+.caption-pop {
+  position: fixed; width: min(380px, calc(100vw - 16px)); text-align: left;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: var(--r-lg); padding: 15px 18px; box-shadow: 0 8px 32px rgba(0,0,0,.15);
+  font: 13px/1.55 var(--sans); white-space: normal;
+}
+.caption-pop hr { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
+.caption-pop p { margin: 8px 0; color: var(--ink-muted); font-size: 12px; }
+.caption-pop p strong, .caption-pop .caption-instruction { color: var(--ink); font-weight: 600; }
+.caption-pop p.error-text { color: var(--danger); }
+.caption-pop .browser-picker, .caption-setting { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; }
+.caption-pop .browser-picker select { max-width: 48%; }
+.caption-setting:first-child { margin-top: 0; font-size: 15px; }
+.caption-who { display: inline-block; min-width: 24px; margin-right: 8px; line-height: 24px; border-radius: var(--r-sm); text-align: center; background: #62eabb; color: #101715; }
+.caption-who.other { background: #ffc273; }
+.caption-choice { display: flex; padding: 3px; border-radius: var(--r-md); background: var(--surface-sunken); flex: 0 0 61%; }
+.caption-choice button { flex: 1; height: 28px; font-size: 12px; border: 0; cursor: pointer; background: transparent; color: var(--ink-muted); border-radius: var(--r-sm); }
+.caption-choice button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px #0002; font-weight: 700; }
+.caption-choice button:disabled { cursor: default; }
+.caption-start { width: 100%; margin: 4px 0; height: 38px; }
+@media (max-height: 700px) {
+  .caption-pop { width: min(455px, calc(100vw - 16px)); padding: 10px 14px; }
+  .caption-pop .caption-setting, .caption-pop .browser-picker { margin-top: 4px; }
+  .caption-pop hr { margin-block: 7px; }
+  .caption-pop p { margin-block: 5px; line-height: 1.42; }
+}

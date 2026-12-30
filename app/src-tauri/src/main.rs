@@ -1,5 +1,6 @@
 //! myrec デスクトップアプリ：画面の命令をコアにつなぎ、メニューバーに常駐する
 
+mod captions;
 use myrec_core::events::EventSink;
 use myrec_core::model::*;
 use myrec_core::secrets::Secrets;
@@ -51,6 +52,8 @@ struct TauriSink {
 }
 impl EventSink for TauriSink {
     fn emit(&self, name: &str, payload: Value) {
+        captions::event(&self.app, name, &payload);
+        if name == "caption_invalidated" { return; }
         let _ = self.app.emit(name, payload.clone());
         if name == "run_state" || name == "bot_state" || name == "meeting_changed" {
             update_tray(&self.app);
@@ -345,6 +348,7 @@ fn open_data_dir(core: State<'_, Arc<Core>>) -> R<String> {
 const SC_TRANSCRIBE: &str = "Ctrl+Alt+R";
 const SC_BOT: &str = "Ctrl+Alt+B";
 const SC_MARK: &str = "Ctrl+Alt+M";
+const SC_HIDE_CAPTIONS: &str = "Ctrl+Alt+H";
 const SC_CAPTURE: &str = "Ctrl+Alt+S";
 
 /// 全体ショートカット（設計書 10章）。設定で切れる
@@ -353,7 +357,7 @@ fn register_shortcuts(app: &AppHandle, enabled: bool) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     if enabled {
-        for sc in [SC_TRANSCRIBE, SC_BOT, SC_MARK, SC_CAPTURE] {
+        for sc in [SC_TRANSCRIBE, SC_BOT, SC_MARK, SC_CAPTURE, SC_HIDE_CAPTIONS] {
             if let Err(err) = gs.register(sc) {
                 eprintln!("shortcut {sc}: {err}");
             }
@@ -366,7 +370,9 @@ fn register_shortcuts(app: &AppHandle, enabled: bool) {
 fn on_shortcut(app: &AppHandle, sc: &tauri_plugin_global_shortcut::Shortcut) {
     let core = app.state::<Arc<Core>>().inner().clone();
     let app = app.clone();
-    if sc.key == tauri_plugin_global_shortcut::Code::KeyR {
+    if sc.key == tauri_plugin_global_shortcut::Code::KeyH {
+        captions::hide(&app);
+    } else if sc.key == tauri_plugin_global_shortcut::Code::KeyR {
         tauri::async_runtime::spawn(async move {
             if let Some(m) = core.active_meeting() {
                 let _ = core.stop_transcription(&m).await;
@@ -1013,6 +1019,7 @@ fn main() {
     myrec_core::install_tls_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(captions::Captions::default())
         .manage(Updates::default())
         .manage(CaptureFailure::default())
         .plugin(
@@ -1140,7 +1147,8 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "myrec を開く", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "文字起こしを停止", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "myrec を終了", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &stop, &PredefinedMenuItem::separator(app)?, &quit])?;
+            let conceal = MenuItem::with_id(app, "hide-captions", "翻訳字幕を今すぐ隠す", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &conceal, &stop, &PredefinedMenuItem::separator(app)?, &quit])?;
             TrayIconBuilder::with_id("main")
                 .icon(tauri::include_image!("./icons/tray.png"))
                 .icon_as_template(true)
@@ -1151,6 +1159,7 @@ fn main() {
                     let core = app.state::<Arc<Core>>().inner().clone();
                     match ev.id().as_ref() {
                         "open" => show_main(app),
+                        "hide-captions" => captions::hide(app),
                         "stop" => {
                             if let Some(m) = core.active_meeting() {
                                 tauri::async_runtime::spawn(async move {
@@ -1166,13 +1175,20 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, ev| {
+            if w.label().starts_with("caption-") {
+                captions::window_event(w, ev);
+                return;
+            }
             // 画面を閉じても記録は続ける（メニューバーから開き直せる）
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 api.prevent_close();
                 let _ = w.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            captions::caption_ready,
+            captions::caption_control,
             list_meetings,
             get_meeting,
             get_sync_status,
@@ -1275,7 +1291,21 @@ fn main() {
             start_from_event,
             test_server,
             open_data_dir
-        ])
+            ];
+            move |invoke| {
+                // 共有窓には、表示用の一方向チャネルを登録する権限だけを与える。
+                let webview = invoke.message.webview();
+                let cmd = invoke.message.command();
+                if webview.label().starts_with("caption-") && cmd != "caption_ready" {
+                    invoke.resolver.reject("このウィンドウでは操作できません");
+                    return true;
+                }
+                if matches!(cmd, "login" | "logout" | "set_server_token" | "quit") {
+                    captions::hide(webview.app_handle());
+                }
+                dispatch(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("myrec の起動に失敗しました")
         .run(|_app, _ev| {

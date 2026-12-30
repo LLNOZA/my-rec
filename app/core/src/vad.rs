@@ -111,6 +111,10 @@ impl Segmenter {
         }
     }
 
+    pub(crate) fn speech_pending(&self) -> bool {
+        self.in_speech || self.voiced_run > 0
+    }
+
     fn frame_ms(&self) -> i64 {
         (FRAME * 1000 / SAMPLE_RATE) as i64
     }
