@@ -26,6 +26,9 @@ use tokio::sync::mpsc;
 
 mod calls;
 mod enhanced;
+mod caption_mode;
+#[path = "core/caption_http.rs"]
+mod caption_http;
 mod still_capture;
 mod termfix;
 mod prep;
@@ -56,6 +59,8 @@ struct Active {
     source: Source,
     engine: Arc<RwLock<EngineId>>,
     feeder: Option<tokio::task::JoinHandle<()>>,
+    /// 翻訳を始める直前の録音対象。終了時にだけ元の範囲へ戻す。
+    caption_restore: Option<Value>,
     /// 記録中はスリープさせない（Active を手放すと解除）
     _awake: crate::awake::Awake,
 }
@@ -504,6 +509,7 @@ impl Core {
                 let state = v.get("state").and_then(Value::as_str).unwrap_or("failed");
                 let detail = v.get("detail").and_then(Value::as_str);
                 let device = if state == "running" { detail } else { None };
+                if state != "running" { self.invalidate_captions(); }
                 let _ = self.db.set_track_state(&run_id, kind, state, device);
                 if state == "failed" {
                     let (title, body) = match kind {
@@ -552,6 +558,7 @@ impl Core {
             }
             Some("calendar_changed") => self.sink.emit("calendar_changed", json!({})),
             Some("helper_exited") => {
+                self.invalidate_captions();
                 // 旧ヘルパーの監視は終了し、復旧イベントはもう届かない。
                 if let Some(mid) = self.active_meeting() {
                     self.clear_browser_audio_notices(&mid);
@@ -565,6 +572,7 @@ impl Core {
             Some("browser_audio") => {
                 // バッファー停止と、出力先変更後に無音が続く場合は別々に復旧を待つ。
                 let Some(ok) = v.get("ok").and_then(Value::as_bool) else { return };
+                if !ok { self.invalidate_captions(); }
                 let kind = match v.get("reason").and_then(Value::as_str) {
                     Some("silent_after_change") => "browser_silent_after_change",
                     _ => "browser_no_audio",
@@ -948,6 +956,7 @@ impl Core {
             self.queue.notify.clone(),
         );
         s.set_notices(self.notices.clone());
+        s.set_recognition_queue(self.queue.clone());
         let tx = session::spawn(s);
         let run = self.db.runs(meeting_id)?.into_iter().find(|r| r.id == run_id).context("run")?;
         let _ = source;
@@ -1007,6 +1016,10 @@ impl Core {
     /// 録音を続けたまま今回の対象だけを替える。次回の設定は変えない。
     async fn switch_capture_browser(self: &Arc<Self>, name: &str, prefixes: Vec<String>, watch_elsewhere: bool) -> Result<()> {
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していません"))?;
+        if self.caption_active() {
+            self.invalidate_captions();
+            return self.select_caption_target(&helper, name).await;
+        }
         let prefixes = with_meeting_apps(prefixes);
         helper
             .call("switch_browser", json!({"bundle_prefixes": prefixes, "call_prefixes": crate::detect::call_app_capture_prefixes(), "watch_elsewhere": watch_elsewhere}), Duration::from_secs(20))
@@ -1082,7 +1095,7 @@ impl Core {
         let helper = self.helper().ok_or_else(|| anyhow!("音声ヘルパーが起動していないため、音声を取得できません"))?;
         let (run, tx, eng) = self.begin_run(meeting_id, engine, Source::Helper)?;
         // 最初の await・navigate より先に、この Mac の録音先を確定する。
-        *self.active.lock().unwrap() = Some(Active { meeting_id: meeting_id.into(), run_id: run.id.clone(), tx: tx.clone(), source: Source::Helper, engine: eng, feeder: None, _awake: crate::awake::Awake::hold() });
+        *self.active.lock().unwrap() = Some(Active { meeting_id: meeting_id.into(), run_id: run.id.clone(), tx: tx.clone(), source: Source::Helper, engine: eng, caption_restore: None, feeder: None, _awake: crate::awake::Awake::hold() });
         self.sink.emit("navigate", json!({"route": format!("#/meeting/{meeting_id}"), "fromStart": true}));
         let result = async {
             // 開始中であることを、ブラウザの一覧や音声の開始を待たずに画面へ知らせる
@@ -1161,7 +1174,7 @@ impl Core {
                 }
             }
         });
-        *self.active.lock().unwrap() = Some(Active { meeting_id: meeting_id.into(), run_id: run.id.clone(), tx, source: Source::Files, engine: eng, feeder: Some(feeder), _awake: crate::awake::Awake::hold() });
+        *self.active.lock().unwrap() = Some(Active { meeting_id: meeting_id.into(), run_id: run.id.clone(), tx, source: Source::Files, engine: eng, caption_restore: None, feeder: Some(feeder), _awake: crate::awake::Awake::hold() });
         self.emit_run(meeting_id, &run.id);
         Ok(self.db.runs(meeting_id)?.into_iter().find(|r| r.id == run.id).context("run")?)
     }
@@ -1191,6 +1204,10 @@ impl Core {
                 _ => return Ok(()),
             }
         };
+        if a.caption_restore.is_some() {
+            self.queue.clear_captions(None);
+            self.sink.emit("caption_invalidated", json!({"meetingId":meeting_id, "runId":a.run_id}));
+        }
         self.capture_args.lock().unwrap().take();
         self.capture_override.lock().unwrap().take();
         self.browser_switched_from.lock().unwrap().take();
@@ -3597,7 +3614,10 @@ for line in sys.stdin:
     resp = {'t': 'ack', 'id': req['id']}
     if cmd == 'list_browsers':
         resp['name'] = 'Google Chrome'
+    if cmd == 'prepare_caption_languages':
+        resp.update(ready=True)
     if cmd == 'switch_browser':
+        resp.update(browser_running=not (root / 'no_tap').exists(), mic_running=True)
         (root / 'switch_args').write_text(json.dumps(req))
         if (root / 'fail_switch').exists():
             resp.update(t='error', kind='test', message='synthetic switch failure')

@@ -20,6 +20,8 @@ pub struct SegmentRow {
     pub start_ms: i64,
     pub end_ms: i64,
     pub wav_path: String,
+    /// 旧版の未処理区間だけが NULL。再試行時も区間作成時の言語を使う。
+    pub asr_locale: Option<String>,
     pub engine: EngineId,
     pub state: String,
     pub attempts: i64,
@@ -55,7 +57,7 @@ CREATE TABLE IF NOT EXISTS segments(
   run_id TEXT NOT NULL, track TEXT NOT NULL,
   start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, wav_path TEXT NOT NULL,
   engine TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-  last_error TEXT, next_try_at INTEGER NOT NULL DEFAULT 0
+  last_error TEXT, next_try_at INTEGER NOT NULL DEFAULT 0, asr_locale TEXT
 );
 CREATE INDEX IF NOT EXISTS segments_state ON segments(state, next_try_at, start_ms);
 CREATE TABLE IF NOT EXISTS utterances(
@@ -116,6 +118,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     // クラウドにある音声のファイル名（meetings/<会議ID>/<ファイル名>）
     if !has("tracks", "cloud_file") {
         conn.execute_batch("ALTER TABLE tracks ADD COLUMN cloud_file TEXT;")?;
+    }
+    if !has("segments", "asr_locale") {
+        conn.execute_batch("ALTER TABLE segments ADD COLUMN asr_locale TEXT;")?;
     }
     // ほかのアプリ（ブラウザ版・CRM 連携）が足した項目を、知らなくても残すための入れ物
     if !has("meetings", "extra") {
@@ -270,11 +275,12 @@ fn segment_from(r: &rusqlite::Row) -> rusqlite::Result<SegmentRow> {
         state: r.get(8)?,
         attempts: r.get(9)?,
         last_error: r.get(10)?,
+        asr_locale: r.get(11)?,
     })
 }
 
 const UTT_COLS: &str = "id, meeting_id, speaker, start_ms, end_ms, text, engine, finalized_at, revision, hidden_reason";
-const SEG_COLS: &str = "id, meeting_id, run_id, track, start_ms, end_ms, wav_path, engine, state, attempts, last_error";
+const SEG_COLS: &str = "id, meeting_id, run_id, track, start_ms, end_ms, wav_path, engine, state, attempts, last_error, asr_locale";
 
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
@@ -633,9 +639,9 @@ impl Db {
     // ---- 区間（送信キュー）----
     pub fn insert_segment(&self, s: &SegmentRow) -> Result<()> {
         self.c().execute(
-            "INSERT OR IGNORE INTO segments(id,meeting_id,run_id,track,start_ms,end_ms,wav_path,engine,state,attempts,last_error)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            params![s.id, s.meeting_id, s.run_id, s.track.as_str(), s.start_ms, s.end_ms, s.wav_path, s.engine.as_str(), s.state, s.attempts, s.last_error],
+            "INSERT OR IGNORE INTO segments(id,meeting_id,run_id,track,start_ms,end_ms,wav_path,engine,state,attempts,last_error,asr_locale)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![s.id, s.meeting_id, s.run_id, s.track.as_str(), s.start_ms, s.end_ms, s.wav_path, s.engine.as_str(), s.state, s.attempts, s.last_error, s.asr_locale],
         )?;
         Ok(())
     }

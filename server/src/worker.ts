@@ -5,6 +5,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { Translator } from "./translate.ts";
 import { assistMock } from "./assist.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ByteRange, FileStore, StoredFile } from "./files.ts";
@@ -64,6 +65,9 @@ export interface Env {
   MOCK_STEP_MS?: string;
   /** 手元の試験用：OpenAI を呼ばず、区間の長さを文字にして返す */
   TRANSCRIBE_MOCK?: string;
+  TRANSLATE_MODEL?: string;
+  TRANSLATE_PER_MINUTE?: string;
+  TRANSLATE_PER_DAY?: string;
   MOCK_AUTO_END_SEC?: string;
 }
 
@@ -170,6 +174,11 @@ export class Hub extends DurableObject<Env> {
       openaiKeyToMembers: env.OPENAI_KEY_TO_MEMBERS === "1",
       issueToken: (name, kind, userId) => issueToken(this.db, name, kind, userId ?? null),
       afterChange: () => void this.ensureAlarm(),
+      translator: new Translator(this.db, this.service.now, {
+        model: env.TRANSLATE_MODEL,
+        perMinute: Number(env.TRANSLATE_PER_MINUTE),
+        perDay: Number(env.TRANSLATE_PER_DAY),
+      }),
       transcribe: env.TRANSCRIBE_MOCK
         ? async (_k, wav) => {
             await new Promise((r) => setTimeout(r, 300));

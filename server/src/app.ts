@@ -2,6 +2,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { Translator, type TranslationOptions } from "./translate.ts";
 import { assistMock } from "./assist.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -53,6 +54,7 @@ export interface AppOptions {
   suggestVocabulary?: RouterDeps["suggestVocabulary"];
   issues?: RouterDeps["issues"];
   assist?: RouterDeps["assist"];
+  translation?: TranslationOptions;
   minutes?: RouterDeps["minutes"];
   transcribe?: RouterDeps["transcribe"];
 }
@@ -104,6 +106,11 @@ export function createApp(opts: AppOptions): App {
     suggestVocabulary: opts.suggestVocabulary,
     issues: opts.issues,
     assist: opts.assist,
+    translator: new Translator(db, service.now, opts.translation ?? {
+      model: process.env.TRANSLATE_MODEL,
+      perMinute: Number(process.env.TRANSLATE_PER_MINUTE),
+      perDay: Number(process.env.TRANSLATE_PER_DAY),
+    }),
     minutes: opts.minutes,
     transcribe: opts.transcribe,
   };

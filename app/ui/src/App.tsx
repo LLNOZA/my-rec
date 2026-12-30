@@ -8,7 +8,8 @@ const DirectoryScreen = lazy(() => import("./screens/Directory").then((m) => ({ 
 const CalendarScreen = lazy(() => import("./screens/Calendar").then((m) => ({ default: m.CalendarScreen })));
 const WebLogin = lazy(() => import("./screens/WebLogin").then((m) => ({ default: m.WebLogin })));
 const WebSettings = lazy(() => import("./screens/WebSettings").then((m) => ({ default: m.WebSettings })));
-import { api, errorMessage, isWeb, on } from "./api";
+import { CaptionBanner, CaptionProvider } from "./components/CaptionControls";
+import { api, errorMessage, isTauri, isWeb, on } from "./api";
 import type { Notice } from "./types";
 import { expandMeetingModal, href, navigate, useMeetingModal, useRoute } from "./router";
 import { MeetingModal } from "./components/MeetingModal";
@@ -57,11 +58,12 @@ export default function App() {
       </Suspense>
     );
   }
-  return <Shell onLogout={async () => {
+  const shell = <Shell onLogout={async () => {
     await (await web()).clearWebData();
     location.hash = "#/";
     location.reload();
   }} />;
+  return isTauri ? <CaptionProvider>{shell}</CaptionProvider> : shell;
 }
 
 function Shell({ onLogout }: { onLogout: () => void }) {
@@ -192,6 +194,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <AccountBadge onLogout={isWeb ? onLogout : undefined} />
       </nav>
       <div className="main">
+        {isTauri && <CaptionBanner meetingId={route.name === "meeting" ? route.id : undefined} />}
         <NoticeStack notices={notices} busy={busy} onAction={onAction} />
         {screen.name === "home" && (
           <main className="main-scroll">

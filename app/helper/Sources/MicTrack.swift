@@ -45,6 +45,8 @@ final class MicTrack {
         }
     }
 
+    var isRunning: Bool { q.sync { active && engine?.isRunning == true } }
+
     func stop() { q.sync { stopLocked(emit: true) } }
 
     private func stopLocked(emit: Bool) {

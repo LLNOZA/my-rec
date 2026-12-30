@@ -12,9 +12,11 @@ function skipped(): boolean {
   }
 }
 
-export async function copyConsent(): Promise<boolean> {
+const TRANSLATION_NOTICE = "この会議では、発言を文字にしてClaudeで日英に翻訳し、字幕を画面共有します。\nWe’ll transcribe the conversation, use Claude to translate between Japanese and English, and share the captions on screen.";
+
+export async function copyConsent(translating = false): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(CONSENT_TEXT);
+    await navigator.clipboard.writeText(translating ? CONSENT_TEXT + "\n" + TRANSLATION_NOTICE : CONSENT_TEXT);
     return true;
   } catch {
     return false;

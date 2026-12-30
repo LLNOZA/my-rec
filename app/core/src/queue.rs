@@ -38,6 +38,8 @@ pub struct Queue {
     inflight: HashMap<&'static str, Arc<AtomicUsize>>,
     mac_timeouts: Mutex<Vec<std::time::Instant>>,
     stall_hook: RwLock<Option<StallHook>>,
+    /// 今回の字幕表示開始以降に作られた区間だけ。許可は再起動、再試行に引き継がない。
+    captions: Mutex<std::collections::VecDeque<(String, TrackKind)>>,
 }
 
 fn key(e: EngineId) -> &'static str {
@@ -49,7 +51,24 @@ impl Queue {
         let mut inflight = HashMap::new();
         inflight.insert("mac", Arc::new(AtomicUsize::new(0)));
         inflight.insert("openai", Arc::new(AtomicUsize::new(0)));
-        Arc::new(Queue { db, sink, notices, notify: Arc::new(Notify::new()), engines: RwLock::new(HashMap::new()), settings, inflight, mac_timeouts: Mutex::new(Vec::new()), stall_hook: RwLock::new(None) })
+        Arc::new(Queue { db, sink, notices, notify: Arc::new(Notify::new()), engines: RwLock::new(HashMap::new()), settings, inflight, mac_timeouts: Mutex::new(Vec::new()), stall_hook: RwLock::new(None), captions: Mutex::default() })
+    }
+
+    pub(crate) fn allow_caption(&self, id: &str, track: TrackKind) {
+        let mut pending = self.captions.lock().unwrap();
+        if pending.len() >= 128 { pending.pop_front(); }
+        pending.push_back((id.to_owned(), track));
+    }
+
+    pub(crate) fn clear_captions(&self, track: Option<TrackKind>) {
+        self.captions.lock().unwrap().retain(|(_, k)| track.is_some() && Some(*k) != track);
+    }
+
+    fn take_caption(&self, id: &str) -> bool {
+        let mut pending = self.captions.lock().unwrap();
+        let Some(i) = pending.iter().position(|(seg, _)| seg == id) else { return false };
+        pending.remove(i);
+        true
     }
 
     pub fn set_engine(&self, id: EngineId, e: Option<Arc<dyn Engine>>) {
@@ -107,7 +126,7 @@ impl Queue {
                 let engine = engine.clone();
                 let counter = counter.clone();
                 crate::rt::spawn(async move {
-                    let lang = q.settings.read().unwrap().language.clone();
+                    let lang = seg.asr_locale.clone().unwrap_or_else(|| q.settings.read().unwrap().language.clone());
                     let r = engine.transcribe(Path::new(&seg.wav_path), &lang).await;
                     q.finish(&seg, r);
                     counter.fetch_sub(1, Ordering::SeqCst);
@@ -124,6 +143,7 @@ impl Queue {
     }
 
     pub fn finish(&self, seg: &SegmentRow, r: Result<crate::engine::Transcript, EngineError>) {
+        if r.is_err() { self.take_caption(&seg.id); }
         match r {
             Ok(t) => {
                 if let Err(e) = self.complete(seg, &t.text, &t.engine) {
@@ -227,6 +247,7 @@ impl Queue {
         // 句読点だけ（「。」など）は、雑音や小さな声を認識しただけなので発言にしない
         if text.is_empty() || !text.chars().any(char::is_alphanumeric) {
             // 雑音だけの区間：発言は作らない
+            self.take_caption(&id);
             return finish_segment();
         }
         let speaker = track.speaker();
@@ -273,10 +294,10 @@ impl Queue {
         };
         let saved = self.db.upsert_utterance_with_speaker(&u, hidden, speaker_name)?;
         finish_segment()?;
-        self.emit_utterance(&saved, speaker_name)?;
+        self.emit_utterance(&saved, speaker_name, segment.filter(|_| !from_bot))?;
         for (id, reason) in also_hide {
             if let Some(h) = self.db.set_hidden(&id, Some(reason))? {
-                self.emit_utterance(&h, self.db.utterance_speaker_name(&id)?.as_deref())?;
+                self.emit_utterance(&h, self.db.utterance_speaker_name(&id)?.as_deref(), None)?;
             }
         }
         // 回り込みが1会議で3回以上 → イヤホンを案内する
@@ -292,10 +313,17 @@ impl Queue {
         Ok(())
     }
 
-    fn emit_utterance(&self, u: &Utterance, speaker_name: Option<&str>) -> anyhow::Result<()> {
+    fn emit_utterance(&self, u: &Utterance, speaker_name: Option<&str>, segment: Option<&SegmentRow>) -> anyhow::Result<()> {
         let mut payload = serde_json::to_value(u)?;
         if let Some(name) = speaker_name {
             payload["speakerName"] = json!(name);
+        }
+        if let Some(seg) = segment {
+            payload["runId"] = json!(seg.run_id);
+            payload["sourceLocale"] = json!(seg.asr_locale);
+            if self.take_caption(&seg.id) && seg.attempts == 0 && !u.hidden && u.revision == 0 {
+                payload["captionEligible"] = json!(true);
+            }
         }
         self.sink.emit("utterance", payload);
         Ok(())

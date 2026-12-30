@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InlineTitle } from "../components/InlineTitle";
-import { api, errorMessage, isWeb, on } from "../api";
+import { CaptionControls, useCaptionState } from "../components/CaptionControls";
+import { api, errorMessage, isTauri, isWeb, on } from "../api";
 import { GapRow } from "./Detail";
 import type { AssistMode, BotSession, CaptureItem, MeetingDetail, Speaker, TranscriptionRun, Utterance, Gap } from "../types";
 import { botStateLabel, clock, engineLabel, hm, hms, isNoiseText, runStateLabel, speakerLabel, speakerTextClass } from "../format";
@@ -226,6 +227,8 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   }, [mid, onEnded]);
 
   const canSwitch = !isWeb && !remote && !!run && ["running", "degraded", "reconnecting"].includes(run.state);
+  const captionState = useCaptionState(mid);
+  const withCaptions = captionState === "live" || captionState === "hidden";
   const partials = useSpeechmaticsPartials(mid, canSwitch ? run.id : undefined);
 
   // ---- 自動スクロール ----
@@ -566,6 +569,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             <input type="checkbox" checked={issueMode} onChange={(e) => toggleIssueMode(e.target.checked)} />
             論点整理モード
           </label>
+          {isTauri && canSwitch && <CaptionControls key={run.id} meetingId={mid} engine={engineLabel(run.engine)} />}
           {!capsOpen && (
             <button type="button" className="btn btn-sm" onClick={() => showCaps(true)}>
               字幕を出す
@@ -582,7 +586,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
                 role="menuitem"
                 onClick={(e) => {
                   (e.currentTarget.closest("details") as HTMLDetailsElement).open = false;
-                  void copyConsent().then((ok) => toast(ok ? "録音の告知文をコピーしました。チャットに貼ってください" : "コピーできませんでした"));
+                  void copyConsent(withCaptions || captionState === "ready").then((ok) => toast(ok ? "録音の告知文をコピーしました。チャットに貼ってください" : "コピーできませんでした"));
                 }}
               >
                 告知文をコピー
@@ -606,7 +610,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
           <span className="strip-label">文字起こし</span>
           <span className={runBadgeClass}>{run ? runStateLabel[run.state] : "停止中"}</span>
           {canSwitch
-            ? <SpeechmaticsSwitch key={run.id} meetingId={mid} original={engineLabel(run.engine)} disabled={busy === "tr" || busy === "end"} />
+            ? <SpeechmaticsSwitch key={run.id} meetingId={mid} original={engineLabel(run.engine)} disabled={withCaptions || busy === "tr" || busy === "end"} />
             : run && <span className="strip-meta engine">{engineLabel(run.engine)}</span>}
           {transcribing && run && !remote && <Levels meetingId={mid} run={run} />}
           {remote && <span className="strip-meta">ほかの端末で記録しています。字幕・メモ・論点はすぐ届きます</span>}
@@ -629,7 +633,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
               {micMuted ? "🔇 マイクをミュート中" : "🎤 マイクをミュート"}
             </button>
           )}
-          {!isWeb && !remote && <BrowserPicker />}
+          {!isWeb && !remote && <BrowserPicker captionMode={withCaptions} disabled={captionState === "live"} />}
           {isWeb && transcribing && !remote && (
             <button
               type="button"

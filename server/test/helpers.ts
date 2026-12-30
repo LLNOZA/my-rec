@@ -71,6 +71,7 @@ export async function setup(o: {
   suggestVocabulary?: Parameters<typeof createApp>[0]["suggestVocabulary"];
   issues?: Parameters<typeof createApp>[0]["issues"];
   assist?: Parameters<typeof createApp>[0]["assist"];
+  translation?: Parameters<typeof createApp>[0]["translation"];
   minutes?: Parameters<typeof createApp>[0]["minutes"];
   transcribe?: Parameters<typeof createApp>[0]["transcribe"];
 } = {}): Promise<TestCtx> {
@@ -85,6 +86,7 @@ export async function setup(o: {
     config, db, adapter: o.adapter, sweep: false,
     now: o.fakeClock ? () => clock.t : undefined,
     audioRetryDelaysMs: o.audioRetryDelaysMs ?? [5, 5, 5],
+    translation: o.translation,
     summarize: o.summarize, title: o.title, ask: o.ask, askAll: o.askAll, termFix: o.termFix, googleFetch: o.googleFetch, suggestVocabulary: o.suggestVocabulary, issues: o.issues, assist: o.assist, minutes: o.minutes, transcribe: o.transcribe,
   });
   const port = await app.listen(0);

@@ -144,6 +144,7 @@ impl Core {
             }
         }
 
+        let asr_locale = self.settings.read().unwrap().language.clone();
         let mut n = 0usize;
         for e in evs {
             let VadEvent::Segment { start_ms, end_ms, samples } = e else { continue };
@@ -159,6 +160,7 @@ impl Core {
                 end_ms: offset + end_ms,
                 wav_path: path.to_string_lossy().into(),
                 engine: run_engine,
+                asr_locale: Some(asr_locale.clone()),
                 state: "queued".into(),
                 attempts: 0,
                 last_error: None,

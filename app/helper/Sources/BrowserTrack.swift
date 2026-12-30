@@ -167,10 +167,12 @@ final class BrowserTrack {
     /// 選んだブラウザがこれだけ鳴らず、別のブラウザがこれだけ鳴り続けたら知らせる
     static let elsewhereSeconds = 12.0
 
-    func start(prefixes: [String], callPrefixes: [String] = [], watchElsewhere: Bool = true) {
+    func start(prefixes: [String], callPrefixes: [String] = [], watchElsewhere: Bool = true, reuseActive: Bool = false) {
         q.sync {
             // 同じ対象への手動再接続では、実信号が戻るまで警告を残す。
             if active, self.prefixes == prefixes, self.callPrefixes == callPrefixes, self.watchElsewhere == watchElsewhere {
+                // 字幕の再開・言語変更だけなら録音を中断しない。手動のつなぎ直しは従来どおり。
+                if reuseActive, tap != nil, !warnedNoAudio { return }
                 rebuildLocked()
                 return
             }
@@ -196,6 +198,8 @@ final class BrowserTrack {
             timer = t
         }
     }
+
+    var hasActiveTap: Bool { q.sync { active && tap != nil } }
 
     func stop() { q.sync { stopLocked(emit: true) } }
 
