@@ -7,6 +7,8 @@ import { askConfirm } from "./askConfirm";
 import { hm } from "../format";
 import { toast } from "./Toast";
 import { MemoEditor } from "./MemoNotes";
+import type { PrepImages } from "./PrepImage";
+import { stripPrepImages } from "../notesMarkdown";
 import { agendaLines } from "../agendaText";
 import { createPrepSave, loadEventPrep, prepKeys, writePrep, type PrepSaveState } from "../eventPrepSave";
 
@@ -31,32 +33,41 @@ function PrepIcon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-/** 書いたら少し待って保存する */
-function useAutosave(save: (p: MeetingPrep) => Promise<unknown>) {
-  const timer = useRef<number | null>(null);
-  const [state, setState] = useState<"saved" | "saving" | "dirty">("saved");
-  const push = (p: MeetingPrep) => {
-    setState("dirty");
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      setState("saving");
-      save(p).then(
-        () => setState("saved"),
-        (e) => {
-          setState("dirty");
-          toast(`保存できませんでした：${errorMessage(e)}`);
-        },
-      );
-    }, 700);
-  };
-  return { state, push };
+function withoutImage(p: MeetingPrep, id: string): MeetingPrep {
+  return { agenda: stripPrepImages(p.agenda, id), premises: stripPrepImages(p.premises, id) };
 }
 
-function PrepFields({ value, onChange, maxLength }: {
+// 本文には資料の ID だけを残す。画像を AI に渡すかは、追加後に利用者が資料欄で選ぶ。
+async function uploadImage(key: string, image: File) {
+  if (image.size > MAX_BYTES) throw new Error("1 枚につき 20MB までです");
+  const header = new Uint8Array(await image.slice(0, 12).arrayBuffer());
+  const starts = (...bytes: number[]) => bytes.every((b, i) => header[i] === b);
+  const tag = String.fromCharCode(...header);
+  const ext = starts(137, 80, 78, 71, 13, 10, 26, 10) ? "png" :
+    starts(255, 216, 255) ? "jpg" : /^GIF8[79]a/.test(tag) ? "gif" :
+    tag.startsWith("RIFF") && tag.endsWith("WEBP") ? "webp" : null;
+  if (!ext) throw new Error("PNG・JPEG・GIF・WebP の画像を選んでください");
+  const stem = image.name.replace(/\.[^.]*$/, "").trim().slice(0, 115) || "画像";
+  const data = await readBase64(image);
+  return writePrep(key, async () => {
+    const result = await api.addPrepFile(key, stem + "." + ext, data, false);
+    if (result.file.ai === false) return result;
+    // ai の指定に対応していない旧サーバーと接続した場合も、オフを確認してから挿入する。
+    const prep = await api.setPrepFileAi(key, result.file.id, false);
+    const file = prep.files.find(f => f.id === result.file.id);
+    if (file?.ai !== false) throw new Error("資料の「AI に渡す」を確認してください");
+    return { prep, file };
+  });
+}
+
+function PrepFields({ value, onChange, maxLength, prepImages }: {
   value: MeetingPrep;
   onChange: (p: MeetingPrep) => void;
   maxLength?: number;
+  prepImages: PrepImages;
 }) {
+  const latest = useRef(value);
+  latest.current = value;
   const field = (key: "agenda" | "premises", label: string, hint: string, placeholder: string) => (
     <div className="field prep-field">
       <span className="prep-label" onClick={e => e.currentTarget.parentElement?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus()}>
@@ -65,7 +76,20 @@ function PrepFields({ value, onChange, maxLength }: {
       <MemoEditor
         prepLabel={label}
         value={value[key]}
-        onChange={text => onChange({ ...value, [key]: text })}
+        prepImages={{
+          ...prepImages,
+          add: async image => {
+            // 資料 ID は 12 バイトの base64url。本文が満杯なら、資料の枠も使わない。
+            if (maxLength && latest.current[key].length + "![画像](myrec-prep:0000000000000000)".length > maxLength) {
+              throw new Error("画像を入れるには本文を少し短くしてください");
+            }
+            return prepImages.add(image);
+          },
+        }}
+        onChange={text => {
+          latest.current = { ...latest.current, [key]: text };
+          onChange(latest.current);
+        }}
         placeholder={placeholder}
         maxLength={maxLength}
       />
@@ -85,31 +109,58 @@ function PrepFields({ value, onChange, maxLength }: {
 }
 
 /** 会議の画面：前提・議題と資料（開いて書き足す）。論点整理の欄の上や、メモの欄に置く */
-export function PrepBox({ meetingId, initial, defaultOpen }: { meetingId: string; initial: (MeetingPrep & { files?: PrepFile[] }) | null | undefined; defaultOpen?: boolean }) {
-  const [p, setP] = useState<MeetingPrep>({ agenda: initial?.agenda ?? "", premises: initial?.premises ?? "" });
-  const [files, setFiles] = useState<PrepFile[]>(initial?.files ?? []);
-  const filesRef = useRef(files);
-  filesRef.current = files;
+type MeetingPrepProps = { meetingId: string; initial: (MeetingPrep & { files?: PrepFile[] }) | null | undefined; defaultOpen?: boolean };
+export function PrepBox(props: MeetingPrepProps) {
+  return <MeetingPrepBox key={props.meetingId} {...props} />;
+}
+
+function MeetingPrepBox({ meetingId, initial, defaultOpen }: MeetingPrepProps) {
+  const key = `m:${meetingId}`;
+  const [p, setP] = useState({ agenda: initial?.agenda ?? "", premises: initial?.premises ?? "", files: initial?.files ?? [] });
+  const latest = useRef(p);
+  const { files } = p;
   const filled = !!(p.agenda.trim() || p.premises.trim() || files.length);
   const [open, setOpen] = useState(defaultOpen ?? !filled);
-  const { state, push } = useAutosave((v) => api.setMeetingExtra(meetingId, "prep", { ...v, files: filesRef.current }));
+  const [uploading, setUploading] = useState(0);
+  const [state, setState] = useState<PrepSaveState>("saved");
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const [saver] = useState(() => createPrepSave(
+    next => { stateRef.current = next; setState(next); },
+    e => toast(`保存できませんでした：${errorMessage(e)}`),
+  ));
+  useEffect(() => saver.flush, [saver]);
   useEffect(
     () =>
       on("extra_changed", (e) => {
         if (e.meetingId !== meetingId || e.key !== "prep" || !e._remote || stateRef.current !== "saved") return;
         const v = (e.value ?? {}) as Partial<MeetingPrep> & { files?: PrepFile[] };
-        setP({ agenda: v.agenda ?? "", premises: v.premises ?? "" });
-        setFiles(v.files ?? []);
+        latest.current = { agenda: v.agenda ?? "", premises: v.premises ?? "", files: v.files ?? [] };
+        setP(latest.current);
       }),
     [meetingId],
   );
-  // 資料は会議の鍵（m:会議 ID）でサーバーに置き、一覧は会議の prep.files に持つ
-  const saveFiles = async (next: PrepFile[]) => {
-    setFiles(next);
-    filesRef.current = next;
-    await api.setMeetingExtra(meetingId, "prep", { ...p, files: next });
+  // 会議は本文と資料が同じ保存欄。転送中の編集を古いスナップショットで戻さない。
+  const save = (patch: Partial<typeof p>, immediate = false) => {
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
+    setP(next);
+    saver.push(key, () => api.setMeetingExtra(meetingId, "prep", next));
+    if (immediate) saver.flush();
+  };
+  const append = (file: PrepFile) => save({ files: [...latest.current.files, { ...file, meetingUpload: true }] }, true);
+  const remove = async (id: string) => {
+    if (latest.current.files.some(f => f.id === id && f.meetingUpload)) {
+      await writePrep(key, () => api.removePrepFile(key, id));
+    }
+    save({ ...withoutImage(latest.current, id), files: latest.current.files.filter(f => f.id !== id) }, true);
+  };
+  const addImage = async (image: File) => {
+    setUploading(n => n + 1);
+    try {
+      const { file } = await uploadImage(key, image);
+      append(file);
+      return file;
+    } finally { setUploading(n => n - 1); }
   };
   const n = useMemo(() => agendaLines(p.agenda).length, [p.agenda]);
   const summary = [n ? `議題 ${n} 件` : "", p.premises.trim() ? "前提あり" : "", files.length ? `資料 ${files.length}` : ""].filter(Boolean).join("・");
@@ -119,25 +170,22 @@ export function PrepBox({ meetingId, initial, defaultOpen }: { meetingId: string
         <span className="prep-title">前提・議題</span>
         <span className="muted small">
           {filled ? summary : "AI に伝えたいことを書く"}
-          {state !== "saved" && `（${state === "saving" ? "保存しています…" : "入力中"}）`}
+          {state !== "saved" && `（${state === "saving" ? "保存しています…" : state === "failed" ? "保存に失敗" : "入力中"}）`}
         </span>
       </summary>
-      {open && <PrepFields
+      {(open || uploading > 0) && <PrepFields
         value={p}
-        onChange={(v) => {
-          setP(v);
-          push(v);
-        }}
+        prepImages={{ files, add: addImage, src: id => api.prepImageSrc(id) }}
+        onChange={({ agenda, premises }) => save({ agenda, premises })}
       />}
+      {state === "failed" && <button type="button" className="btn-link" onClick={() => save({}, true)}>保存を再試行</button>}
       <PrepFiles
         files={files}
+        text={p}
         compact
-        onAdd={async (name, data) => {
-          const r = await api.addPrepFile(`m:${meetingId}`, name, data);
-          await saveFiles([...filesRef.current, r.file]);
-        }}
-        onToggleAi={(id, ai) => saveFiles(filesRef.current.map((f) => (f.id === id ? { ...f, ai } : f)))}
-        onRemove={(id) => saveFiles(filesRef.current.filter((f) => f.id !== id))}
+        onAdd={async (name, data) => append((await writePrep(key, () => api.addPrepFile(key, name, data))).file)}
+        onToggleAi={async (id, ai) => save({ files: latest.current.files.map(f => f.id === id ? { ...f, ai } : f) }, true)}
+        onRemove={remove}
       />
       <p className="muted small" style={{ margin: 0 }}>
         論点整理・議事メモ・要約・「AI に聞く」が、ここに書いたことと「AI に渡す」資料を踏まえます。前提条件と資料は相手には送りません。
@@ -174,6 +222,7 @@ function readBase64(file: File): Promise<string> {
 /** 17.37 資料の一覧と、付ける（ドラッグ・選ぶ）・開く・AI に渡すかを切り替える・外す */
 function PrepFiles({
   files,
+  text,
   compact,
   split,
   onAdd,
@@ -181,6 +230,7 @@ function PrepFiles({
   onRemove,
 }: {
   files: PrepFile[];
+  text: MeetingPrep;
   compact?: boolean;
   split?: boolean;
   onAdd: (name: string, data: string) => Promise<void>;
@@ -260,7 +310,9 @@ function PrepFiles({
                 aria-label={`「${f.name}」を外す`}
                 title="外す"
                 onClick={async () => {
-                  if (!(await askConfirm(`「${f.name}」を一覧から外します。AI にも渡さなくなります。`, { title: "資料を外しますか？", ok: "外す", danger: true }))) return;
+                  const next = withoutImage(text, f.id);
+                  const where = next.agenda === text.agenda && next.premises === text.premises ? "一覧" : "一覧と本文";
+                  if (!(await askConfirm(`「${f.name}」を${where}から外します。AI にも渡さなくなります。`, { title: "資料を外しますか？", ok: "外す", danger: true }))) return;
                   onRemove(f.id).catch((x) => toast(`外せませんでした：${errorMessage(x)}`));
                 }}
               >
@@ -299,6 +351,7 @@ export function EventPrep(props: EventPrepProps) {
 function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
   const [{ id, start, keys }] = useState(() => ({ id: event.id, start: event.start, keys: prepKeys(event) }));
   const [p, setP] = useState<(EventPrepData & { key: string }) | null>(null);
+  const latest = useRef<MeetingPrep | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<PrepSaveState>("saved");
@@ -307,7 +360,7 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
   useEffect(() => {
     let active = true;
     loadEventPrep(keys, () => api.eventPrep(keys.read, id)).then(
-      (data) => { if (active) setP(data); },
+      (data) => { if (active) { latest.current = data; setP(data); } },
       () => { if (active) setLoadFailed(true); },
     );
     return () => { active = false; };
@@ -317,6 +370,7 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
   const edit = ({ agenda, premises }: MeetingPrep) => {
     if (!p) return;
     const { key } = p;
+    latest.current = { agenda, premises };
     setP((cur) => cur && { ...cur, agenda, premises });
     saver.push(key, async () => {
       if (agenda.length > EVENT_TEXT_LIMIT || premises.length > EVENT_TEXT_LIMIT) throw new Error("各欄を8,000文字以内にしてください");
@@ -360,6 +414,21 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
     const data = await writePrep(key, run);
     setP((cur) => cur && { ...cur, files: data.files });
   };
+  const addImage = async (image: File) => {
+    const { prep, file } = await uploadImage(key, image);
+    setP(cur => cur && { ...cur, files: prep.files });
+    return file;
+  };
+  const removeFile = async (fileId: string) => {
+    await changeFiles(() => api.removePrepFile(key, fileId));
+    const cur = latest.current;
+    if (!cur) return;
+    const next = withoutImage(cur, fileId);
+    if (next.agenda !== cur.agenda || next.premises !== cur.premises) {
+      edit(next);
+      saver.flush();
+    }
+  };
   const emails = (event.attendees ?? []).map((a) => a.email).filter((x): x is string => !!x && /@/.test(x));
   const copy = async () => {
     try {
@@ -373,13 +442,15 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
   return (
     <div className={cls}>
       {heading}
-      <PrepFields value={p} onChange={edit} maxLength={EVENT_TEXT_LIMIT} />
+      <PrepFields value={p} onChange={edit} maxLength={EVENT_TEXT_LIMIT}
+        prepImages={{ files: p.files, add: addImage, src: id => api.prepImageSrc(id) }} />
       <PrepFiles
         split={split}
         files={p.files}
+        text={p}
         onAdd={(name, data) => changeFiles(async () => (await api.addPrepFile(key, name, data)).prep)}
         onToggleAi={(fileId, ai) => changeFiles(() => api.setPrepFileAi(key, fileId, ai))}
-        onRemove={(fileId) => changeFiles(() => api.removePrepFile(key, fileId))}
+        onRemove={removeFile}
       />
       <div className="event-prep-actions">
         {!split && <><span className="muted small" role="status">{status}</span><span style={{ flex: 1 }} /></>}

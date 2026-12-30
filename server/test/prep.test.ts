@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "./helpers.ts";
-import { extractText } from "../src/prep.ts";
+import { FsFileStore } from "../src/files-node.ts";
+import { addPrepFile, extractText, getPrep, PREP_MAX_FILES, putPrepText } from "../src/prep.ts";
 
 /** 試験用の ZIP（無圧縮）。Office の文書の形だけを作る */
 function storedZip(files: Record<string, string>): Uint8Array {
@@ -34,6 +35,7 @@ function storedZip(files: Record<string, string>): Uint8Array {
 }
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XdbYAAAAASUVORK5CYII=", "base64");
 const docx = () => storedZip({ "word/document.xml": `<w:document><w:body><w:p><w:r><w:t>見積もり 300 万円</w:t></w:r></w:p><w:p><w:r><w:t>納期 &amp; 体制</w:t></w:r></w:p></w:body></w:document>` });
 
 test("17.37 Word・PowerPoint・Excel から文字を取り出す", async () => {
@@ -115,5 +117,77 @@ test("17.37 資料を付ける・AI に渡すを切り替える・外す。ほ�
     // AI に渡さない・外す
     assert.equal((await c.req("PATCH", `/v1/event-prep/files/${f1.id}?key=${key}`, { ai: false })).json.files[0].ai, false);
     assert.deepEqual((await c.req("DELETE", `/v1/event-prep/files/${f1.id}?key=${key}`)).json.files.map((f: any) => f.name), ["見積書.pdf"]);
+  } finally { await c.close(); }
+});
+
+test("本文の画像は追加した時点から AI 対象外にでき、本人だけが期限つき URL を発行できる", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" }, fakeClock: true });
+  try {
+    const key = encodeURIComponent("evt@example.com|2026-12-31T00:00");
+    const upload = (flag: string) => fetch(`${c.base}/v1/event-prep/files?key=${key}&name=note.PNG${flag}`, {
+      method: "POST", body: png, headers: { Authorization: `Bearer ${c.token}` },
+    });
+    assert.equal((await upload("&ai=off")).status, 400);
+    assert.equal((await upload("&ai=true&ai=false")).status, 400);
+    const response = await upload("&ai=false");
+    assert.equal(response.status, 201);
+    const { prep, file } = await response.json();
+    assert.match(file.id, /^[A-Za-z0-9_-]{8,40}$/);
+    assert.equal(file.ai, false);
+    assert.equal(file.type, "image/png");
+    assert.deepEqual(prep.files, [file]);
+    const endpoint = `/v1/prep-files/${file.id}/url`;
+    assert.equal((await c.req("POST", endpoint, undefined, null)).status, 401);
+    assert.equal((await c.req("POST", endpoint, undefined, c.otherUserToken())).status, 404);
+    const signed = await c.req("POST", endpoint, undefined, c.newToken("Mac"));
+    assert.equal(signed.status, 200);
+    assert.equal(signed.res.headers.get("cache-control"), "no-store");
+    assert.ok(signed.json.url.startsWith("/v1/files/preps/"));
+    const image = await fetch(c.base + signed.json.url);
+    assert.equal(image.status, 200);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+    const saved = (await c.req("GET", `/v1/event-prep?key=${key}`)).json;
+    assert.deepEqual(saved.files, [file]);
+    assert.ok(!JSON.stringify(saved).includes("/v1/files/"));
+    assert.equal((await c.req("GET", "/v1/event-prep?key=evt%40example.com")).json.files.length, 0);
+    c.clock.t = Date.parse(signed.json.expiresAt) + 1000;
+    assert.equal((await fetch(c.base + signed.json.url)).status, 403);
+    // iPhone など、指定を省いた従来の追加は同じ画像でもオンのまま。
+    assert.equal((await (await upload("")).json()).file.ai, true);
+    assert.deepEqual((await c.req("GET", `/v1/event-prep?key=${key}`)).json.files.map((f: { ai: boolean }) => f.ai), [false, true]);
+    const ref = `![画像](myrec-prep:${file.id})`;
+    await c.req("PUT", `/v1/event-prep?key=${key}`, { agenda: "確認" + ref + ref, premises: ref + "社内用" });
+    const removed = await c.req("DELETE", `/v1/event-prep/files/${file.id}?key=${key}`);
+    assert.equal(removed.json.agenda, "確認");
+    assert.equal(removed.json.premises, "社内用");
+    assert.equal(removed.json.files.length, 1);
+  } finally { await c.close(); }
+});
+
+test("会議の画像追加中の自動保存や同時に追加した画像を失わない", async () => {
+  const c = await setup({ env: { RECALL_MODE: "mock" } });
+  try {
+    const db = c.app.db, files = new FsFileStore(c.config.filesDir!);
+    const uid = (await c.req("GET", "/v1/me")).json.user.id, key = "m:sample";
+    const uploads = ["first.png", "second.png"].map(name =>
+      addPrepFile(db, files, uid, key, name, png, "2026-12-31T00:00:00.000Z", false));
+    putPrepText(db, uid, key, { agenda: "確認する項目", premises: "社内用" }, "2026-12-31T00:00:01.000Z");
+    await Promise.all(uploads);
+    const saved = getPrep(db, uid, key);
+    assert.equal(saved.agenda, "確認する項目");
+    assert.equal(saved.premises, "社内用");
+    assert.equal(saved.updatedAt, "2026-12-31T00:00:01.000Z");
+    assert.deepEqual(saved.files.map(f => f.name).sort(), ["first.png", "second.png"]);
+    assert.ok(saved.files.every(f => !f.ai));
+    // 転送中に上限に達した場合も、登録できなかった画像は置き場に残さない。
+    const extra = Array.from({ length: PREP_MAX_FILES - saved.files.length + 1 }, (_, n) =>
+      addPrepFile(db, files, uid, key, `image-${n}.png`, png, "2026-12-31T00:00:02.000Z", false));
+    const rejected = (await Promise.allSettled(extra)).filter(r => r.status === "rejected");
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0].reason.code, "too_many");
+    const stored = await files.list(`preps/${uid}/`);
+    const ids = getPrep(db, uid, key).files.map(f => f.id);
+    assert.equal(ids.length, PREP_MAX_FILES);
+    assert.deepEqual(stored.map(f => f.key).sort(), ids.map(id => `preps/${uid}/${id}`).sort());
   } finally { await c.close(); }
 });

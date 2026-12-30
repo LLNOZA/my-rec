@@ -88,15 +88,27 @@ interface PrepEditorToolsProps {
   inlineTools: ReactNode;
   linkTools: ReactNode;
   dismissLink: () => void;
+  insertImage?: () => void;
 }
 
-export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismissLink }: PrepEditorToolsProps) {
+function PhotoIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+      <rect x="2" y="3" width="16" height="14" rx="2" />
+      <circle cx="7" cy="7.5" r="1.5" />
+      <path d="m3 15 4-4 2.5 2.5L14 9l4 4" />
+    </svg>
+  );
+}
+
+export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismissLink, insertImage }: PrepEditorToolsProps) {
   const toggle = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const id = useId();
   const [menu, setMenu] = useState<"slash" | "button" | null>(null);
   const [active, setActive] = useState(0);
   const [selection, setSelection] = useState(false);
+  const count = blocks.length + (insertImage ? 1 : 0);
   const mode: Display | null = linkTools ? "link" : menu || (selection ? "selection" : null);
   const open = (source: "slash" | "button") => {
     setActive(0);
@@ -104,15 +116,16 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
   };
   const choose = (i: number) => {
     setMenu(null);
-    setBlock(editor, i);
+    if (i === blocks.length) insertImage?.();
+    else setBlock(editor, i);
   };
 
   useLayoutEffect(() => {
-    if (mode && popup.current && toggle.current) return placePopup(popup.current, editor, mode, toggle.current);
+    if (!editor.isDestroyed && mode && popup.current && toggle.current) return placePopup(popup.current, editor, mode, toggle.current);
   }, [editor, mode]);
 
   useLayoutEffect(() => {
-    if (!menu) return;
+    if (!menu || editor.isDestroyed) return;
     const dom = editor.view.dom;
     dom.setAttribute("aria-controls", id);
     dom.setAttribute("aria-activedescendant", id + "-" + active);
@@ -125,7 +138,7 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
 
   useEffect(() => {
     const sync = () => {
-      setSelection(editor.isFocused && !editor.state.selection.empty);
+      setSelection(editor.isFocused && !editor.state.selection.empty && !editor.isActive("prepImage"));
       setMenu(null);
     };
     const blur = ({ event }: { event: FocusEvent }) => {
@@ -138,8 +151,9 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
   }, [editor]);
 
   useEffect(() => {
+    if (editor.isDestroyed || !toggle.current?.parentElement) return;
     const body = editor.view.dom;
-    const root = toggle.current!.parentElement!;
+    const root = toggle.current.parentElement;
     const dismiss = () => {
       if (mode === "link") dismissLink();
       setMenu(null);
@@ -179,7 +193,7 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
         e.preventDefault();
         e.stopPropagation();
         if (e.key === "Enter") choose(active);
-        else setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + blocks.length) % blocks.length);
+        else setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + count) % count);
       } else setMenu(null);
     };
     const compose = () => setMenu(null);
@@ -198,6 +212,12 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
   const inline = <div className="prep-format-inline" role="toolbar" aria-label={label + "の文字装飾"} onClick={() => setMenu(null)}>{inlineTools}</div>;
   return (
     <>
+      {insertImage && (
+        <button
+          type="button" className="prep-format-toggle prep-image-toggle" aria-label={label + "に画像を挿入"} title="画像を挿入"
+          onMouseDown={(e) => e.preventDefault()} onClick={() => { dismissLink(); choose(blocks.length); }}
+        ><PhotoIcon /></button>
+      )}
       <button
         className="prep-format-toggle" ref={toggle} type="button" aria-label={label + "の書式"} title="書式を選ぶ（空行の先頭で / ）"
         aria-haspopup="menu" aria-expanded={!!menu} aria-controls={menu ? id : undefined}
@@ -222,6 +242,12 @@ export function PrepEditorTools({ editor, label, inlineTools, linkTools, dismiss
                     <span aria-hidden="true">{icon}</span>{name}
                   </button>
                 ))}
+                {insertImage && (
+                  <button
+                    type="button" role="menuitem" id={id + "-" + blocks.length} tabIndex={-1} data-active={active === blocks.length}
+                    onMouseMove={() => setActive(blocks.length)} onClick={() => choose(blocks.length)}
+                  ><span><PhotoIcon /></span>画像</button>
+                )}
               </div>
               {mode === "button" && inline}
             </>

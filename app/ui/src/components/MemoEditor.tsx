@@ -6,11 +6,13 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Extension, InputRule, wrappingInputRule } from "@tiptap/core";
 import { Plugin } from "@tiptap/pm/state";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import type { EditorView } from "@tiptap/pm/view";
 import { PrepEditorTools } from "./PrepEditorTools";
+import { PrepImage, PrepImagesContext, imageAccept, insertPrepImages, type PrepImages } from "./PrepImage";
 import StarterKit from "@tiptap/starter-kit";
 import { BulletList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
-import { docToNotes, notesToDoc, type NNode } from "../notesMarkdown";
+import { docToNotes, notesToDoc, prepDocToNotes, prepNotesToDoc, type NNode } from "../notesMarkdown";
 import { imageFromTransfer } from "./Capture";
 import { safeLink } from "./RichNotes";
 import { toast } from "./Toast";
@@ -77,7 +79,8 @@ const markdownCache = new WeakMap<PMNode, string>();
 function markdown(doc: PMNode) {
   let text = markdownCache.get(doc);
   if (text === undefined) {
-    text = docToNotes(doc.toJSON() as NNode);
+    const write = doc.type.schema.nodes.prepImage ? prepDocToNotes : docToNotes;
+    text = write(doc.toJSON() as NNode);
     markdownCache.set(doc, text);
   }
   return text;
@@ -89,6 +92,7 @@ export interface MemoEditorProps {
   placeholder: string;
   /** 議題・前提条件では常設バーの代わりに、選択時と空行の / から書式を出す。 */
   prepLabel?: string;
+  prepImages?: PrepImages;
   /** Markdown の UTF-16 単位の上限 */
   maxLength?: number;
   /** 画像を落としたとき（貼り付けは画面の側で受ける） */
@@ -98,23 +102,47 @@ export interface MemoEditorProps {
 }
 type LinkEdit = { url: string; text: string; needText: boolean };
 
-export default function MemoEditor({ value, onChange, placeholder, onImage, status, prepLabel, maxLength }: MemoEditorProps) {
+export default function MemoEditor({ value, onChange, placeholder, onImage, status, prepLabel, prepImages, maxLength }: MemoEditorProps) {
   const last = useRef(value);
-  const cb = useRef({ onChange, onImage, maxLength });
-  cb.current = { onChange, onImage, maxLength };
+  const images = prepLabel ? prepImages : undefined;
+  const read = images ? prepNotesToDoc : notesToDoc;
+  const cb = useRef({ onChange, onImage, maxLength, images });
+  cb.current = { onChange, onImage, maxLength, images };
+  const imageInput = useRef<HTMLInputElement>(null);
   const [overLimit, setOverLimit] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<LinkEdit | null>(null);
   const [bubble, setBubble] = useState<{ href: string; top: number; left: number } | null>(null);
   const openLink = useRef(() => {});
 
+  function receiveFiles(view: EditorView, e: ClipboardEvent | DragEvent, data: DataTransfer | null) {
+    if (!prepLabel || !data) return false;
+    const files = Array.from(data.files);
+    if (!files.length) {
+      const img = imageFromTransfer(data);
+      if (!img) return false;
+      files.push(img);
+    }
+    // ProseMirror の HTML 変換より先に受け取り、会議キャプチャの paste には渡さない。
+    e.stopPropagation();
+    e.preventDefault();
+    if (cb.current.images) {
+      const at = "clientX" in e ? view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos : undefined;
+      void insertPrepImages(view, cb.current.images, files, at);
+    }
+    return true;
+  }
+
   const editor = useEditor({
+    // 遅延読み込み中の描画が中断されても、マウント前に破棄された view を再利用しない。
+    immediatelyRender: false,
     extensions: [
       ...EXTENSIONS,
+      ...(images ? [PrepImage] : []),
       Placeholder.configure({ placeholder }),
       ...(maxLength == null ? [] : [notesLimit(() => cb.current.maxLength, () => setOverLimit(true))]),
     ],
-    content: notesToDoc(value),
+    content: read(value),
     injectCSS: false,
     onUpdate: ({ editor: ed }) => {
       setBubble(null);
@@ -127,7 +155,11 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
     editorProps: {
       attributes: { class: "memo-body", role: "textbox", "aria-multiline": "true", "aria-label": prepLabel || "メモ" },
       // 何行も写したときは Markdown の文にする（ほかの所に貼っても、箇条書きやチェックが分かる）
-      clipboardTextSerializer: (slice) => (slice.content.childCount < 2 && slice.content.firstChild?.isTextblock ? slice.content.textBetween(0, slice.content.size, "\n", "\n") : docToNotes({ type: "doc", content: slice.content.toJSON() as NNode[] })),
+      clipboardTextSerializer: (slice) => {
+        const content = slice.content.toJSON() as NNode[];
+        if (images) return docToNotes({ type: "doc", content: slice.content.firstChild?.isInline ? [{ type: "paragraph", content }] : content });
+        return slice.content.childCount < 2 && slice.content.firstChild?.isTextblock ? slice.content.textBetween(0, slice.content.size, "\n", "\n") : docToNotes({ type: "doc", content });
+      },
       handleKeyDown: (_, e) => {
         if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return false;
         e.preventDefault();
@@ -152,8 +184,10 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
         return true;
       },
       handleDOMEvents: {
+        paste: (view, e) => receiveFiles(view, e, e.clipboardData),
+        drop: (view, e) => receiveFiles(view, e, e.dataTransfer),
         dragover: (_, e) => {
-          if (cb.current.onImage && e.dataTransfer?.types.includes("Files")) e.preventDefault();
+          if ((cb.current.images || cb.current.onImage) && e.dataTransfer?.types.includes("Files")) e.preventDefault();
           return false;
         },
       },
@@ -165,29 +199,29 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
         if (!text || d?.getData("text/html") || view.state.selection.$from.parent.type.spec.code) return false;
         // 文字だけなら、改行も Markdown の記号もそのまま読む（URL 1 つだけは、選んだ文字へのリンクになるので任せる）
         if (/^\S+$/.test(text.trim()) && safeLink(text.trim())) return false;
-        const nodes = notesToDoc(text.replace(/\n+$/, "")).content ?? [];
+        const nodes = read(text.replace(/\n+$/, "")).content ?? [];
         const one = nodes.length === 1 && nodes[0].type === "paragraph";
         return view.dom.isConnected && !!pasteNodes.current?.(one ? (nodes[0].content ?? []) : nodes);
       },
     },
-  });
+  }, [!!images]);
   const pasteNodes = useRef<((n: NNode[]) => boolean) | null>(null);
   pasteNodes.current = (n) => !!editor && n.length > 0 && editor.commands.insertContent(n);
 
   // 外から変わったとき（ほかの端末・AI の書き足し）だけ、中身を入れ直す
   useEffect(() => {
-    if (!editor || value === last.current) return;
+    if (!editor || editor.isDestroyed || value === last.current) return;
     last.current = value;
     setOverLimit(false);
     const { from, to } = editor.state.selection;
-    editor.commands.setContent(notesToDoc(value), { emitUpdate: false });
+    editor.commands.setContent(read(value), { emitUpdate: false });
     const end = editor.state.doc.content.size;
     editor.commands.setTextSelection({ from: Math.min(from, end), to: Math.min(to, end) });
-  }, [value, editor]);
+  }, [value, editor, read]);
 
   const st = useEditorState({
     editor,
-    selector: ({ editor: ed }) => ({
+    selector: ({ editor: ed }) => ed && ({
       heading: [1, 2, 3, 4, 5, 6].find((level) => ed.isActive("heading", { level })) ?? 0,
       bold: ed.isActive("bold"),
       italic: ed.isActive("italic"),
@@ -199,7 +233,7 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
     }),
   });
 
-  if (!editor) return null;
+  if (!editor || editor.isDestroyed) return null;
   openLink.current = () => {
     setBubble(null);
     const inLink = editor.isActive("link");
@@ -273,11 +307,24 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
   );
 
   return (
-    <div className={prepLabel ? "memo-ed memo-prep" : "memo-ed"} ref={box}>
+    <div className={prepLabel ? "memo-ed memo-prep" + (images ? " has-images" : "") : "memo-ed"} ref={box}>
+      {images && (
+        <input
+          ref={imageInput} type="file" hidden accept={imageAccept} multiple
+          onChange={(e) => {
+            const files = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = "";
+            if (!files.length || editor.isDestroyed) return;
+            editor.view.focus();
+            void insertPrepImages(editor.view, images, files);
+          }}
+        />
+      )}
       {prepLabel ? (
         <PrepEditorTools
           editor={editor} label={prepLabel} inlineTools={inlineTools} linkTools={linkForm || linkBubble}
           dismissLink={() => { setLink(null); setBubble(null); }}
+          insertImage={images ? () => imageInput.current?.click() : undefined}
         />
       ) : (
         <div className="memo-tools" role="toolbar" aria-label="メモの書式" onMouseDown={(e) => (e.target as HTMLElement).closest("button") && e.preventDefault()}>
@@ -309,7 +356,9 @@ export default function MemoEditor({ value, onChange, placeholder, onImage, stat
         </div>
       )}
       {!prepLabel && linkForm}
-      <EditorContent editor={editor} className="memo-scroll" onScroll={() => bubble && setBubble(null)} />
+      <PrepImagesContext.Provider value={images}>
+        <EditorContent editor={editor} className="memo-scroll" onScroll={() => bubble && setBubble(null)} />
+      </PrepImagesContext.Provider>
       {status && <div className="memo-foot">{status}</div>}
       {!prepLabel && linkBubble}
       {overLimit && maxLength != null && (

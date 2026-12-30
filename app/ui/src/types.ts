@@ -383,6 +383,8 @@ export interface CalendarEvent {
 /** 17.37 予定・会議に付けた資料 */
 export interface PrepFile {
   id: string;
+  /** 予定からの引き継ぎと区別し、会議に直接追加した分だけ会議用の登録も外す */
+  meetingUpload?: boolean;
   name: string;
   type: string;
   size: number;

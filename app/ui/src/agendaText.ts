@@ -1,4 +1,4 @@
-import { notesToDoc, type NNode } from "./notesMarkdown";
+import { prepNotesToDoc, stripPrepImages, type NNode } from "./notesMarkdown";
 
 /** リスト内の改行は同じ議題の続き。リンク名の途中で書式が変わっても URL は一度だけ添える。 */
 function plainText(nodes: NNode[]): string {
@@ -26,7 +26,7 @@ export function agendaLines(agenda: string): string[] {
   function visit(node: NNode, prefix = "") {
     const children = node.content ?? [];
     if (node.type === "codeBlock") {
-      for (const line of (children[0]?.text ?? "").split("\n")) {
+      for (const line of stripPrepImages(children[0]?.text ?? "").split("\n")) {
         if (line.trim()) lines.push(line.trim());
       }
     } else if (node.type === "paragraph" || node.type === "heading") {
@@ -41,6 +41,6 @@ export function agendaLines(agenda: string): string[] {
       for (const child of children) visit(child, check);
     }
   }
-  visit(notesToDoc(agenda));
+  visit(prepNotesToDoc(agenda));
   return lines;
 }

@@ -62,6 +62,21 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     preps.set(key, { ...preps.get(key), agenda, premises });
     return preps.get(key);
   };
+  const pictures = new Map();
+  const url = id => "/v1/files/preps/demo/" + id + "?tid=fixture&exp=123&sig=fixture";
+  const upload = (key, name, data, ai) => {
+    const id = "picture0" + pictures.size;
+    const file = { id, name, size: data.length, type: "image/png", ai };
+    pictures.set(id, data);
+    const prep = preps.get(key);
+    prep.files = [...prep.files, file];
+    return { prep, file };
+  };
+  const remove = (key, id) => {
+    const prep = preps.get(key);
+    prep.files = prep.files.filter(f => f.id !== id);
+    return prep;
+  };
   const range = (start, end) => timetable.filter(e => Date.parse(start) <= Date.parse(e.start) && Date.parse(e.start) < Date.parse(end));
   const changeEvent = payload => {
     writes.push(payload);
@@ -76,6 +91,14 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     if (!pathname.startsWith("/v1/")) return route.fulfill({ path: resolve(dist, pathname.slice(1) || "index.html") });
     if (pathname === "/v1/event-prep" && req.method() === "PUT")
       return route.fulfill({ json: save(query.get("key"), req.postDataJSON()) });
+    if (pathname === "/v1/event-prep/files" && req.method() === "POST")
+      return route.fulfill({ json: upload(query.get("key"), query.get("name"), req.postDataBuffer(), query.get("ai") !== "false") });
+    if (pathname.startsWith("/v1/event-prep/files/") && req.method() === "DELETE")
+      return route.fulfill({ json: remove(query.get("key"), pathname.split("/").at(-1)) });
+    if (pathname.startsWith("/v1/prep-files/") && req.method() === "POST")
+      return route.fulfill({ json: { url: url(pathname.split("/").at(-2)) } });
+    if (pathname.startsWith("/v1/files/preps/demo/") && query.get("sig") === "fixture")
+      return route.fulfill({ contentType: "image/png", body: pictures.get(pathname.split("/").at(-1)) });
     if (pathname === "/v1/google/events" && req.method() === "POST")
       return route.fulfill({ json: { event: changeEvent(req.postDataJSON()) } });
     if (pathname.startsWith("/v1/google/") && req.method() !== "GET") writes.push(pathname);
@@ -104,6 +127,9 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     if (cmd === "list_calendars") return { calendars: [calendar], hidden: [], primary: calendar.id, accountOrder: [], colors: {}, google, macReason: null };
     if (cmd === "save_event") return changeEvent(args);
     if (cmd === "list_events_range") return range(args.start, args.end);
+    if (cmd === "prep_file_url") return origin + url(args.fileId);
+    if (cmd === "prep_file_add") return upload(args.key, args.name, Buffer.from(args.data, "base64"), args.ai !== false);
+    if (cmd === "prep_file_remove") return remove(args.key, args.fileId);
     if (cmd === "event_prep") return read(args.keys);
     if (cmd === "set_event_prep") return save(args.key, args.prep);
     if (cmd === "get_vocabulary" || cmd.startsWith("list_")) return [];
@@ -131,6 +157,83 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
 }
 
 for (const [platform, dist] of [["web", web], ["mac", mac]]) {
+  test(platform + " の議題・前提に画像を挿入し、再表示・拡大・共有・削除できる", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1340, height: 865 }, locale: "ja-JP",
+        timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const errors = [], writes = [];
+      context.on("weberror", e => errors.push(e.error().message));
+      const p = await openCalendar(context, platform === "mac", dist, writes);
+      const dialog = p.getByRole("dialog", { name: "予定の詳細" });
+      const topics = prepEditor(dialog, "議題"), notes = prepEditor(dialog, "前提条件");
+      const open = async () => {
+        await p.locator(".cal-ev").filter({ hasText: selected.title }).press("Enter");
+        await topics.waitFor();
+      };
+      const close = async () => {
+        await dialog.locator(".cal-panel-head").getByRole("button", { name: "閉じる" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      };
+      const checkImage = async field => {
+        const thumb = field.locator("img.prep-image-thumb");
+        await thumb.waitFor();
+        assert.ok(await thumb.evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
+      };
+      await open();
+      const buffer = await dialog.locator(".cal-event-title").screenshot();
+      await replaceText(topics, "資料の確認\n");
+      await topics.press("/");
+      const chooser = p.waitForEvent("filechooser");
+      await p.getByRole("menuitem", { name: "画像" }).click();
+      await (await chooser).setFiles({ name: "図表.png", mimeType: "image/png", buffer });
+      await checkImage(topics);
+      await topics.locator("img.prep-image-thumb").hover();
+      await topics.getByRole("button", { name: "画像を拡大" }).click();
+      await p.locator(".prep-image-preview[open] img").waitFor();
+      await p.locator(".prep-image-preview[open]").getByRole("button", { name: "閉じる" }).click();
+      await replaceText(notes, "非公開の前提\n");
+      await notes.evaluate((el, bytes) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([Uint8Array.from(bytes)], "非公開.png", { type: "image/png" }));
+        const r = el.lastElementChild.getBoundingClientRect();
+        el.dispatchEvent(new DragEvent("drop", { dataTransfer, clientX: r.x + 3, clientY: r.y + 3, bubbles: true, cancelable: true }));
+      }, [...buffer]);
+      await checkImage(notes);
+      for (const label of ["図表.png", "非公開.png"]) {
+        const entry = dialog.locator(".prep-file").filter({ hasText: label });
+        assert.equal(await entry.getByRole("checkbox").isChecked(), false);
+      }
+      await dialog.getByRole("button", { name: "議題をコピー" }).click();
+      const copied = await p.evaluate(() => window.copied);
+      assert.match(copied, /資料の確認/);
+      assert.doesNotMatch(copied, /非公開|画像|図表|myrec-prep|picture0|sig=|data:image/);
+      await close();
+      await open();
+      await checkImage(topics);
+      await checkImage(notes);
+      assert.match(writes.at(-1).agenda, /!\[画像\]\(myrec-prep:picture00\)/);
+      assert.match(writes.at(-1).premises, /!\[画像\]\(myrec-prep:picture01\)/);
+      assert.doesNotMatch(JSON.stringify(writes), /sig=|data:image|図表.png|非公開.png/);
+      await topics.locator(".prep-image-thumb").hover();
+      await topics.getByRole("button", { name: "本文から画像を外す" }).click();
+      await topics.locator(".prep-image").waitFor({ state: "detached" });
+      assert.equal(await dialog.locator(".prep-file").count(), 3);
+      await dialog.getByRole("button", { name: "「非公開.png」を外す" }).click();
+      await p.locator(".confirm").getByText(/一覧と本文/).waitFor();
+      await p.locator(".confirm").getByRole("button", { name: "外す", exact: true }).click();
+      await notes.locator(".prep-image").waitFor({ state: "detached" });
+      await close();
+      await open();
+      assert.equal(await dialog.locator(".prep-file").count(), 2);
+      assert.doesNotMatch(JSON.stringify(writes.at(-1)), /myrec-prep:/);
+      assert.match(await topics.textContent(), /資料の確認/);
+      assert.match(await notes.textContent(), /非公開の前提/);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
   test(platform + " の予定詳細で議題・前提を編集して画面幅を切り替える", { skip: !dist }, async () => {
     const { chromium } = createRequire(import.meta.url)("playwright");
     const browser = await chromium.launch({ headless: true });

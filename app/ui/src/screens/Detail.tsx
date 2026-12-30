@@ -274,6 +274,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   useEffect(() => {
     if (isWeb) return;
     const f = (e: ClipboardEvent) => {
+      if (e.target instanceof Element && e.target.closest(".prep-field")) return;
       const img = imageFromTransfer(e.clipboardData);
       if (!img) return;
       e.preventDefault();

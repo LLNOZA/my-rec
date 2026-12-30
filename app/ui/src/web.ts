@@ -32,6 +32,7 @@ import { clock, fmtDateTime, speakerLabel, srtTime, summarySnippet, vttTime } fr
 import { hasSummary } from "./digest";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 import { norm, terms } from "./searchText";
+import { stripPrepImages } from "./notesMarkdown";
 
 /** 17.17 ブラウザ版で隠したカレンダー（この端末だけ） */
 function webHiddenCalendars(): string[] {
@@ -64,8 +65,8 @@ function aiPrepFiles(doc: Record<string, unknown>): { id: string; name: string }
 function aiNotes(doc: Record<string, unknown>): string | null {
   const prep = (doc.prep ?? {}) as { agenda?: unknown; premises?: unknown };
   const t = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-  const agenda = t(prep.agenda);
-  const premises = t(prep.premises);
+  const agenda = stripPrepImages(t(prep.agenda)).trim();
+  const premises = stripPrepImages(t(prep.premises)).trim();
   const notes = t(doc.notes);
   const parts: string[] = [];
   if (agenda)
@@ -1275,6 +1276,15 @@ export function createWebBackend(): Backend {
   }
 
   const prepQuery = (keys: unknown) => (Array.isArray(keys) ? keys : [keys]).filter((k) => typeof k === "string" && k).map((k) => `key=${encodeURIComponent(k as string)}`).join("&");
+  const prepFileUrl = async (fileId: unknown) => {
+    if (typeof fileId !== "string" || !/^[A-Za-z0-9_-]{8,40}$/.test(fileId)) throw new Error("資料 ID が正しくありません");
+    const { url } = await http<{ url: string }>("POST", `/v1/prep-files/${fileId}/url`);
+    // 本人の資料を開く相対 URL だけを受け取る。外部の URL は使わない。
+    if (typeof url !== "string" || /^\/v1\/files\/preps\/[A-Za-z0-9_-]{1,64}\/([A-Za-z0-9_-]{8,40})\?[^\s#]+$/.exec(url)?.[1] !== fileId) {
+      throw new Error("資料の URL が正しくありません");
+    }
+    return url;
+  };
   const localSettings = () => handlers.__local_settings({}) as Settings;
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     // 17.37 予定の議題・前提と資料（サーバー）
@@ -1283,11 +1293,11 @@ export function createWebBackend(): Backend {
       const p = (prep ?? {}) as { agenda?: string; premises?: string };
       return http("PUT", `/v1/event-prep?${prepQuery(key)}`, { agenda: p.agenda ?? "", premises: p.premises ?? "", start: start ?? null });
     },
-    prep_file_add: async ({ key, name, data }) => {
+    prep_file_add: async ({ key, name, data, ai }) => {
       const t = token();
       if (!t) throw new HttpErr(401, "unauthorized", "ログインしてください");
       const bin = Uint8Array.from(atob(String(data)), (c) => c.charCodeAt(0));
-      const r = await fetch(`/v1/event-prep/files?${prepQuery(key)}&name=${encodeURIComponent(String(name))}`, { method: "POST", headers: { Authorization: `Bearer ${t}` }, body: bin });
+      const r = await fetch(`/v1/event-prep/files?${prepQuery(key)}&name=${encodeURIComponent(String(name))}${ai === false ? "&ai=false" : ""}`, { method: "POST", headers: { Authorization: `Bearer ${t}` }, body: bin });
       const j = await r.json().catch(() => null);
       if (!r.ok) throw new HttpErr(r.status, j?.error ?? "error", j?.message ?? `サーバー ${r.status}`);
       return j;
@@ -1297,11 +1307,12 @@ export function createWebBackend(): Backend {
     open_external: ({ url }) => {
       window.open(String(url), "_blank", "noopener");
     },
+    prep_file_url: ({ fileId }) => prepFileUrl(fileId),
     prep_file_open: async ({ fileId }) => {
       const w = window.open("about:blank", "_blank");
-      const r = await http<{ url: string }>("POST", `/v1/prep-files/${encodeURIComponent(String(fileId))}/url`);
-      if (w) w.location.href = r.url;
-      else window.open(r.url, "_blank", "noopener");
+      const url = await prepFileUrl(fileId);
+      if (w) w.location.href = url;
+      else window.open(url, "_blank", "noopener");
     },
     list_meetings: async ({ query }) => {
       await ensureLoaded();

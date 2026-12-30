@@ -77,7 +77,32 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     assert.equal(await topic.textContent(), "次回の日程を決める");
     assert.equal(await background.textContent(), "候補は来週の午後");
     assert.equal(await memo.innerText(), "編集中のメモを保持する");
+    // 議題の画像はタイムラインに二重登録せず、転送中の別欄の入力も失わない。
+    await topic.press("End");
+    await topic.press("Enter");
+    await topic.evaluate(el => {
+      window.imagePastes = 0;
+      document.addEventListener("paste", () => ++window.imagePastes, { once: true });
+      const data = new DataTransfer();
+      const encoded = document.createElement("canvas").toDataURL().split(",")[1];
+      data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], "画面.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await background.fill("来週の午後に変更");
+    await topic.locator(".prep-image-thumb").waitFor();
+    assert.equal(await page.evaluate(() => window.imagePastes), 0);
+    assert.equal(await prep.locator(".prep-file").filter({ hasText: "画面.png" }).getByRole("checkbox").isChecked(), false);
+    await prep.locator("summary").click();
+    await prep.locator("summary").click();
+    await topic.locator(".prep-image-thumb").waitFor();
+    assert.equal(await background.textContent(), "来週の午後に変更");
+    assert.equal(await memo.innerText(), "編集中のメモを保持する");
     await fits(".prep-fields, .prep-field, .prep-box .memo-ed, .prep-box .memo-scroll");
+    await prep.getByRole("button", { name: "「画面.png」を外す" }).click();
+    await page.locator(".confirm").getByRole("button", { name: "外す", exact: true }).click();
+    await topic.locator(".prep-image").waitFor({ state: "detached" });
+    assert.equal(await prep.locator(".prep-file").filter({ hasText: "画面.png" }).count(), 0);
+    assert.equal(await background.textContent(), "来週の午後に変更");
     await prep.locator("summary").click();
     await button("横並び").click();
     await page.locator(".meeting-note.is-split").waitFor();

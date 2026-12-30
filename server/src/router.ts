@@ -949,7 +949,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     const h = tokenIdHash(d.db, tokenId)!;
     const exp = Math.floor(d.service.now() / 1000) + SIGNED_URL_SEC;
     const q = new URLSearchParams({ tid: tokenId, exp: String(exp), sig: fileSig(h, key, exp) });
-    return json(200, { url: `/v1/files/${key}?${q}`, expiresAt: new Date(exp * 1000).toISOString() });
+    return json(200, { url: `/v1/files/${key}?${q}`, expiresAt: new Date(exp * 1000).toISOString() }, { "Cache-Control": "no-store" });
   }
 
   // ---- 17.41 ユーザーごとの設定（ボットの名前。全端末で同じ） ----
@@ -966,8 +966,11 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     if (path === "/v1/event-prep/files" && method === "POST") {
       if (!d.files) throw new HttpError(503, "files_not_configured", "サーバーにファイルの保存先が設定されていません");
       const name = url.searchParams.get("name") ?? "";
+      // 従来の資料は省略時にオン。本文画像は初回の保存からオフにできる。
+      const flags = url.searchParams.getAll("ai");
+      if (flags.length > 1 || flags.some(v => v !== "true" && v !== "false")) throw new HttpError(400, "bad_request", "ai は true か false で指定してください");
       const bytes = await readBytes(req, PREP_MAX_FILE_BYTES);
-      const r = await addPrepFile(d.db, d.files, uid, keys[0], name, bytes, nowIso);
+      const r = await addPrepFile(d.db, d.files, uid, keys[0], name, bytes, nowIso, flags[0] !== "false");
       d.afterChange?.();
       return json(201, r);
     }

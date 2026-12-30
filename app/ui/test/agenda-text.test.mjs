@@ -11,6 +11,15 @@ const hooks = registerHooks({
 const { agendaLines } = await import("../src/agendaText.ts");
 hooks.deregister();
 
+test("画像だけの行を数えず、本文中の画像名や ID は共有しない", () => {
+  const img = "![画像](myrec-prep:a0_Bc-12)";
+  const md = [
+    img, "## " + img, "- [ ] " + img, "- [x] **前**" + img + "**後**", "1. " + img + "期間",
+    img + img, "https://example.org/a" + img, "```", img, "```",
+  ].join("\n");
+  assert.deepEqual(agendaLines(md), ["☑ 前後", "期間", "https://example.org/a"]);
+});
+
 test("旧入力欄の行頭記号を外し、改行や空白を整理して共有する", () => {
   assert.deepEqual(agendaLines("  予算確認\r\n　・決裁者　\n\n• 次回\r1、場所\n2）日程\n3.出席者"), [
     "予算確認", "決裁者", "次回", "場所", "日程", "出席者",

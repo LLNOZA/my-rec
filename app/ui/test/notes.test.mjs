@@ -9,9 +9,54 @@ async function load(file) {
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.ESNext } }).outputText;
   return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 }
-const { notesToDoc, docToNotes, parseInline, serializeInline, inlineToText } = await load("notesMarkdown");
+const { notesToDoc, docToNotes, prepNotesToDoc, prepDocToNotes, stripPrepImages, parseInline, serializeInline, inlineToText } = await load("notesMarkdown");
 const { NotesSaver, notesSaver, appendNote } = await load("notesSaver");
 const again = (md) => docToNotes(notesToDoc(md));
+
+test("準備欄の段落内で、画像の前後の太字・斜体・リンクを保つ", () => {
+  const md = "**前**![画像](myrec-prep:a0_Bc-12)*後*![画像](myrec-prep:abcdefgh)[参照](https://example.org/a)";
+  const doc = prepNotesToDoc(md);
+  assert.deepEqual(doc.content[0].content, [
+    { type: "text", text: "前", marks: [{ type: "bold" }] },
+    { type: "prepImage", attrs: { id: "a0_Bc-12" } },
+    { type: "text", text: "後", marks: [{ type: "italic" }] },
+    { type: "prepImage", attrs: { id: "abcdefgh" } },
+    { type: "text", text: "参照", marks: [{ type: "link", attrs: { href: "https://example.org/a" } }] },
+  ]);
+  assert.equal(prepDocToNotes(doc), md);
+});
+
+test("準備欄の見出し、引用、入れ子のリスト、チェック、改行、画像だけの行を保存して読み戻す", () => {
+  const a = "![画像](myrec-prep:abcd_123)";
+  const b = "![画像](myrec-prep:" + "b".repeat(40) + ")";
+  const md = [
+    "## 見出し" + a, "", a + b, "> 完了" + b, "- [x] " + a + " 確認", "  " + b + "続き",
+    "  - " + b, "- [ ] 下書き" + a, "1. 番号" + b, "https://example.org/x" + a + "**前**" + b + "**後**",
+  ].join("\n");
+  const doc = prepNotesToDoc(md);
+  assert.equal(JSON.stringify(doc).match(/"prepImage"/g).length, 11);
+  assert.equal(prepDocToNotes(doc), md);
+  assert.deepEqual(prepNotesToDoc(prepDocToNotes(doc)), doc);
+});
+
+test("準備欄でのみ内部参照を認識する。対象 ID の全出現または全画像を外せる", () => {
+  const a = "![画像](myrec-prep:12345678)";
+  const b = "![画像](myrec-prep:123456789)";
+  const literal = [
+    "![画像](https://example.org/img.png)", "![別名](myrec-prep:12345678)", "![画像](myrec-prep:1234567)",
+    "![画像](myrec-prep:" + "x".repeat(41) + ")", "![画像](myrec-prep:1234567!)",
+  ].join("\n");
+  assert.deepEqual(prepNotesToDoc(literal), notesToDoc(literal));
+  assert.equal(stripPrepImages(literal), literal);
+  assert.equal(again(a), a);
+  assert.deepEqual(notesToDoc(a).content[0].content, [{ type: "text", text: a }]);
+  const md = "前" + a + b + "後\n" + a;
+  assert.equal(stripPrepImages(md, "12345678"), "前" + b + "後\n");
+  assert.equal(stripPrepImages(md, ".*"), md);
+  assert.equal(stripPrepImages(md), "前後\n");
+  const bad = { type: "prepImage", attrs: { id: "12345678)改行" } };
+  assert.equal(prepDocToNotes({ type: "doc", content: [{ type: "paragraph", content: [bad] }] }), "");
+});
 
 test("昔のメモ（書式なし）は、1 文字も変わらない", () => {
   for (const s of [
