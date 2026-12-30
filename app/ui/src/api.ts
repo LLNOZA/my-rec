@@ -119,6 +119,8 @@ export const api = {
   stopTranscription: (meetingId: string) => call<void>("stop_transcription", { meetingId }),
   speechmaticsStatus: () => call<SpeechmaticsStatus>("speechmatics_status"),
   setSpeechmaticsKey: (key: string | null) => call<void>("set_speechmatics_key", { key }),
+  testSpeechmaticsKey: () => call<{ ok: boolean; message: string }>("test_speechmatics_key"),
+  importSpeechmaticsKey: () => call<void>("import_speechmatics_key"),
   switchSpeechmatics: (meetingId: string, enabled: boolean, useExisting: boolean) =>
     call<void>("switch_speechmatics", { meetingId, enabled, useExisting }),
   callBot: (meetingId: string, meetingUrl: string) => call<BotSession>("call_bot", { meetingId, meetingUrl }),

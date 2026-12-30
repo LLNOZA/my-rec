@@ -2,6 +2,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { Speechmatics } from "./speechmatics.ts";
 import { Translator, type TranslationOptions } from "./translate.ts";
 import { assistMock } from "./assist.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -55,6 +56,7 @@ export interface AppOptions {
   issues?: RouterDeps["issues"];
   assist?: RouterDeps["assist"];
   translation?: TranslationOptions;
+  speechmaticsFetch?: typeof fetch;
   minutes?: RouterDeps["minutes"];
   transcribe?: RouterDeps["transcribe"];
 }
@@ -106,6 +108,7 @@ export function createApp(opts: AppOptions): App {
     suggestVocabulary: opts.suggestVocabulary,
     issues: opts.issues,
     assist: opts.assist,
+    speechmatics: new Speechmatics(db, service.now, opts.speechmaticsFetch),
     translator: new Translator(db, service.now, opts.translation ?? {
       model: process.env.TRANSLATE_MODEL,
       perMinute: Number(process.env.TRANSLATE_PER_MINUTE),

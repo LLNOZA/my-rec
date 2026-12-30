@@ -28,6 +28,13 @@ pub struct Caption {
     pub is_final: bool,
 }
 
+/// 未ログイン時の明示的な接続テスト。認識開始を確認した後、音声は送らず閉じる。
+pub async fn test(key: &str) -> Result<(), String> {
+    let Stream(mut ws) = connect(key).await?;
+    let _ = timeout(Duration::from_secs(1), ws.close(None)).await;
+    Ok(())
+}
+
 pub async fn connect(key: &str) -> Result<Stream, String> {
     crate::install_tls_provider();
     let key = key.trim();

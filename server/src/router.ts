@@ -3,6 +3,7 @@ import type { FileStore } from "./files.ts";
 import { Directory, handleDirHttp } from "./directory.ts";
 import { getPrefs, putPrefs } from "./prefs.ts";
 import { issuesWithClaude, minutesTextUnder, minutesWithClaude, parseIssuesInput } from "./issues.ts";
+import type { Speechmatics } from "./speechmatics.ts";
 import { readTranslation, TranslationLimit, type Translator } from "./translate.ts";
 import { assistWithClaude, parseAssistInput } from "./assist.ts";
 import { createShare, revokeShare, shareOf, sharePage } from "./share.ts";
@@ -115,6 +116,7 @@ export interface RouterDeps {
   issues?: typeof issuesWithClaude;
   assist?: typeof assistWithClaude;
   translator: Translator;
+  speechmatics: Speechmatics;
   minutes?: typeof minutesWithClaude;
   /** ボットを呼べない理由（Recall のキーが未設定など）。あれば POST /v1/bots は 503。 */
   botsDisabledReason?: string | null;
@@ -278,14 +280,14 @@ export async function route(req: Request, d0: RouterDeps): Promise<Response> {
   try {
     return await handle(req, d);
   } catch (e) {
-    const translation = new URL(req.url).pathname.startsWith("/v1/translate");
-    const headers: Record<string, string> = translation ? { "Cache-Control": "no-store" } : {};
+    const sensitive = /^\/v1\/(?:translate|speechmatics)(?:\/|$)/.test(new URL(req.url).pathname);
+    const headers: Record<string, string> = sensitive ? { "Cache-Control": "no-store" } : {};
     if (e instanceof HttpError) {
       if (e.status === 401) headers["WWW-Authenticate"] = "Bearer";
       if (e instanceof TranslationLimit) headers["Retry-After"] = String(e.retryAfter);
       return json(e.status, { error: e.code, message: e.message }, headers);
     }
-    if (!translation) console.error(e);
+    if (!sensitive) console.error(e);
     return json(500, { error: "internal", message: "サーバー内部のエラー" }, headers);
   }
 }
@@ -453,6 +455,23 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
   const uid = user.id;
   // MCP 用のトークンは /mcp でしか使えない
   if (tokenKind(d.db, tokenId) === "mcp") throw new HttpError(403, "mcp_only", "この URL（トークン）は MCP 専用です");
+
+  if (path === "/v1/speechmatics" || path === "/v1/speechmatics/test" || path === "/v1/speechmatics/token") {
+    const headers = { "Cache-Control": "no-store" };
+    const forDevice = path === "/v1/speechmatics/token";
+    const session = () => d.db.prepare(`SELECT t.kind FROM tokens t JOIN users u ON t.user_id = u.id
+      WHERE t.id = ? AND u.id = ? AND t.revoked_at IS NULL AND u.disabled_at IS NULL`).get(tokenId, uid) as { kind: string } | undefined;
+    const kind = session()?.kind;
+    if (kind !== "device" && (kind !== "web" || forDevice)) {
+      throw new HttpError(403, "forbidden", "この操作は許可されていません。");
+    }
+    if (path === "/v1/speechmatics" && method === "GET") return json(200, d.speechmatics.status(uid), headers);
+    if (method !== (path === "/v1/speechmatics" ? "PUT" : "POST")) throw new HttpError(405, "method_not_allowed", "操作が正しくありません。");
+    const body = await readJson(req, 4096);
+    if (session()?.kind !== kind) throw new HttpError(401, "unauthorized", "もう一度ログインしてください。");
+    if (method === "PUT") return json(200, d.speechmatics.save(uid, body), headers);
+    return json(200, await d.speechmatics.request(uid, tokenId, body, forDevice), headers);
+  }
 
   // 翻訳字幕は有効な端末トークンだけ。会議データも同期用の経路も使わない。
   if ((path === "/v1/translate/status" && method === "GET") || (path === "/v1/translate" && method === "POST")) {

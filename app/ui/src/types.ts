@@ -468,11 +468,18 @@ export interface BrowserApp {
 }
 
 // 3.3 事件
-export interface SpeechmaticsStatus {
+export interface SpeechmaticsKeyInfo {
+  configured: boolean;
+  updatedAt: string | null;
+  verified: boolean | null;
+}
+export interface SpeechmaticsStatus extends SpeechmaticsKeyInfo {
+  scope: "account" | "local";
+  hasLocal: boolean;
+  syncError: string | null;
   hasExisting: boolean;
   meetingId: string | null;
   active: boolean;
-  configured: boolean;
 }
 
 export interface EventMap {

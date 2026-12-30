@@ -338,8 +338,9 @@ export function SettingsScreen() {
             <option value="en-US">英語</option>
           </select>
         </label>
-        <SpeechmaticsSettings />
       </section>
+
+      <SpeechmaticsSettings key={s.serverTokenSet ? s.accountEmail || "account" : "local"} />
 
       <DetectSection s={s} set={set} />
 

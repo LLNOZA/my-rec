@@ -36,6 +36,14 @@ export const USERS_SCHEMA = `
     created_at TEXT NOT NULL,
     disabled_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS speechmatics_keys (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    api_key TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    verified INTEGER CHECK(verified IN (0, 1)),
+    check_id TEXT
+  );
 `;
 
 /** 以前のパスワードだけのログインで入る管理者のメール欄（メールではない固定の名前） */

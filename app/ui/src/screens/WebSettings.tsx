@@ -7,6 +7,7 @@ import { Sparkle } from "../components/Sparkle";
 import { AudioCheck } from "../components/AudioCheck";
 import { AccountCard, UserAdmin, useMe } from "./WebAccount";
 import { SettingsNav } from "../components/SettingsNav";
+import { SpeechmaticsSettings } from "../components/Speechmatics";
 import { McpSection } from "./WebMcp";
 import { ThemeSection } from "../components/ThemeSection";
 
@@ -94,6 +95,7 @@ export function WebSettings({ onLogout }: { onLogout: () => void }) {
         </label>
       </section>
       <AudioCheck />
+      <SpeechmaticsSettings />
 
       {isAdmin ? (
         <>
@@ -417,63 +419,105 @@ function AnthropicSection() {
   const [set, setSet] = useState<boolean | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
+  const [check, setCheck] = useState<"pending" | "ok" | "failed" | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 保存の有無だけで緑の成功表示にしない。モデル情報だけを読み、会議データは送らない。
+  const verify = async (current = () => true) => {
+    setCheck("pending");
+    try {
+      const t = await api.testServerAnthropic();
+      if (!current()) return;
+      setCheck(t.ok ? "ok" : "failed");
+      setMsg({ ok: t.ok, text: t.message });
+    } catch {
+      if (!current()) return;
+      setCheck(null);
+      setMsg({ ok: false, text: "接続結果を取得できませんでした。もう一度確認してください。" });
+    }
+  };
   useEffect(() => {
-    api.getServerConfig().then((c) => setSet(!!c.anthropicKeySet), () => setSet(null));
+    let alive = true;
+    void api.getServerConfig().then(async (config) => {
+      if (!alive) return;
+      const saved = !!config.anthropicKeySet;
+      setSet(saved);
+      if (saved) await verify(() => alive);
+    }, () => {
+      if (alive) setMsg({ ok: false, text: "Claude の設定を読み込めませんでした。ページを開き直してください。" });
+    });
+    return () => { alive = false; };
   }, []);
-  if (set === null) return null;
   const save = async () => {
     setBusy(true);
     setMsg(null);
     try {
       if (key.trim()) {
-        const c = await api.saveServerConfig({ anthropicApiKey: key.trim() });
-        setSet(!!c.anthropicKeySet);
+        const config = await api.saveServerConfig({ anthropicApiKey: key.trim() });
+        setSet(!!config.anthropicKeySet);
+        setCheck(null);
+        if (!config.anthropicKeySet) {
+          setMsg({ ok: false, text: "キーの保存を確認できませんでした。" });
+          return;
+        }
         setKey("");
       }
-      const t = await api.testServerAnthropic();
-      setMsg({ ok: t.ok, text: key.trim() ? (t.ok ? `保存しました。${t.message}` : `保存しました。ただし：${t.message}`) : t.message });
+      await verify();
     } catch (e) {
-      setMsg({ ok: false, text: `保存できませんでした：${errorMessage(e)}` });
+      setCheck(null);
+      setMsg({ ok: false, text: errorMessage(e) });
     } finally {
       setBusy(false);
     }
   };
   const remove = async () => {
+    setBusy(true);
     try {
-      setSet(!!(await api.saveServerConfig({ anthropicApiKey: null })).anthropicKeySet);
-      setMsg({ ok: true, text: "削除しました" });
+      const config = await api.saveServerConfig({ anthropicApiKey: null });
+      setSet(!!config.anthropicKeySet);
+      setKey("");
+      setCheck(null);
+      setMsg(config.anthropicKeySet
+        ? { ok: false, text: "キーの削除を確認できませんでした。" }
+        : { ok: true, text: "削除しました" });
     } catch (e) {
       setMsg({ ok: false, text: errorMessage(e) });
+    } finally {
+      setBusy(false);
     }
   };
+  const checking = check === "pending";
   return (
     <section aria-labelledby="w-claude" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <h2 id="w-claude" className="h2">
         Claude
       </h2>
       <p className="hint" style={{ margin: 0 }}>
-        要約、AI による会議名、「Claude に質問」、Mac の日英同時翻訳で使うチーム共通の API キーです。サーバーに保存し、画面に再表示しません。「接続を確認」では要約モデルを、同時翻訳の開始時には翻訳モデルを確認します。
+        要約、AI による会議名、「Claude に質問」、Mac の日英同時翻訳で使うチーム共通の API キーです。サーバーに保存し、画面に再表示しません。ここでは要約モデルへの接続を確認します。翻訳モデルはMacで同時翻訳を始めるときに確認します。
       </p>
       <label className="field">
         <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          API キー {set ? <span className="badge badge-on">設定済み</span> : <span className="badge">未設定</span>}
+          API キー <span className="badge">{set === null ? "状態未確認" : set ? "保存済み" : "未設定"}</span>
+          {set && <span className={check === "ok" ? "badge badge-on" : check === "failed" ? "badge badge-err" : "badge"}>
+            {checking ? "接続を確認中" : check === "ok" ? "接続成功" : check === "failed" ? "接続失敗" : "接続未確認"}
+          </span>}
         </span>
         <input
           className="input mono"
           type="password"
           autoComplete="off"
+          disabled={busy || set === null}
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder={set ? "変えるときだけ入力" : "sk-ant-…"}
         />
       </label>
       <div className="test-row" aria-live="polite">
-        <button type="button" className="btn btn-md" onClick={save} disabled={busy || (!key.trim() && !set)}>
+        <button type="button" className="btn btn-md" onClick={save} disabled={busy || checking || set === null || (!key.trim() && !set)}>
           {busy ? "確かめています…" : key.trim() ? "保存して接続を確認" : "接続を確認"}
         </button>
         {set && (
-          <button type="button" className="btn btn-md" onClick={remove} disabled={busy}>
+          <button type="button" className="btn btn-md" onClick={remove} disabled={busy || checking}>
             キーを削除
           </button>
         )}

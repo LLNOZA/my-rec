@@ -5,6 +5,7 @@ import { askAllMock } from "./askall.ts";
 import { termFixMock } from "./termfix.ts";
 import { askMock, suggestVocabularyMock, summarizeMock, titleMock } from "./summary.ts";
 import { issuesMock, minutesMock } from "./issues.ts";
+import { Speechmatics } from "./speechmatics.ts";
 import { Translator } from "./translate.ts";
 import { assistMock } from "./assist.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -174,6 +175,7 @@ export class Hub extends DurableObject<Env> {
       openaiKeyToMembers: env.OPENAI_KEY_TO_MEMBERS === "1",
       issueToken: (name, kind, userId) => issueToken(this.db, name, kind, userId ?? null),
       afterChange: () => void this.ensureAlarm(),
+      speechmatics: new Speechmatics(this.db, this.service.now),
       translator: new Translator(this.db, this.service.now, {
         model: env.TRANSLATE_MODEL,
         perMinute: Number(env.TRANSLATE_PER_MINUTE),

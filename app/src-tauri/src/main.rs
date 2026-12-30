@@ -150,8 +150,17 @@ async fn speechmatics_status(core: State<'_, Arc<Core>>) -> R<Value> {
 
 #[tauri::command]
 async fn set_speechmatics_key(core: State<'_, Arc<Core>>, key: Option<String>) -> R<()> {
-    let core = core.inner().clone();
-    blocking(move || core.set_speechmatics_key(key.as_deref())).await
+    core.inner().set_speechmatics_key(key.as_deref()).await.map_err(e)
+}
+
+#[tauri::command]
+async fn test_speechmatics_key(core: State<'_, Arc<Core>>) -> R<Value> {
+    core.inner().test_speechmatics_key().await.map_err(e)
+}
+
+#[tauri::command]
+async fn import_speechmatics_key(core: State<'_, Arc<Core>>) -> R<()> {
+    core.inner().import_speechmatics_key().await.map_err(e)
 }
 
 #[tauri::command]
@@ -1209,6 +1218,8 @@ fn main() {
             create_meeting,
             speechmatics_status,
             set_speechmatics_key,
+            test_speechmatics_key,
+            import_speechmatics_key,
             switch_speechmatics,
             start_transcription,
             stop_transcription,
