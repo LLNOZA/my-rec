@@ -6,8 +6,28 @@ import type { CalendarEvent, EventPrepData, MeetingPrep, PrepFile } from "../typ
 import { askConfirm } from "./askConfirm";
 import { hm } from "../format";
 import { toast } from "./Toast";
+import { createPrepSave, loadEventPrep, prepKeys, writePrep, type PrepSaveState } from "../eventPrepSave";
 
-const EMPTY: MeetingPrep = { agenda: "", premises: "" };
+export { prepKeys };
+
+const EVENT_TEXT_LIMIT = 8000;
+
+const paths = {
+  lock: "M6 10h12a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18 21H6a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 6 10ZM7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1",
+  tick: "m4 12 5 5L20 6",
+  clip: "M21 11 12 20A6 6 0 0 1 3.5 11.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L15 5.8",
+  doc: "M5 4a2 2 0 0 1 2-2h7l5 5v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2ZM14 2v6h5M9 12h6m-6 4h5",
+  copy: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1",
+  mail: "M4.5 5h15a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM3 7l9 6 9-6",
+  remove: "m6 6 12 12M18 6 6 18",
+};
+function PrepIcon({ name }: { name: keyof typeof paths }) {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name]} />
+    </svg>
+  );
+}
 
 function agendaLines(a: string) {
   return a
@@ -37,16 +57,29 @@ function useAutosave(save: (p: MeetingPrep) => Promise<unknown>) {
   return { state, push };
 }
 
-function PrepFields({ value, onChange, compact }: { value: MeetingPrep; onChange: (p: MeetingPrep) => void; compact?: boolean }) {
+function PrepFields({ value, onChange, compact, split, maxLength }: {
+  value: MeetingPrep;
+  onChange: (p: MeetingPrep) => void;
+  compact?: boolean;
+  split?: boolean;
+  maxLength?: number;
+}) {
+  const hint = (text: string) => maxLength && text.length >= maxLength && (
+    <span className="muted small" role="status">
+      {text.length === maxLength ? "8,000文字の上限に達しました" : "8,000文字以内にすると保存できます"}
+    </span>
+  );
   return (
     <div className="prep-fields">
       <label className="field prep-field">
-        <span>議題（1 行に 1 つ）</span>
-        <textarea className="input" rows={compact ? 3 : 4} value={value.agenda} onChange={(e) => onChange({ ...value, agenda: e.target.value })} placeholder={"例：\n見積もりの確認\n導入時期"} />
+        <span>議題<span className="prep-field-hint">（1 行に 1 つ）</span></span>
+        <textarea className="input" maxLength={maxLength} rows={compact ? 3 : 4} value={value.agenda} onChange={(e) => onChange({ ...value, agenda: e.target.value })} placeholder={split ? "1 行に 1 つずつ議題を入力" : "例：\n見積もりの確認\n導入時期"} />
+        {hint(value.agenda)}
       </label>
       <label className="field prep-field">
-        <span>前提条件（AI にだけ伝える）</span>
-        <textarea className="input" rows={compact ? 3 : 4} value={value.premises} onChange={(e) => onChange({ ...value, premises: e.target.value })} placeholder="例：予算は 300 万円まで。先方は 4 月導入を希望。決裁者は部長。前回は価格で保留になった。" />
+        <span>前提条件<span className="prep-field-hint">（AI にだけ伝える）</span></span>
+        <textarea className="input" maxLength={maxLength} rows={compact || split ? 3 : 4} value={value.premises} onChange={(e) => onChange({ ...value, premises: e.target.value })} placeholder={split ? "予算や前回の経緯などを入力" : "例：予算は 300 万円まで。先方は 4 月導入を希望。決裁者は部長。前回は価格で保留になった。"} />
+        {hint(value.premises)}
       </label>
     </div>
   );
@@ -144,12 +177,14 @@ function readBase64(file: File): Promise<string> {
 function PrepFiles({
   files,
   compact,
+  split,
   onAdd,
   onToggleAi,
   onRemove,
 }: {
   files: PrepFile[];
   compact?: boolean;
+  split?: boolean;
   onAdd: (name: string, data: string) => Promise<void>;
   onToggleAi: (id: string, ai: boolean) => Promise<unknown>;
   onRemove: (id: string) => Promise<unknown>;
@@ -191,10 +226,10 @@ function PrepFiles({
     >
       <div className="prep-files-head">
         <span className="prep-files-title">資料</span>
-        <span className="muted small">PDF・画像・Word・Excel・PowerPoint をここにドラッグ（20MB まで）</span>
+        <span className="muted small prep-file-hint">PDF・画像・Word・Excel・PowerPoint をここにドラッグ（20MB まで）</span>
         <span style={{ flex: 1 }} />
         <button type="button" className="btn btn-sm" onClick={() => input.current?.click()}>
-          資料を付ける
+          {split && <PrepIcon name="clip" />}資料を付ける
         </button>
         <input
           ref={input}
@@ -212,11 +247,11 @@ function PrepFiles({
         <ul className="prep-file-list">
           {files.map((f) => (
             <li key={f.id} className="prep-file">
-              <span className="prep-file-kind">{fileKind(f)}</span>
-              <button type="button" className="prep-file-name" title="開く" onClick={() => api.openPrepFile(f.id).catch((e) => toast(`開けませんでした：${errorMessage(e)}`))}>
+              <span className="prep-file-kind" title={split ? fileKind(f) : undefined}>{split ? <PrepIcon name="doc" /> : fileKind(f)}</span>
+              <button type="button" className="prep-file-name" title={split ? `${f.name}（${sizeText(f.size)}）を開く` : "開く"} onClick={() => api.openPrepFile(f.id).catch((e) => toast(`開けませんでした：${errorMessage(e)}`))}>
                 {f.name}
               </button>
-              <span className="muted small">{sizeText(f.size)}</span>
+              {!split && <span className="muted small">{sizeText(f.size)}</span>}
               <label className="prep-file-ai" title="オンにすると、論点整理・議事メモ・要約・質問の AI がこの資料を読みます（Anthropic に送ります）">
                 <input type="checkbox" checked={f.ai} onChange={(e) => void onToggleAi(f.id, e.target.checked).catch((x) => toast(`変えられませんでした：${errorMessage(x)}`))} />
                 AI に渡す
@@ -231,7 +266,7 @@ function PrepFiles({
                   onRemove(f.id).catch((x) => toast(`外せませんでした：${errorMessage(x)}`));
                 }}
               >
-                ×
+                {split ? <PrepIcon name="remove" /> : "×"}
               </button>
             </li>
           ))}
@@ -248,14 +283,6 @@ function PrepFiles({
   );
 }
 
-/** 17.37 予定の議題・前提の鍵（探す順と、書く先）。繰り返しの予定は回ごと、ほかは予定の共通 ID ごと */
-export function prepKeys(e: Pick<CalendarEvent, "id" | "start" | "uid" | "recurring">): { read: string[]; write: string } {
-  const minute = /^\d{4}-\d{2}-\d{2}$/.test(e.start) ? `${e.start}T00:00` : new Date(e.start).toISOString().slice(0, 16);
-  const recurring = e.recurring ?? (/@/.test(e.id) && !e.id.startsWith("g:"));
-  if (!e.uid) return { read: [`id:${e.id}`], write: `id:${e.id}` };
-  return { read: [`${e.uid}|${minute}`, e.uid, `id:${e.id}`], write: recurring ? `${e.uid}|${minute}` : e.uid };
-}
-
 function shareText(e: CalendarEvent, agenda: string) {
   const items = agendaLines(agenda);
   const d = new Date(e.start);
@@ -264,24 +291,77 @@ function shareText(e: CalendarEvent, agenda: string) {
 }
 
 /** 会議の前：予定に議題・前提と資料を付ける。議題は文をコピー・メールで相手に送れる。17.37 サーバーに置き、全端末で同じ */
-export function EventPrep({ event, onClose }: { event: CalendarEvent; onClose: () => void }) {
-  const keys = prepKeys(event);
-  const [p, setP] = useState<EventPrepData | null>(null);
-  // すでにある記録（繰り返しの予定全体に書いたものなど）が見つかったら、その鍵に書く
-  const keyRef = useRef(keys.write);
-  const { state, push } = useAutosave((v) => api.setEventPrep(keyRef.current, event.id, v, event.start));
+type EventPrepProps = { event: CalendarEvent; onClose: () => void; panel?: boolean; split?: boolean };
+
+export function EventPrep(props: EventPrepProps) {
+  const { id, uid, start, recurring } = props.event;
+  // 幅の変更では編集中の値を維持し、予定や繰り返しの回が変わったら読み込みからやり直す。
+  return <EventPrepForm key={JSON.stringify([id, uid, start, recurring])} {...props} />;
+}
+
+function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
+  const [{ id, start, keys }] = useState(() => ({ id: event.id, start: event.start, keys: prepKeys(event) }));
+  const [p, setP] = useState<(EventPrepData & { key: string }) | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<PrepSaveState>("saved");
+  const [saver] = useState(() => createPrepSave(setState, (e) => toast(`保存できませんでした：${errorMessage(e)}`)));
+
   useEffect(() => {
-    keyRef.current = keys.write;
-    api.eventPrep(keys.read, event.id).then(
-      (v) => {
-        if (v.updatedAt && v.key) keyRef.current = v.key;
-        setP({ ...v, files: v.files ?? [] });
-      },
-      () => setP({ ...EMPTY, files: [] }),
+    let active = true;
+    loadEventPrep(keys, () => api.eventPrep(keys.read, id)).then(
+      (data) => { if (active) setP(data); },
+      () => { if (active) setLoadFailed(true); },
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [event.id, keys.write]);
-  if (!p) return <p className="muted small">読み込んでいます…</p>;
+    return () => { active = false; };
+  }, [id, keys, attempt]);
+  useEffect(() => saver.flush, [saver]);
+
+  const edit = ({ agenda, premises }: MeetingPrep) => {
+    if (!p) return;
+    const { key } = p;
+    setP((cur) => cur && { ...cur, agenda, premises });
+    saver.push(key, async () => {
+      if (agenda.length > EVENT_TEXT_LIMIT || premises.length > EVENT_TEXT_LIMIT) throw new Error("各欄を8,000文字以内にしてください");
+      await api.setEventPrep(key, id, { agenda, premises }, start);
+    });
+  };
+  const status = state === "failed" && p ? (
+    <button type="button" className="btn-link" onClick={() => { edit(p); saver.flush(); }}>保存できませんでした。再試行</button>
+  ) : state === "saved" ? (
+    split ? <><PrepIcon name="tick" />保存済み</> : "保存済み。この予定から始めると、会議に入ります"
+  ) : state === "saving" ? "保存しています…" : "入力中";
+  const heading = panel && (
+    <div className="cal-section-heading">
+      {split ? (
+        <>
+          <strong>議題・前提</strong>
+          <span className="prep-private"><PrepIcon name="lock" />myrec 専用</span>
+          <span className="prep-save-state" role="status">{p && status}</span>
+        </>
+      ) : (
+        <><PrepIcon name="lock" /><strong>myrec 専用</strong><span className="small muted">議題・前提</span></>
+      )}
+    </div>
+  );
+  const cls = split ? "event-prep event-prep-split" : "event-prep";
+  if (!p) return (
+    <div className={cls}>
+      {heading}
+      {loadFailed ? (
+        <div className="small" role="alert">
+          議題・前提を読み込めませんでした。{" "}
+          <button type="button" className="btn btn-sm" onClick={() => { setLoadFailed(false); setAttempt((n) => n + 1); }}>再試行</button>
+        </div>
+      ) : <p className="muted small" role="status">読み込んでいます…</p>}
+    </div>
+  );
+
+  const { key } = p;
+  const changeFiles = async (run: () => Promise<EventPrepData>) => {
+    const data = await writePrep(key, run);
+    setP((cur) => cur && { ...cur, files: data.files });
+  };
   const items = agendaLines(p.agenda);
   const emails = (event.attendees ?? []).map((a) => a.email).filter((x): x is string => !!x && /@/.test(x));
   const copy = async () => {
@@ -294,42 +374,25 @@ export function EventPrep({ event, onClose }: { event: CalendarEvent; onClose: (
   };
   const mail = `mailto:${emails.map(encodeURIComponent).join(",")}?subject=${encodeURIComponent(`【議題】${event.title}`)}&body=${encodeURIComponent(shareText(event, p.agenda))}`;
   return (
-    <div className="event-prep">
-      <PrepFields
-        value={p}
-        onChange={(v) => {
-          setP({ ...p, ...v });
-          push({ agenda: v.agenda, premises: v.premises });
-        }}
-      />
+    <div className={cls}>
+      {heading}
+      <PrepFields value={p} onChange={edit} split={split} maxLength={EVENT_TEXT_LIMIT} />
       <PrepFiles
+        split={split}
         files={p.files}
-        onAdd={async (name, data) => {
-          const r = await api.addPrepFile(keyRef.current, name, data);
-          if (r.prep.key) keyRef.current = r.prep.key;
-          setP((cur) => (cur ? { ...cur, files: r.prep.files } : cur));
-        }}
-        onToggleAi={async (id, ai) => {
-          const r = await api.setPrepFileAi(keyRef.current, id, ai);
-          setP((cur) => (cur ? { ...cur, files: r.files } : cur));
-        }}
-        onRemove={async (id) => {
-          const r = await api.removePrepFile(keyRef.current, id);
-          setP((cur) => (cur ? { ...cur, files: r.files } : cur));
-        }}
+        onAdd={(name, data) => changeFiles(async () => (await api.addPrepFile(key, name, data)).prep)}
+        onToggleAi={(fileId, ai) => changeFiles(() => api.setPrepFileAi(key, fileId, ai))}
+        onRemove={(fileId) => changeFiles(() => api.removePrepFile(key, fileId))}
       />
       <div className="event-prep-actions">
-        <span className="muted small">{state === "saved" ? "保存済み。この予定から始めると、会議に入ります" : state === "saving" ? "保存しています…" : "入力中"}</span>
-        <span style={{ flex: 1 }} />
+        {!split && <><span className="muted small" role="status">{status}</span><span style={{ flex: 1 }} /></>}
         <button type="button" className="btn btn-sm" disabled={!items.length} onClick={() => void copy()}>
-          議題をコピー
+          {split && <PrepIcon name="copy" />}議題をコピー
         </button>
         <button type="button" className="btn btn-sm" disabled={!items.length} onClick={() => (window.location.href = mail)} title={emails.length ? `${emails.length} 人の参加者あてにメールの下書きを作る` : "メールの下書きを作る"}>
-          議題をメールで送る
+          {split && <PrepIcon name="mail" />}議題をメールで送る
         </button>
-        <button type="button" className="btn btn-sm" onClick={onClose}>
-          閉じる
-        </button>
+        {!split && <button type="button" className="btn btn-sm" onClick={onClose}>閉じる</button>}
       </div>
     </div>
   );

@@ -1706,6 +1706,68 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .cal-record .cal-prop-ic { width: 72px; justify-content: start; gap: 6px; font-size: 12px; }
 .cal-record .cal-prop-ic::after { content: "記録"; }
 .cal-record .cal-link { flex-wrap: wrap; }
+
+/* 幅を変えても両側の入力欄を残し、1 列の時だけ片方を隠す。 */
+.cal-panel-body, .cal-detail-pane { display: flex; flex-direction: column; flex: none; min-width: 0; gap: inherit; }
+.cal-panel-body > [hidden] { display: none; }
+.cal-panel-prep :is(.event-prep, .prep-files, .prep-file-list) { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 520px) {
+  .cal-panel-prep .prep-file { flex-wrap: wrap; gap: 6px; }
+  .cal-panel-prep .prep-file-name { flex-basis: calc(100% - 62px); white-space: normal; overflow-wrap: anywhere; }
+  .cal-panel-prep .prep-file-ai { margin-left: auto; }
+  .cal-panel-prep .event-prep-actions [role="status"] { flex-basis: 100%; }
+}
+.cal-panel.cal-panel-split {
+  width: min(1160px, calc(100vw - 48px)); max-height: calc(100dvh - 32px); overflow: hidden;
+  box-shadow: 0 15px 46px rgba(16,24,22,.19), 0 4px 12px rgba(16,24,22,.05);
+}
+.cal-panel-split .cal-event-title { max-height: min(4.2em, 24dvh); overflow-y: auto; }
+.cal-panel-split .cal-panel-head > .btn { flex: none; }
+.cal-panel-split .cal-panel-body {
+  display: grid; grid-template-columns: minmax(0,49fr) minmax(0,51fr); grid-template-rows: minmax(0,1fr);
+  flex: 0 1 auto; min-height: 0;
+}
+.cal-panel-split .cal-panel-body > * { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.cal-panel-split .cal-section-heading { min-height: 36px; }
+.cal-panel-split .cal-detail-pane > .cal-private { flex: 1 0 auto; }
+.cal-panel-split .cal-record { margin-top: auto; }
+.cal-panel-split .cal-join, .cal-panel-split .cal-summary > div > :last-child { min-width: 0; white-space: normal; }
+.cal-panel-split .cal-join { text-align: left; }
+.cal-panel-split .cal-join-sub { max-width: 100%; }
+
+/* 予定と並べた時だけ、議題と前提を上下に広げる。単独表示や会議中の入力欄には適用しない。 */
+.event-prep-split { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 514px; gap: 14px; }
+.event-prep-split .prep-private, .event-prep-split .prep-save-state {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px;
+}
+.event-prep-split .prep-private { margin-left: 4px; color: var(--spk-2-ink); }
+.event-prep-split .prep-save-state { margin-left: auto; color: var(--ink-muted); }
+.event-prep-split :is(.prep-private, .prep-save-state, .prep-files-head, .btn-icon) svg { width: 14px; height: 14px; }
+.event-prep-split .prep-fields { display: flex; flex-direction: column; gap: 14px; flex: 1 0 auto; }
+.event-prep-split .prep-field { flex: 1 0 auto; gap: 6px; font-size: 13px; }
+.event-prep-split .prep-field-hint { font-size: 12px; font-weight: 400; color: var(--ink-muted); }
+.event-prep-split .prep-field textarea.input {
+  flex: 1 0 120px; height: auto; min-height: 0; resize: none; overflow: auto; overflow-wrap: anywhere;
+  background: var(--surface); padding: 10px 12px; font-size: 14px; line-height: 1.75;
+}
+.event-prep-split .prep-field + .prep-field textarea.input { flex-basis: 96px; }
+.event-prep-split .prep-field textarea:focus-visible { outline: 2px solid var(--spk-2-bg); border-color: var(--spk-2-ink); }
+.event-prep-split .prep-files { padding: 0; border: 0; gap: 7px; grid-template-columns: minmax(0, 1fr); }
+.event-prep-split .prep-files.over { outline: 1px dashed var(--mint-ink); outline-offset: 4px; }
+.event-prep-split .prep-file-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.event-prep-split .prep-files-head .btn { height: 30px; padding: 0 10px; gap: 5px; border-radius: 8px; font-size: 12px; font-weight: 500; }
+.event-prep-split .prep-file-list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.event-prep-split .prep-file {
+  min-height: 46px; padding: 7px 9px 7px 12px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-md); font-size: 13px;
+}
+.event-prep-split .prep-file-kind { min-width: 0; padding: 0; display: flex; background: none; }
+.event-prep-split .prep-file-name { font-weight: 500; text-decoration: none; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.event-prep-split .prep-file-name:hover { text-decoration: underline; }
+.event-prep-split .prep-file-ai { gap: 6px; color: var(--ink); }
+.event-prep-split .prep-file-ai input { margin: 0; width: 15px; height: 15px; accent-color: var(--spk-2-ink); }
+.event-prep-split .prep-file .btn-icon { flex: none; width: 24px; height: 28px; border: 0; color: var(--ink-muted); }
+.event-prep-split .event-prep-actions { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
 @media (max-width: 520px) {
   .cal-panel:not(.cal-panel-prep) { padding: 10px; gap: 9px; }
   .cal-section { padding: 10px; }

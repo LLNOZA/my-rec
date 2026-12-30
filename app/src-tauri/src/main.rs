@@ -742,7 +742,7 @@ fn set_hidden_calendars(core: State<'_, Arc<Core>>, ids: Vec<String>) -> R<Vec<S
 /// 17.37 予定の議題・前提と資料（keys の順に探す。ログインしていればサーバー）
 #[tauri::command]
 async fn event_prep(core: State<'_, Arc<Core>>, keys: Vec<String>, event_id: String) -> R<Value> {
-    Ok(core.inner().event_prep(&keys, &event_id).await)
+    core.inner().editable_event_prep(&keys, &event_id).await.map_err(e)
 }
 #[tauri::command]
 async fn set_event_prep(core: State<'_, Arc<Core>>, key: String, event_id: String, prep: Value, start: Option<String>) -> R<Value> {

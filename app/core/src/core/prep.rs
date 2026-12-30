@@ -4,6 +4,7 @@
 //! data_dir/preps.json は、ログインしていないとき・前に書いた分を読むための控え。
 //! その予定から会議を始めたら、会議の追加情報 prep（agenda・premises・files）に写す（そこから AI が読む）。
 use super::*;
+use anyhow::ensure;
 
 const FILE: &str = "preps.json";
 /// 予定の開始から、これだけ過ぎた下書きは消す
@@ -65,18 +66,30 @@ impl Core {
         }
     }
 
-    /// 17.37 予定の議題・前提と資料。ログインしていればサーバー、なければ（サーバーにまだなければ）この Mac の控え
-    pub async fn event_prep(self: &Arc<Self>, keys: &[String], event_id: &str) -> Value {
-        if let Ok(c) = self.bot_client() {
-            match c.event_prep(keys).await {
-                Ok(v) if !v["updatedAt"].is_null() => return v,
-                Ok(_) => {}
-                Err(e) => crate::alog!("event prep: {e:#}"),
-            }
-        }
+    fn local_prep_with_files(&self, event_id: &str) -> Value {
         let mut v = self.local_event_prep(event_id);
         v["files"] = json!([]);
         v
+    }
+
+    /// 編集画面では、通信失敗を「議題なし」と扱って古い控えで上書きしない。
+    pub async fn editable_event_prep(&self, keys: &[String], event_id: &str) -> Result<Value> {
+        if let Ok(c) = self.bot_client() {
+            let v = c.event_prep(keys).await.map_err(|_| anyhow!("議題・前提を読み込めませんでした"))?;
+            ensure!(v["agenda"].is_string() && v["premises"].is_string() && v.get("updatedAt").is_some(), "議題・前提の応答を確認できませんでした");
+            if !v["updatedAt"].is_null() {
+                return Ok(v);
+            }
+        } else {
+            let s = self.settings.read().unwrap();
+            ensure!(!s.server_token_set && s.account_email.is_empty(), "ログイン状態を確認してから、もう一度お試しください");
+        }
+        Ok(self.local_prep_with_files(event_id))
+    }
+
+    /// 17.37 予定から会議を開始する際は、通信できなくても Mac の控えで続行する。
+    pub async fn event_prep(&self, keys: &[String], event_id: &str) -> Value {
+        self.editable_event_prep(keys, event_id).await.unwrap_or_else(|_| self.local_prep_with_files(event_id))
     }
 
     /// 17.37 予定の議題・前提を書く：この Mac の控えと、ログインしていればサーバーに
@@ -86,9 +99,7 @@ impl Core {
             let p = clean_prep(prep);
             return c.put_event_prep(key, &json!({"agenda": p["agenda"], "premises": p["premises"], "start": start})).await;
         }
-        let mut v = self.local_event_prep(event_id);
-        v["files"] = json!([]);
-        Ok(v)
+        Ok(self.local_prep_with_files(event_id))
     }
 
     fn prep_client(&self) -> Result<crate::bot::BotClient> {
@@ -164,6 +175,21 @@ pub fn ai_prep_files(extra: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn editor_distinguishes_unreachable_server_from_local_only() {
+        let d = tempfile::tempdir().unwrap();
+        let c = crate::core::meeting_start_tests::isolated_core(d.path(), Arc::new(crate::events::RecordingSink::default()));
+        let keys = ["id:sample".to_owned()];
+        c.set_local_event_prep("sample", &json!({"agenda": "控え"}), None).unwrap();
+        assert_eq!(c.editable_event_prep(&keys, "sample").await.unwrap()["agenda"], "控え");
+        c.settings.write().unwrap().server_token_set = true;
+        assert!(c.editable_event_prep(&keys, "sample").await.is_err());
+        // URL の解析で失敗させる。外部への通信は発生しない。
+        *c.bot.write().unwrap() = Some(BotClient::new("invalid", "test"));
+        assert!(c.editable_event_prep(&keys, "sample").await.is_err());
+        assert_eq!(c.event_prep(&keys, "sample").await["agenda"], "控え");
+    }
 
     #[test]
     fn keys_and_minutes() {
