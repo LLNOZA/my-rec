@@ -1,17 +1,20 @@
 import { meetingStart } from "../meetingStart";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasAny, matchRanges, norm, terms } from "../searchText";
 import { api, errorMessage, isWeb, on } from "../api";
 import { canShareTab } from "../capture/capture";
 import { getRecMode, setRecMode, type RecMode } from "../recmode";
 import type { EngineId, MeetingSummary } from "../types";
 import { fmtShort } from "../format";
-import { openMeeting } from "../router";
-import { Sparkle } from "../components/Sparkle";
+import { navigate, useMeetingModal } from "../router";
+import { Icon } from "../components/Icon";
+import { AudioCheck } from "../components/AudioCheck";
+import { MeetingControls, MeetingDialog, type MeetingPanel } from "./MeetingControls";
+import { MeetingScreen } from "./MeetingScreen";
+import "./meeting-home.css";
 import { ImportDialog } from "../components/ImportDialog";
 import { TodayEvents } from "../components/TodayEvents";
 import { useConsent } from "../components/Consent";
-import { Pop } from "../components/usePopup";
 
 /** 一覧に出す項目（日時・会議名はいつも出す）。選んだものはこの端末に覚える */
 type Col = "people" | "summary" | "badges" | "duration";
@@ -31,39 +34,6 @@ function loadCols(): Col[] {
     /* 読めなければ既定 */
   }
   return COLS_DEFAULT;
-}
-
-/** 一覧の「表示する項目」 */
-function ColumnMenu({ cols, setCols }: { cols: Col[]; setCols: (c: Col[]) => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const f = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("mousedown", f);
-    return () => document.removeEventListener("mousedown", f);
-  }, [open]);
-  return (
-    <div className="more-menu col-menu" ref={ref}>
-      <button type="button" className="btn btn-sm" aria-expanded={open} onClick={() => setOpen((o) => !o)} title="一覧に出す項目を選ぶ">
-        表示する項目
-      </button>
-      {open && (
-        <Pop className="more-pop" role="group" aria-label="一覧に出す項目" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
-          <p className="muted small" style={{ margin: "4px 10px 2px" }}>日時と会議名はいつも出ます</p>
-          {COLS.map(([c, label]) => (
-            <label key={c} className="col-opt">
-              <input type="checkbox" checked={cols.includes(c)} onChange={(e) => setCols(e.target.checked ? COLS.map(([x]) => x).filter((x) => x === c || cols.includes(x)) : cols.filter((x) => x !== c))} />
-              {label}
-            </label>
-          ))}
-          <button type="button" onClick={() => setCols(COLS_DEFAULT)}>
-            元に戻す
-          </button>
-        </Pop>
-      )}
-    </div>
-  );
 }
 
 /** find_meeting_url の reason を短い文にする（reason の値は CONTRACTS で未定義なので緩く判定） */
@@ -130,23 +100,14 @@ function dateGroup(iso: string): string {
   return d.getFullYear() === new Date().getFullYear() ? `${d.getMonth() + 1}月` : `${d.getFullYear()}年${d.getMonth() + 1}月`;
 }
 
-function PeopleIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" className="history-icon">
-      <circle cx="6" cy="5.5" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M1.5 13.5c.6-2.4 2.3-3.6 4.5-3.6s3.9 1.2 4.5 3.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      <path d="M10.8 3.3a2.3 2.3 0 0 1 0 4.4M12.2 9.9c1.2.5 2 1.6 2.3 3.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 interface Props {
+  meetingId?: string;
   /** navigate 事件で focus が来たときに変わる値。null なら何もしない */
   focusUrl?: number | null;
   onFocused?: () => void;
 }
 
-export function Home({ focusUrl = null, onFocused }: Props) {
+export function Home({ meetingId, focusUrl = null, onFocused }: Props) {
   const [title, setTitle] = useState("");
   const [recMode, setRecModeState] = useState<RecMode>(getRecMode);
   const tabOk = isWeb && canShareTab();
@@ -171,7 +132,9 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     }
   })();
   const [query, setQuery] = useState("");
-  const [importing, setImporting] = useState(false);
+  const [panel, setPanel] = useState<MeetingPanel | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [resultQuery, setResultQuery] = useState("");
   const [list, setList] = useState<MeetingSummary[] | null>(null);
   // 一覧は最初の10件だけ出し、「もっと見る」で20件ずつ足す。検索の言葉を変えたら戻す
   const [limit, setLimit] = useState(10);
@@ -187,13 +150,18 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     }
   };
   const show = (c: Col) => cols.includes(c);
-  useEffect(() => setLimit(10), [query, kind, person]);
+  const historyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setLimit(10);
+    if (historyRef.current) historyRef.current.scrollTop = 0;
+  }, [query, kind, person]);
   // 参加者の選択肢：一覧に出てくる人を、出てくる回数の多い順に
   const peopleOptions = useMemo(() => {
     const n = new Map<string, number>();
     for (const m of list ?? []) for (const p of new Set((m.people ?? "").split("、").filter(Boolean))) n.set(p, (n.get(p) ?? 0) + 1);
-    if (person && !n.has(person)) n.set(person, 0);
-    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja")).slice(0, 50);
+    const options = [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja")).slice(0, 50);
+    if (person && !options.some(([name]) => name === person)) options.push([person, n.get(person) ?? 0]);
+    return options;
   }, [list, person]);
   const filtered = useMemo(
     () =>
@@ -207,11 +175,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (isWeb) {
-      setCalendarEnabled(false);
-      return on("meeting_changed", () => setTick((t) => t + 1));
-    }
-    api.getSettings().then(
+    if (!isWeb) api.getSettings().then(
       (s) => {
         setLoggedIn(!!s.serverUrl && s.serverTokenSet);
         setEngine(s.defaultEngine);
@@ -220,16 +184,26 @@ export function Home({ focusUrl = null, onFocused }: Props) {
       },
       () => setCalendarEnabled(false),
     );
-    return on("meeting_changed", () => setTick((t) => t + 1));
   }, []);
+  const [liveStatus, setLiveStatus] = useState<{ id: string; live: boolean } | null>(null);
+  const onLiveChange = useCallback((id: string, live: boolean) => setLiveStatus({ id, live }), []);
+  const live = !!meetingId && (liveStatus?.id === meetingId
+    ? liveStatus.live
+    : !!list?.some((m) => m.id === meetingId && m.status === "active"));
+  useEffect(() => {
+    // 記録中は履歴を隠す。字幕が届くたびに一覧を読み直さない。
+    if (live) return;
+    return on("meeting_changed", () => setTick((t) => t + 1));
+  }, [live]);
 
   useEffect(() => {
+    if (live) return;
     let alive = true;
     const t = window.setTimeout(
       () => {
         api.listMeetings(query.trim() || undefined).then(
-          (l) => alive && setList(l),
-          (e) => alive && setError(errorMessage(e)),
+          (l) => { if (alive) { setList(l); setResultQuery(query); setListError(null); } },
+          (e) => alive && setListError(errorMessage(e)),
         );
       },
       query ? 200 : 0,
@@ -238,16 +212,13 @@ export function Home({ focusUrl = null, onFocused }: Props) {
       alive = false;
       clearTimeout(t);
     };
-  }, [query, tick]);
+  }, [query, tick, live]);
 
-  // ショートカット（⌃⌥B）や通知から来たとき、会議URL欄へ
+  // 通知やショートカットからも、入力できる状態で録音ボットのURL欄を開く。
   useEffect(() => {
     if (focusUrl == null) return;
-    const el = urlRef.current;
-    if (el) {
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      el.focus({ preventScroll: true });
-    }
+    setPanel("bot");
+    urlRef.current?.focus();
     onFocused?.();
   }, [focusUrl, onFocused]);
 
@@ -260,7 +231,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
         setUrl(r.url);
         setUrlError(null);
         const t = titleFromTab(r.title);
-        if (t && !title.trim()) setTitle(t);
+        if (t) setTitle((name) => name.trim() ? name : t);
         setFindMsg({ ok: true, text: `${browser || "ブラウザ"}のタブから取得しました` });
       } else {
         setFindMsg({ ok: false, text: findFailMessage(r.reason, browser) });
@@ -276,7 +247,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     setBusy("tr");
     setError(null);
     try {
-      await meetingStart.run(async () => {
+      const started = await meetingStart.run(async () => {
         const local = await api.webLiveMeeting();
         if (local) return { id: local };
         if (!(await askConsent())) return null;
@@ -284,6 +255,7 @@ export function Home({ focusUrl = null, onFocused }: Props) {
         await api.startTranscription(m.id, isWeb ? "openai" : engine);
         return m;
       });
+      if (started) { setTitle(""); setUrl(""); setFindMsg(null); setPanel(null); }
     } catch (e) {
       setError(`文字起こしを開始できませんでした：${errorMessage(e)}`);
     } finally {
@@ -301,11 +273,12 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     setBusy("bot");
     setError(null);
     try {
-      await meetingStart.run(async () => {
+      const started = await meetingStart.run(async () => {
         const m = await api.createMeeting(title.trim(), url.trim());
         await api.callBot(m.id, url.trim());
         return m;
       });
+      if (started) { setTitle(""); setUrl(""); setFindMsg(null); setPanel(null); }
     } catch (e) {
       setError(`録音ボットを呼べませんでした：${errorMessage(e)}`);
     } finally {
@@ -313,288 +286,311 @@ export function Home({ focusUrl = null, onFocused }: Props) {
     }
   };
 
+  const workspace = useRef<HTMLDivElement>(null);
+  const modal = useMeetingModal();
+  const [narrow, setNarrow] = useState(false);
+  const [folded, setFolded] = useState(false);
+  const [mobileList, setMobileList] = useState(!meetingId);
+  const historyOpen = !live && (narrow ? mobileList : !folded);
+  useLayoutEffect(() => {
+    const box = workspace.current!;
+    const resize = () => setNarrow(box.clientWidth <= 710);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    setMobileList(!meetingId);
+    if (!meetingId) setFolded(false);
+  }, [meetingId]);
+  useEffect(() => {
+    if (live || modal) setPanel(null);
+  }, [live, modal]);
+
+  // 初回は直近の終了済み会議。会議中の項目は自動で開かず、利用者が選んだ時だけ全幅にする。
+  const filtering = !!query || kind !== "all" || !!person;
+  const [autoId, setAutoId] = useState<string>();
+  const matched = filtered?.find((m) => m.id === autoId && m.status !== "active");
+  const preferred = matched ?? filtered?.find((m) => m.status === "ended") ?? filtered?.find((m) => m.status === "interrupted");
+  const selected = meetingId ?? preferred?.id;
+  useEffect(() => {
+    if (!meetingId && preferred) setAutoId(preferred.id);
+  }, [meetingId, preferred]);
+  // 外から来た会議のURLは検索結果に含まれなくても優先する。
+  const filteringFrom = useRef<string>();
+  const changeFilter = () => { filteringFrom.current = meetingId; };
+  useEffect(() => {
+    if (!filtered || query !== resultQuery || !filteringFrom.current) return;
+    if (filteringFrom.current === meetingId && !filtered.some((m) => m.id === meetingId)) navigate({ name: "home" });
+    filteringFrom.current = undefined;
+  }, [filtered, query, resultQuery, meetingId]);
+  const reset = () => { setKind("all"); setPerson(""); setQuery(""); };
+  const choose = (id: string) => {
+    filteringFrom.current = undefined;
+    navigate({ name: "meeting", id });
+    if (narrow) {
+      setMobileList(false);
+      document.querySelector<HTMLButtonElement>("#meeting-history-toggle button")?.focus({ preventScroll: true });
+    }
+  };
+  // 追加読み込みや同期で閲覧位置を戻さない。選択が変わったときだけ対象の行へ移る。
+  const revealed = useRef<string>();
+  const focusRow = useRef(false);
+  useLayoutEffect(() => {
+    if (!historyOpen || !selected || !filtered || revealed.current === selected) return;
+    const index = filtered.findIndex((m) => m.id === selected);
+    if (index < 0) return;
+    if (index >= limit) {
+      setLimit(10 + 20 * Math.ceil((index - 9) / 20));
+      return;
+    }
+    const row = historyRef.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    row?.scrollIntoView({ block: "nearest" });
+    if (focusRow.current) row?.focus({ preventScroll: true });
+    focusRow.current = false;
+    revealed.current = selected;
+  }, [selected, historyOpen, limit, filtered]);
+  useEffect(() => {
+    if (live || modal || panel || !filtered?.length) return;
+    const move = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return;
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest("input, textarea, select, video, [role=menu], [role=slider], [role=separator]") ||
+          document.querySelector("dialog[open], .mm-backdrop, .menu")) return;
+      const index = filtered.findIndex((m) => m.id === selected);
+      const row = filtered[index + (e.key === "ArrowUp" ? -1 : 1)];
+      if (!row) return;
+      e.preventDefault();
+      focusRow.current = !narrow && row.status !== "active" && !!target?.closest(".mh-entries");
+      navigate({ name: "meeting", id: row.id });
+    };
+    window.addEventListener("keydown", move);
+    return () => window.removeEventListener("keydown", move);
+  }, [live, modal, panel, filtered, selected, narrow]);
+
+  const close = () => setPanel(null);
+  const open = (name: MeetingPanel) => { setError(null); setPanel(name); };
+  const startHint = [
+    title.trim() || "文字起こしを開始",
+    isWeb ? (tabOk && recMode === "online" ? "オンライン会議" : "対面（マイクだけ）")
+      : engine === "openai" ? "OpenAI" : "Mac 内蔵",
+  ].join(" ・ ");
+  const q = query.trim();
   return (
-    <div className="page">
-      <div className="home-head">
-        <h1 className="h1">会議</h1>
-        <span className="muted">{new Date().toLocaleDateString("ja-JP", { month: "long", day: "numeric", weekday: "short" })}</span>
-      </div>
-
-      {!isWeb && loggedIn === false && (
-        <div className="card first-check" role="note">
-          <span>
-            <b>サーバーにログインすると、同期と録音ボットが使えます。</b>
-            <span className="muted small">ログインしなくても、Mac 内蔵での文字起こしはできます。</span>
-          </span>
-          <a className="btn btn-md" href="#/settings">
-            ログインへ
-          </a>
+    <>
+      {!live && <MeetingControls historyOpen={historyOpen} toggle={() => narrow ? setMobileList(!mobileList) : setFolded(!folded)}
+        open={open} start={() => void startTranscription()} busy={busy} startHint={startHint} />}
+      {error && !panel && (
+        <div className="mh-line mh-alert" role="alert">
+          <span>{error}</span>
+          <button type="button" className="mm-btn mm-sm" onClick={() => setError(null)} aria-label="閉じる"><Icon name="x" /></button>
         </div>
       )}
-      {!audioChecked && (
-        <div className="card first-check" role="note">
-          <span>
-            <b>はじめに音声の確認をしましょう。</b>
-            <span className="muted small">{isWeb && !tabOk ? "マイクの許可と、声が入るかを確かめられます（1分ほど）。" : "マイクの許可と、自分の声・ブラウザの音が入るかを確かめられます（1分ほど）。"}</span>
-          </span>
-          <a className="btn btn-md" href="#/settings">
-            音声の確認へ
-          </a>
-        </div>
-      )}
-
-      <div className="start-grid">
-        <section className="card start-card" aria-labelledby="rec-h">
-          <h2 id="rec-h" className="h2">
-            今すぐ記録
-          </h2>
-          <label className="field">
-            会議名（任意）
-            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例：週次定例" />
-          </label>
-          {tabOk && (
-            <div className="seg" role="radiogroup" aria-label="録り方">
-              {(
-                [
-                  ["online", "オンライン会議"],
-                  ["inperson", "対面（マイクだけ）"],
-                ] as const
-              ).map(([v, label]) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="radio"
-                  aria-checked={recMode === v}
-                  className={`seg-item${recMode === v ? " on" : ""}`}
-                  onClick={() => {
-                    setRecMode(v);
-                    setRecModeState(v);
-                  }}
-                >
-                  {label}
-                </button>
+      <div className="mh-workspace" ref={workspace}>
+        <aside className="mh-history" aria-labelledby="hist-h" id="mh-history" hidden={!historyOpen}>
+          <div className="mh-filters">
+            <div className="mh-line mh-heading">
+              <h2 id="hist-h">会議履歴</h2>
+              <span aria-live="polite">{filtered && `${filtered.length}件`}</span>
+              <button type="button" className="mm-btn mm-sm mm-ghost" onClick={() => open("fields")} aria-haspopup="dialog">
+                <Icon name="sliders" />表示する項目
+              </button>
+            </div>
+            <label className="mh-search">
+              <Icon name="search" />
+              <input type="search" className="mm-input" aria-label="会議名・参加者・発言・要約で検索"
+                placeholder="会議名・参加者・発言・要約で検索" value={query} onChange={(e) => { changeFilter(); setQuery(e.target.value); }} />
+            </label>
+            <div className="mm-segment mh-kinds" role="group" aria-label="記録の種類で絞り込む">
+              {KINDS.map(([k, label]) => (
+                <button key={k} type="button" aria-pressed={kind === k} onClick={() => { changeFilter(); setKind(k); }}>{label}</button>
               ))}
             </div>
-          )}
-          <button type="button" className="btn btn-primary start-main" onClick={() => void startTranscription()} disabled={busy !== null}>
-            <Sparkle />
-            {busy === "tr" ? "開始しています…" : "文字起こしを開始"}
-          </button>
-          <p className="hint" style={{ margin: 0 }}>
-            {isWeb ? (
-              recMode === "online" && tabOk ? (
-                <>OpenAI で文字にします。開始すると会議のタブを選ぶ画面が出るので、「タブの音声も共有する」をオンにしてください（Chrome・Edge）。</>
-              ) : (
-                <>この端末のマイクで録って、OpenAI で文字にします。録音中は画面をつけたまま、このページを開いておいてください。止めると音声も保存します。</>
-              )
-            ) : (
-              <>
-                自分のマイクとブラウザの音を分けて、{engine === "openai" ? "OpenAI" : "Mac 内蔵（無料）"}で文字にします。<a href="#/settings">設定</a>で変えられます。
-              </>
-            )}
-          </p>
-        </section>
-
-        <section className="card start-card" aria-labelledby="bot-h">
-          <h2 id="bot-h" className="h2">
-            録音ボットを呼ぶ
-          </h2>
-          <div className="field">
-            <label htmlFor="url-in">会議URL</label>
-            <div className="url-row">
-              <input
-                id="url-in"
-                ref={urlRef}
-                className="input mono"
-                type="url"
-                inputMode="url"
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  setUrlError(null);
-                  setFindMsg(null);
-                }}
-                placeholder="https://meet.google.com/…"
-                aria-invalid={!!urlError}
-                aria-describedby={urlError ? "url-err" : findMsg ? "url-find" : undefined}
-              />
-              {!isWeb && (
-                <button type="button" className="btn btn-md" onClick={findUrl} disabled={finding}>
-                  {finding ? "探しています…" : "ブラウザから取得"}
-                </button>
+            <div className="mh-line mh-filter-extras">
+              {(peopleOptions.length > 0 || person) && (
+                <select className="mm-input" aria-label="参加者で絞り込む" value={person}
+                  onChange={(e) => { changeFilter(); setPerson(e.target.value); }}>
+                  <option value="">参加者：すべて</option>
+                  {peopleOptions.map(([name, n]) => <option key={name} value={name}>{name}（{n}件）</option>)}
+                </select>
               )}
+              {filtering && <button type="button" className="mm-btn mm-sm" aria-label="絞り込みを解除" onClick={reset}>解除</button>}
+              {!isWeb && <button type="button" className="mm-btn mm-sm mm-ghost" onClick={() => open("today")} aria-haspopup="dialog">
+                <Icon name="calendar" />今日の予定
+              </button>}
             </div>
-            {urlError && (
-              <span id="url-err" className="error-text">
-                {urlError}
-              </span>
-            )}
-            {!urlError && findMsg && (
-              <span id="url-find" className={findMsg.ok ? "hint" : "error-text"} role="status">
-                {findMsg.text}
-              </span>
-            )}
           </div>
-          <button type="button" className="btn btn-secondary start-main" onClick={callBot} disabled={busy !== null}>
-            {busy === "bot" ? "呼んでいます…" : "録音ボットを呼ぶ"}
-          </button>
-          <p className="hint" style={{ margin: 0 }}>
-            ボットが参加者として会議に入り、録音だけします。会議名は「今すぐ記録」の欄に入れた名前を使います。
-          </p>
-        </section>
-      </div>
-      {error && (
-        <p className="error-text" role="alert" style={{ margin: 0 }}>
-          {error}
-        </p>
-      )}
-      {consentDialog}
-
-      {!isWeb && <TodayEvents enabled={calendarEnabled} />}
-
-      <section aria-labelledby="hist-h" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div className="history-head">
-          <h2 id="hist-h" className="h2">
-            履歴
-          </h2>
-          <input
-            className="input"
-            type="search"
-            aria-label="会議名・参加者・発言・要約で検索"
-            placeholder="会議名・参加者・発言・要約で検索"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <button type="button" className="btn btn-md" onClick={() => setImporting(true)}>
-            取り込む
-          </button>
-        </div>
-        {importing && <ImportDialog onClose={() => setImporting(false)} />}
-        <div className="history-filters">
-          <div className="seg" role="group" aria-label="記録の種類で絞り込む">
-            {KINDS.map(([k, label]) => (
-              <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          {peopleOptions.length > 0 && (
-            <label className="history-person">
-              <span className="sr-only">参加者で絞り込む</span>
-              <select className="select" value={person} onChange={(e) => setPerson(e.target.value)}>
-                <option value="">参加者：すべて</option>
-                {peopleOptions.map(([name, n]) => (
-                  <option key={name} value={name}>
-                    {name}（{n}件）
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {(kind !== "all" || person || query) && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setKind("all");
-                setPerson("");
-                setQuery("");
-              }}
-            >
-              絞り込みを解除
-            </button>
-          )}
-          {filtered && (kind !== "all" || person || query) && <span className="muted small" aria-live="polite">{filtered.length}件</span>}
-          <span style={{ flex: 1 }} />
-          <ColumnMenu cols={cols} setCols={setCols} />
-        </div>
-        <div className="card">
-          {filtered === null ? (
-            <p className="empty">読み込んでいます…</p>
-          ) : filtered.length === 0 ? (
-            <p className="empty">{query ? `「${query}」に一致する会議はありません。` : kind !== "all" || person ? "条件に合う会議はありません。" : "まだ会議はありません。"}</p>
-          ) : (
-            <ul className={`history${show("duration") ? "" : " no-dur"}`}>
-              {filtered.slice(0, limit).map((m, i, arr) => {
-                const g = dateGroup(m.startedAt);
-                const showHead = i === 0 || dateGroup(arr[i - 1].startedAt) !== g;
-                const q = query.trim();
-                const names = (m.people ?? "").split("、").filter(Boolean);
-                const emailHit = q && !names.some((n) => hasText(n, q)) ? (m.emails ?? "").split("、").find((e) => hasText(e, q)) : undefined;
-                // 見えている所（会議名・参加者・メール・要約の抜粋）にない言葉があれば、発言・メモ・要約で一致した
-                const seen = norm([m.title, ...names, m.emails ?? "", show("summary") ? (m.summaryText ?? "") : ""].join("\n"));
-                const textHit = !!q && terms(q).some((t) => !seen.includes(t));
-                return (
-                  <Fragment key={m.id}>
-                    {showHead && (
-                      <li className="history-group" aria-hidden="true">
-                        {g}
-                      </li>
-                    )}
-                    <li>
-                      <button type="button" className="history-row" onClick={() => openMeeting(m.id, filtered.map((x) => x.id))}>
-                        <span className="mono muted when" style={{ fontSize: 13 }}>
-                          {fmtShort(m.startedAt)}
-                        </span>
-                        <span className="history-main">
-                          <span className="history-title">
-                            <Hl text={m.title} q={q} />
-                          </span>
-                          {((show("people") && names.length > 0) || emailHit || textHit) && (
-                            <span className="history-people">
-                              {show("people") && names.length > 0 && (
-                                <span className="history-names" title={names.join("、")}>
-                                  <PeopleIcon />
-                                  {orderPeople(names, q, person)
-                                    .slice(0, 3)
-                                    .map((n, j) => (
-                                      <Fragment key={n}>
-                                        {j > 0 && "、"}
-                                        <Hl text={n} q={q || person} />
-                                      </Fragment>
-                                    ))}
-                                  {names.length > 3 && <span className="muted">　ほか{names.length - 3}名</span>}
-                                </span>
-                              )}
-                              {emailHit && (
-                                <span className="history-hit">
-                                  <Hl text={emailHit} q={q} />
-                                </span>
-                              )}
-                              {textHit && <span className="history-hit">発言・メモ・要約に一致</span>}
-                            </span>
-                          )}
-                          {show("summary") && m.summaryText && (
-                            <span className="history-summary">
-                              <Hl text={m.summaryText} q={q} />
-                            </span>
-                          )}
-                        </span>
-                        <span className="history-badges">
-                          {/* 会議中・中断はいつも出す */}
+          <div className="mh-scroller" ref={historyRef}>
+            {!audioChecked && (
+              <div className="mh-check" role="note">
+                <b>はじめに音声の確認をしましょう</b>
+                <span>{isWeb && !tabOk ? "マイクの許可と声の入り方を確認できます。" : "マイクの許可と自分の声・ブラウザの音を確認できます。"}</span>
+                <button className="mm-btn mm-secondary mm-sm" type="button" onClick={() => open("mic")}>音声の確認へ</button>
+              </div>
+            )}
+            {!isWeb && loggedIn === false && (
+              <div className="mh-check" role="note">
+                <span>Mac 内蔵の文字起こしを使えます。同期と録音ボットにはサーバーへのログインが必要です。</span>
+                <a className="mm-btn mm-secondary mm-sm" href="#/settings">ログインへ</a>
+              </div>
+            )}
+            {listError && <p className="mm-status mm-error" role="alert">
+              {listError} <button type="button" className="mm-btn mm-sm" onClick={() => setTick((t) => t + 1)}>再読み込み</button>
+            </p>}
+            {!filtered ? !listError && <p className="empty">読み込んでいます…</p> : filtered.length === 0 ? (
+              <p className="empty">{query ? `「${query}」に一致する会議はありません。` : filtering ? "条件に合う会議はありません。" : "まだ会議はありません。"}</p>
+            ) : (
+              <ul className="mh-entries">
+                {filtered.slice(0, limit).map((m, i, arr) => {
+                  const group = dateGroup(m.startedAt);
+                  const names = (m.people ?? "").split("、").filter(Boolean);
+                  const emailHit = q && !names.some((n) => hasText(n, q)) ? (m.emails ?? "").split("、").find((e) => hasText(e, q)) : undefined;
+                  const seen = norm([m.title, ...names, m.emails ?? "", show("summary") ? (m.summaryText ?? "") : ""].join("\n"));
+                  const textHit = !!q && terms(q).some((t) => !seen.includes(t));
+                  const tags = show("badges") ? [m.hasTranscript && "字幕", m.hasRecording && "録音", m.hasVideo && "録画",
+                    !!m.captureCount && `画像 ${m.captureCount}`, m.hasSummary && "要約"].filter(Boolean).join("・") : "";
+                  return (
+                    <li key={m.id}>
+                      {(i === 0 || dateGroup(arr[i - 1].startedAt) !== group) && <h3>{group}</h3>}
+                      <button type="button" className="mm-item" aria-pressed={m.id === selected} onClick={() => choose(m.id)}>
+                        <small>
+                          <span>{fmtShort(m.startedAt)}{show("duration") && m.durationMin != null ? ` · ${m.durationMin}分` : ""}</span>
+                          {tags && <span>{tags}</span>}
+                        </small>
+                        <strong>
                           {m.status === "active" && <span className="badge badge-live">会議中</span>}
                           {m.status === "interrupted" && <span className="badge badge-err">中断</span>}
-                          {show("badges") && m.hasTranscript && <span className="badge badge-tag">字幕</span>}
-                          {show("badges") && m.hasVideo && <span className="badge badge-tag">録画</span>}
-                          {show("badges") && m.hasRecording && <span className="badge badge-tag">録音</span>}
-                          {show("badges") && !!m.captureCount && <span className="badge badge-tag">画像 {m.captureCount}</span>}
-                          {show("badges") && m.hasSummary && <span className="badge badge-tag">要約</span>}
-                        </span>
-                        <span className="history-dur">{show("duration") && m.durationMin != null ? `${m.durationMin}分` : ""}</span>
+                          <Hl text={m.title} q={q} />
+                        </strong>
+                        {show("people") && names.length > 0 && (
+                          <span title={names.join("、")}>
+                            {orderPeople(names, q, person).slice(0, 3).map((n, j) => (
+                              <Fragment key={n}>{j > 0 && "、"}<Hl text={n} q={q || person} /></Fragment>
+                            ))}
+                            {names.length > 3 && `　ほか${names.length - 3}名`}
+                          </span>
+                        )}
+                        {show("summary") && m.summaryText && <span className="mh-summary"><Hl text={m.summaryText} q={q} /></span>}
+                        {emailHit && <span><Hl text={emailHit} q={q} /></span>}
+                        {textHit && <span className="mh-hit">発言・メモ・要約に一致</span>}
                       </button>
                     </li>
-                  </Fragment>
-                );
-              })}
-            </ul>
-          )}
-          {filtered && filtered.length > limit && (
-            <button type="button" className="history-more" onClick={() => setLimit((n) => n + 20)}>
-              もっと見る（残り {filtered.length - limit} 件）
-            </button>
+                  );
+                })}
+              </ul>
+            )}
+            {filtered && filtered.length > limit && (
+              <button type="button" className="mm-btn mm-ghost mh-more" onClick={() => setLimit((n) => n + 20)}>
+                もっと見る（残り {filtered.length - limit} 件）
+              </button>
+            )}
+          </div>
+        </aside>
+        <div className="mh-content main-fill" hidden={narrow && historyOpen}>
+          {selected ? !modal && <MeetingScreen key={selected} id={selected} onLiveChange={onLiveChange} /> : (
+            <div className="mh-empty">
+              {listError ? <p role="alert">{listError}</p>
+               : !filtered ? <p>読み込んでいます…</p>
+               : filtered.length > 0 ? <>
+                 <p>進行中の会議があります</p>
+                 <button className="mm-btn mm-secondary" type="button" onClick={() => choose(filtered[0].id)}>会議に戻る</button>
+               </> : filtering ? <>
+                 <p>条件に合う会議はありません。</p>
+                 <button type="button" className="mm-btn mm-secondary" onClick={reset}>絞り込みを解除</button>
+               </> : <>
+                 <Icon name="audio-lines" size={28} />
+                 <h2>最初の会議を記録しましょう</h2>
+                 <p>録音や文字起こしのファイルも取り込めます。</p>
+                 <button type="button" className="mm-btn mm-secondary" onClick={() => open("record")}>会議名・録り方を指定</button>
+               </>}
+            </div>
           )}
         </div>
-      </section>
-    </div>
+      </div>
+      {panel === "fields" && (
+        <MeetingDialog title="履歴に表示する項目" close={close}>
+          <p className="mm-status">日時と会議名はいつも表示します。</p>
+          <div>
+            {COLS.map(([c, label]) => (
+              <label key={c} className="mm-check">
+                <input type="checkbox" checked={show(c)} onChange={(e) => setCols(e.target.checked
+                  ? COLS.map(([x]) => x).filter((x) => x === c || show(x))
+                  : cols.filter((x) => x !== c))} />
+                {label}
+              </label>
+            ))}
+          </div>
+          <footer>
+            <button type="button" className="mm-btn mm-ghost" onClick={() => setCols(COLS_DEFAULT)}>元に戻す</button>
+            <button type="button" className="mm-btn mm-primary" onClick={close}>完了</button>
+          </footer>
+        </MeetingDialog>
+      )}
+      {panel === "import" && <ImportDialog onClose={close} />}
+      {panel === "mic" && <MeetingDialog title="音声の確認" wide close={close}><AudioCheck /></MeetingDialog>}
+      {panel === "today" && !modal && <MeetingDialog title="今日の予定" wide close={close}><TodayEvents enabled={calendarEnabled} /></MeetingDialog>}
+      {(panel === "record" || panel === "bot") && (
+        <MeetingDialog title={panel === "bot" ? "録音ボットを呼ぶ" : "今すぐ記録"} close={close}>
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && !finding) void (panel === "bot" ? callBot() : startTranscription());
+          }}>
+            <label className="mm-field">
+              会議名（任意）
+              <input className="mm-input" value={title} data-initial={panel === "record" ? "" : undefined}
+                onChange={(e) => setTitle(e.target.value)} placeholder="例：週次定例" />
+            </label>
+            {panel === "record" ? (
+              <>
+                {tabOk && <div className="mm-segment" role="group" aria-label="録り方">
+                  {([["online", "オンライン会議"], ["inperson", "対面（マイクだけ）"]] as const).map(([v, label]) => (
+                    <button key={v} type="button" aria-pressed={recMode === v} onClick={() => { setRecMode(v); setRecModeState(v); }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>}
+                <p className="mm-status">
+                  {isWeb ? recMode === "online" && tabOk
+                    ? "OpenAI で文字にします。Chrome・Edge で会議のタブを選び、「タブの音声も共有する」をオンにしてください。"
+                    : "マイクの音を OpenAI で文字にします。録音中は画面をつけたまま、このページを開いておいてください。停止すると音声も保存します。"
+                    : <>自分のマイクとブラウザの音を分けて、{engine === "openai" ? "OpenAI" : "Mac 内蔵（無料）"}で文字にします。<a href="#/settings">設定</a>で変えられます。</>}
+                </p>
+                <footer>
+                  <button type="button" className="mm-btn mm-ghost" onClick={() => open("mic")}>音声の確認へ</button>
+                  <button type="submit" className="mm-btn mm-primary" disabled={busy !== null}>{busy ? "開始しています…" : "文字起こしを開始"}</button>
+                </footer>
+              </>
+            ) : (
+              <>
+                <div className="mm-field">
+                  <label htmlFor="url-in">会議URL</label>
+                  <div className="mh-line mh-url">
+                    <input id="url-in" ref={urlRef} className="mm-input" data-initial="" type="url" inputMode="url" value={url}
+                      onChange={(e) => { setUrl(e.target.value); setUrlError(null); setFindMsg(null); }}
+                      placeholder="https://meet.google.com/…" aria-invalid={!!urlError}
+                      aria-describedby={urlError ? "url-err" : findMsg ? "url-find" : undefined} />
+                    {!isWeb && (
+                      <button type="button" className="mm-btn mm-secondary" onClick={findUrl} disabled={finding || busy !== null}>
+                        {finding ? "探しています…" : "ブラウザから取得"}
+                      </button>
+                    )}
+                  </div>
+                  {urlError && <span id="url-err" className="mm-status mm-error" role="alert">{urlError}</span>}
+                  {!urlError && findMsg && <span id="url-find" className={findMsg.ok ? "mm-status" : "mm-status mm-error"} role="status">{findMsg.text}</span>}
+                </div>
+                <p className="mm-status">ボットが参加者として会議に入り、録音だけします。会議名は「今すぐ記録」と共通です。</p>
+                <footer>
+                  <button type="submit" className="mm-btn mm-primary" disabled={busy !== null || finding}>{busy ? "呼んでいます…" : "録音ボットを呼ぶ"}</button>
+                </footer>
+              </>
+            )}
+            {error && <p className="mm-status mm-error" role="alert">{error}</p>}
+          </form>
+        </MeetingDialog>
+      )}
+      {consentDialog}
+    </>
   );
 }

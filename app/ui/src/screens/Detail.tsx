@@ -1,4 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Icon } from "../components/Icon";
 import { InlineTitle, type InlineTitleHandle } from "../components/InlineTitle";
 import { api, audioSrc, errorMessage, isTauri, isWeb, on } from "../api";
 import type { BotSession, ExportFormat, Gap, Highlight, MediaRef, MeetingDetail, MeetingExtra, Utterance } from "../types";
@@ -24,8 +25,10 @@ import { SpeakerDialog, canRemember, loadAliases, saveAlias, type SpeakerGroup }
 import { Pop } from "../components/usePopup";
 import { TermButton, useTermFixToasts } from "../components/TermFix";
 import { PrepBox } from "../components/Prep";
+import "./meeting-detail.css";
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
+const NOTE_DATE = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric", weekday: "short" });
 
 /** 録音の再生。src があれば <audio>、なければ（ダミー）時計だけで再生を真似る */
 /** companion：一緒に鳴らす 2 つ目の音（この Mac で録った「自分」と「ブラウザ音声」を重ねる） */
@@ -159,7 +162,7 @@ function scrollRowToCenter(row: HTMLElement, smooth: boolean) {
   const c = box ?? (document.scrollingElement as HTMLElement);
   const cr = box ? box.getBoundingClientRect() : { top: 0, height: window.innerHeight };
   let inset = 0;
-  c.querySelectorAll<HTMLElement>(".player-sticky, .watch-media").forEach((el) => {
+  c.querySelectorAll<HTMLElement>(".player-sticky, .watch-media, .tx-head").forEach((el) => {
     if (getComputedStyle(el).position === "sticky" && !el.contains(row)) inset = Math.max(inset, el.getBoundingClientRect().bottom - cr.top);
   });
   inset = Math.min(Math.max(0, inset), cr.height * 0.7);
@@ -175,7 +178,12 @@ function useDismiss(open: boolean, close: () => void) {
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault(); // モーダルで開いた会議ごと閉じない。
+      close();
+      ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -417,21 +425,31 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
 
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
 
-  // ---- 画面の形（17.85）：左にまとめ、右に字幕、下に再生。狭いときは「まとめ」「字幕」を切り替える ----
+  // 履歴の開閉やモーダルによって変わる、会議詳細そのものの幅で判断する。
+  const dockRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [narrow, setNarrow] = useState(false);
-  const narrowRef = useRef(narrow);
-  narrowRef.current = narrow;
+  const [layout, setLayout] = useState<"compact" | "regular" | "wide">("regular");
+  const canSplit = layout === "wide";
   useEffect(() => {
-    const el = bodyRef.current;
+    const el = dockRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setNarrow(e.contentRect.width < 860));
+    const ro = new ResizeObserver(([{ contentRect: { width } }]) => setLayout(width >= 860 ? "wide" : width < 540 ? "compact" : "regular"));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const [view, setView] = useState<"main" | "caps">("main");
+  const [view, setView] = useState<"main" | "caps" | "split">("main");
+  const split = canSplit && view === "split";
+  const splitRef = useRef(split);
+  splitRef.current = split;
+  const showCaps = split || view === "caps";
   const [askOpen, setAskOpen] = useState(false);
   const [askMounted, setAskMounted] = useState(false); // 一度開いたら残す（聞いた答え・書きかけの質問を失わない）
+  useEffect(() => {
+    // AI の下に隠れた操作へ Tab キーで移動しない。横並びなら右の字幕は操作できる。
+    const body = bodyRef.current;
+    body?.querySelector(".detail-main")?.toggleAttribute("inert", askOpen);
+    body?.querySelector(".detail-caps")?.toggleAttribute("inert", askOpen && !split);
+  }, [askOpen, split]);
   useEffect(() => {
     if (!askOpen) return;
     setAskMounted(true);
@@ -443,15 +461,17 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
     setAskOpen(false);
     askBtn.current?.focus();
   };
+  const openCaptions = () => {
+    if (!splitRef.current) {
+      setView("caps");
+      setAskOpen(false);
+    }
+  };
 
   // ---- 概要（P0）：要約・メモ・印を最上部に ----
   const highlights: Highlight[] = extra.highlights ?? [];
   const jumpTo = (ms: number) => {
-    // 狭い画面では、字幕に切り替えて「AI に聞く」も閉じる
-    if (narrowRef.current) {
-      setView("caps");
-      setAskOpen(false);
-    }
+    openCaptions();
     if (hasRecording && ms - offset >= 0) {
       setFollowPaused(false);
       player.seek((ms - offset) / 1000, true);
@@ -501,7 +521,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   }, [hasRecording]);
   useEffect(() => {
     if (atId && !followPaused) scrollToRow(atId, player.playing);
-  }, [atId, view, narrow]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [atId, view, split]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- キー操作：Space 再生・停止、←→ 5秒、Shift+←→ 15秒、< > 速さ、/ ⌘F 字幕を探す、? 一覧 ----
   const [helpOpen, setHelpOpen] = useState(false);
@@ -516,7 +536,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
       const mod = e.metaKey || e.ctrlKey;
       if ((e.key === "f" && mod) || (e.key === "/" && !mod)) {
         e.preventDefault();
-        setView("caps");
+        openCaptions();
         setTimeout(() => searchRef.current?.focus(), 30);
         return;
       }
@@ -687,6 +707,17 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   const people = [...(extra.organizer ? [extra.organizer.name] : []), ...(extra.participants ?? []).map((p) => p.name)];
   const todoPeople = [...new Set(["自分", ...people, ...groups.filter((g) => g.name).map((g) => g.label)])];
   const mainRef = useRef<HTMLDivElement>(null);
+  const openSection = (id: string) => {
+    setAskOpen(false);
+    if (!split) setView("main");
+    requestAnimationFrame(() => {
+      const target = mainRef.current?.querySelector<HTMLElement>(`#${id}`);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "start" });
+    });
+  };
+  const date = NOTE_DATE.format(start);
+  const guests = [...new Set(people.map((name) => name.trim()).filter(Boolean))];
   const playerNote = !localPath
     ? "ブラウザ版で録った音声です。"
     : trackRun
@@ -694,76 +725,32 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
       : `録音は ${bot.recordingStartedAt ? hm(bot.recordingStartedAt) : "—"} から（ボットが録音を始めた時点）。`;
 
   return (
-    <div className="detail-dock">
-      <div className="detail-head">
-        <div className="left">
-          <a className="detail-back" href={href({ name: "home" })} style={{ fontSize: 14, textDecoration: "none", alignSelf: "flex-start" }}>
-            ← 会議一覧
-          </a>
-          <h1 className="h1" style={{ margin: 0 }}>
-            <InlineTitle ref={titleRef} className="h1" value={meeting.title} onSave={doRename} />
-          </h1>
-          <div className="detail-meta">
-            <span className="mono muted" style={{ fontSize: 13 }}>
-              {fmtDateTime(meeting.startedAt)}
-              {meeting.endedAt ? `–${hm(meeting.endedAt)}` : ""}
-              {durMin != null ? ` ・ ${durMin}分` : ""}
-            </span>
-            {meeting.status === "interrupted" && <span className="badge badge-err">途中で終了</span>}
-            {extra.titleSource === "ai" && (
-              <span className="badge badge-meta" title="字幕と参加者から AI（Claude）が付けた名前です。名前を押すと直せます">
-                AI が付けた名前
-              </span>
-            )}
-            {visibleCount > 0 && (
-              <span className="badge badge-meta">
-                字幕 {visibleCount}件{engines ? `・${engines}` : ""}
-              </span>
-            )}
-            {hasRecording && <span className="badge badge-meta">録音 {recMin}分</span>}
-          </div>
-        </div>
-        <div className="detail-actions">
-          {meeting.meetingUrl && meeting.status === "active" && <JoinMeeting url={meeting.meetingUrl} calendarId={extra.calendarEvent?.calendarId ?? null} />}
-          <button ref={askBtn} type="button" className="btn btn-md" aria-expanded={askOpen} onClick={() => setAskOpen((o) => !o)}>
-            AI に聞く
-          </button>
-          <SendMenu meetingId={mid} title={meeting.title} startedAt={meeting.startedAt} extra={{ ...extra, ...store.value }} />
-          <div ref={exportRef} style={{ position: "relative" }}>
-            <button
-              type="button"
-              className="btn btn-md"
-              aria-haspopup="true"
-              aria-expanded={exportOpen}
-              onClick={() => {
-                setExportOpen((o) => !o);
-                setMoreOpen(false);
-              }}
-              disabled={visibleCount === 0}
-            >
-              字幕を書き出す
-            </button>
-            {exportOpen && (
-              <Pop className="menu" role="group" aria-label="書き出す形式" style={{ minWidth: 300 }}>
-                <div className="menu-label">SRT・WebVTT は録音の時刻に合わせます</div>
-                {FORMATS.map((f) => (
-                  <div className="export-row" key={f.id}>
-                    <span>{f.label}</span>
-                    <button type="button" className="btn btn-sm" onClick={() => copyText(f.id)} aria-label={`${f.label}をコピー`}>
-                      コピー
-                    </button>
-                    <button type="button" className="btn btn-sm" onClick={() => saveFile(f.id)} aria-label={`${f.label}を保存`}>
-                      保存
-                    </button>
-                  </div>
-                ))}
-              </Pop>
-            )}
-          </div>
+    <div ref={dockRef} className={`detail-dock meeting-note${split ? " is-split" : ""}`} data-layout={layout}>
+      <header className="note-header">
+        <div className="note-meta">
+          <a className="detail-back" href={href({ name: "home" })}>← 会議一覧</a>
+          <Icon name="calendar" />
+          <time dateTime={meeting.startedAt} title={fmtDateTime(meeting.startedAt)}>
+            <span><span className="note-year">{start.getFullYear()}年</span>{date}</span>
+            <span>{hm(meeting.startedAt)}{meeting.endedAt ? ` – ${hm(meeting.endedAt)}` : ""}</span>
+            {durMin != null && <span className="note-duration">{durMin}分</span>}
+          </time>
+          {meeting.status === "interrupted" && <span className="mm-status mm-error">途中で終了</span>}
+          <Contents
+            box={mainRef}
+            openSection={openSection}
+            items={[
+              ["sec-sum", minutesMode ? "議事メモ" : "要約"],
+              ["sec-todo", `次にやること${todos.length ? ` ${todos.filter((t) => t.done).length}/${todos.length}` : ""}`],
+              ["sec-memo", "メモ"],
+              ["sec-info", "参加者・予定"],
+            ]}
+          />
           <div ref={moreRef} style={{ position: "relative" }}>
             <button
               type="button"
-              className="btn btn-md btn-icon"
+              className="mm-btn mm-ghost mm-sm"
+              title="その他の操作"
               aria-label="その他の操作"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
@@ -772,14 +759,15 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
                 setExportOpen(false);
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="3" cy="8" r="1.4" fill="currentColor" />
-                <circle cx="8" cy="8" r="1.4" fill="currentColor" />
-                <circle cx="13" cy="8" r="1.4" fill="currentColor" />
-              </svg>
+              <Icon name="more-horizontal" />
             </button>
             {moreOpen && (
-              <Pop className="menu" role="menu">
+              <Pop className="menu" role="menu" aria-label="会議の操作">
+                <div className="menu-label">
+                  {extra.titleSource === "ai" && <div>AI が付けた名前</div>}
+                  <div>字幕 {visibleCount}件{engines ? `・${engines}` : ""}</div>
+                  {hasRecording && <div>録音 {recMin}分</div>}
+                </div>
                 <button
                   type="button"
                   role="menuitem"
@@ -803,7 +791,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
                 >
                   {naming ? "名前を考えています…" : "AI で名前を付け直す"}
                 </button>
-{!isWeb && bot.audioPath && meeting.status !== "active" && (
+                {!isWeb && bot.audioPath && meeting.status !== "active" && (
                   <button
                     type="button"
                     role="menuitem"
@@ -842,50 +830,88 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             )}
           </div>
         </div>
-      </div>
-
+        <h1 className="note-title" aria-label={meeting.title}>
+          <InlineTitle ref={titleRef} value={meeting.title} onSave={doRename} />
+        </h1>
+        <div className="note-guests">
+          <button type="button" className="note-roster" onClick={() => openSection("sec-info")} title="参加者・予定を確認">
+            {guests.length > 0 && (
+              <span className="note-avatars" aria-hidden="true">
+                {guests.slice(0, 3).map((name) => <b key={name}>{[...name][0]}</b>)}
+              </span>
+            )}
+            <span className="note-names">{guests.join("、") || "参加者・予定"}</span>
+          </button>
+          {hasEvent && (
+            <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => openSection("sec-info")}>
+              <Icon name="calendar" />予定を開く
+            </button>
+          )}
+          {meeting.meetingUrl && meeting.status === "active" && <JoinMeeting url={meeting.meetingUrl} calendarId={extra.calendarEvent?.calendarId ?? null} />}
+        </div>
+        <div className="note-modes">
+          <div className="mm-tabs" role="group" aria-label="ノートの表示">
+            <button type="button" aria-pressed={!showCaps} onClick={() => { setView("main"); setAskOpen(false); }}>まとめ・メモ</button>
+            <button type="button" aria-pressed={view === "caps"} onClick={() => { setView("caps"); setAskOpen(false); }}>字幕</button>
+            {canSplit && (
+              <button type="button" aria-pressed={split} onClick={() => { setView("split"); setAskOpen(false); }}>
+                <Icon name="columns" />横並び
+              </button>
+            )}
+          </div>
+          <div className="note-actions">
+            <button ref={askBtn} type="button" className="mm-btn mm-ghost mm-sm" aria-expanded={askOpen} onClick={() => setAskOpen((o) => !o)}>
+              <Icon name="sparkles" />AI に聞く
+            </button>
+            <div ref={exportRef} style={{ position: "relative" }}>
+              <button
+                type="button"
+                className="mm-btn mm-ghost mm-sm"
+                aria-label="字幕を書き出す"
+                aria-haspopup="true"
+                aria-expanded={exportOpen}
+                onClick={() => {
+                  setExportOpen((o) => !o);
+                  setMoreOpen(false);
+                }}
+                disabled={visibleCount === 0}
+              >
+                <Icon name="download" />書き出す
+              </button>
+              {exportOpen && (
+                <Pop className="menu" role="group" aria-label="書き出す形式" style={{ minWidth: "min(300px, 100vw - 16px)" }}>
+                  <div className="menu-label">SRT・WebVTT は録音の時刻に合わせます</div>
+                  {FORMATS.map((f) => (
+                    <div className="export-row" key={f.id}>
+                      <span>{f.label}</span>
+                      <button type="button" className="btn btn-sm" onClick={() => copyText(f.id)} aria-label={`${f.label}をコピー`}>
+                        コピー
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => saveFile(f.id)} aria-label={`${f.label}を保存`}>
+                        保存
+                      </button>
+                    </div>
+                  ))}
+                </Pop>
+              )}
+            </div>
+            <SendMenu meetingId={mid} title={meeting.title} startedAt={meeting.startedAt} extra={{ ...extra, ...store.value }} />
+          </div>
+        </div>
+      </header>
       {isWeb && (meeting.status === "active" || (bot.state !== "none" && bot.state !== "done")) && (
         <WebBotCard meetingId={mid} meetingUrl={meeting.meetingUrl} active={meeting.status === "active"} bot={bot} reload={reload} />
       )}
-      <div ref={bodyRef} className={`detail-body${narrow ? " narrow" : ""}`}>
-        {narrow && (
-          <div className="detail-switch" role="group" aria-label="出す欄">
-            <button type="button" aria-pressed={view === "main"} onClick={() => setView("main")}>
-              まとめ・メモ
-            </button>
-            <button type="button" aria-pressed={view === "caps"} onClick={() => setView("caps")}>
-              字幕 {visibleCount}件
-            </button>
-          </div>
-        )}
-        <div className="detail-main" ref={mainRef} hidden={narrow && view !== "main"}>
-          <Contents
-            box={mainRef}
-            items={[
-              ["sec-sum", minutesMode ? "議事メモ" : "要約"],
-              ["sec-todo", `次にやること${todos.length ? ` ${todos.filter((t) => t.done).length}/${todos.length}` : ""}`],
-              ["sec-memo", "メモ"],
-              ["sec-info", "参加者・予定"],
-            ]}
-          />
-          {(prev || next) && (
-            <div className="detail-prev">
-              {prev && <PrevMeeting key={prev.meeting.id} prev={prev} />}
-              {next && (
-                <a className="small next-meeting" href={href({ name: "meeting", id: next.meeting.id })}>
-                  次回（{fmtDateTime(next.meeting.startedAt)}）を開く →
-                </a>
-              )}
-            </div>
-          )}
-          <section id="sec-sum" className="detail-sec" aria-labelledby="h-sum">
+      <div ref={bodyRef} className={`detail-body${split ? "" : " narrow"}`}>
+        <div className="detail-main" ref={mainRef} hidden={view === "caps"}>
+          <section id="sec-sum" className="detail-sec" tabIndex={-1} aria-labelledby="h-sum">
             {minutesMode ? (
               <MinutesView meetingId={mid} store={store} start={start} onJump={jumpTo} expecting={!!extra.issueMode && !!meeting.endedAt && Date.now() - new Date(meeting.endedAt).getTime() < 180_000} />
             ) : (
               <SummaryView meetingId={mid} store={store} utts={sorted} start={start} onJump={jumpTo} />
             )}
           </section>
-          <section id="sec-todo" className="detail-sec" aria-labelledby="h-todo">
+          <section id="sec-todo" className="detail-sec" tabIndex={-1} aria-labelledby="h-todo">
             <div className="sec-head">
               <h2 id="h-todo">次にやること</h2>
               {todos.length > 0 && (
@@ -896,15 +922,20 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             </div>
             <TodoList todos={todos} change={store.todos} people={todoPeople} start={start} onJump={jumpTo} />
           </section>
-          <section id="sec-memo" className="detail-sec" aria-labelledby="h-memo">
-            <div className="sec-head">
-              <h2 id="h-memo">メモ</h2>
-              <span className="muted small">自分用。共有リンクには出ません</span>
-            </div>
-            <MemoAI meetingId={mid} live={false} disabled={visibleCount === 0} />
-            <MemoPane meetingId={mid} extra={extra} start={start} highlights={highlights} onJump={jumpTo} />
+          <section id="sec-memo" className="detail-sec" tabIndex={-1} aria-labelledby="h-memo">
+            <MemoPane meetingId={mid} extra={extra} start={start} highlights={highlights} onJump={jumpTo} disabled={visibleCount === 0} />
           </section>
-          <section id="sec-info" className="detail-sec" aria-labelledby="h-info">
+          {(prev || next) && (
+            <div className="detail-prev">
+              {prev && <PrevMeeting key={prev.meeting.id} prev={prev} />}
+              {next && (
+                <a className="small next-meeting" href={href({ name: "meeting", id: next.meeting.id })}>
+                  次回（{fmtDateTime(next.meeting.startedAt)}）を開く →
+                </a>
+              )}
+            </div>
+          )}
+          <section id="sec-info" className="detail-sec" tabIndex={-1} aria-labelledby="h-info">
             <div className="sec-head">
               <h2 id="h-info">参加者・予定</h2>
             </div>
@@ -917,7 +948,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             <PrepBox meetingId={mid} initial={extra.prep} defaultOpen={false} />
           </section>
         </div>
-        <div className="detail-caps" hidden={narrow && view !== "caps"}>
+        <div className="detail-caps" hidden={!showCaps}>
         {watching && (
           <div className="watch-media">
             <video ref={setVideoEl} src={remoteUrl!} controls playsInline preload="metadata" aria-label="録画" />
@@ -1096,7 +1127,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
           </aside>
         )}
       </div>
-      {hasRecording && (!watching || (narrow && view === "main")) ? (
+      {hasRecording && (!watching || !showCaps) ? (
         <PlayerBar player={player} note={playerNote} warn={moreRuns > 0 ? `${moreRuns + 1} 回に分けた会議です。再生できるのは最初の回だけです` : ""} />
       ) : bot.state === "ingesting" || bot.state === "recording" ? (
         <p className="player-bar muted small">録音を取り込んでいます。できしだい、ここで再生できます。</p>
@@ -1117,16 +1148,18 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   );
 }
 
-/** 左の欄の目次。いま見ている所に印を付ける */
-function Contents({ box, items }: { box: React.RefObject<HTMLDivElement>; items: [id: string, label: string][] }) {
+/** 目次を開いたとき、スクロール位置に対応する見出しを示す。 */
+function Contents({ box, items, openSection }: { box: React.RefObject<HTMLDivElement>; items: [id: string, label: string][]; openSection: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, useCallback(() => setOpen(false), []));
   const [cur, setCur] = useState(items[0][0]);
   const ids = items.map(([id]) => id).join();
   useEffect(() => {
     const el = box.current;
-    if (!el) return;
+    if (!el || !open) return;
     const f = () => {
       if (!el.clientHeight) return; // 狭い画面で「字幕」を出しているあいだ
-      const top = el.getBoundingClientRect().top + 64;
+      const top = el.getBoundingClientRect().top + 32;
       const end = el.scrollHeight - el.clientHeight - el.scrollTop < 4 && el.scrollTop > 0;
       const list = ids.split(",");
       setCur(end ? list[list.length - 1] : ([...list].reverse().find((id) => (el.querySelector(`#${id}`)?.getBoundingClientRect().top ?? Infinity) <= top) ?? list[0]));
@@ -1139,15 +1172,22 @@ function Contents({ box, items }: { box: React.RefObject<HTMLDivElement>; items:
       el.removeEventListener("scroll", f);
       ro.disconnect();
     };
-  }, [box, ids]);
+  }, [box, ids, open]);
   return (
-    <nav className="detail-toc" aria-label="目次">
-      {items.map(([id, label]) => (
-        <button key={id} type="button" aria-current={cur === id ? "true" : undefined} onClick={() => box.current?.querySelector(`#${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" })}>
-          {label}
-        </button>
-      ))}
-    </nav>
+    <div className="note-index" ref={ref}>
+      <button type="button" className="mm-btn mm-ghost mm-sm" aria-label="目次" title="目次" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="list" />
+      </button>
+      {open && (
+        <Pop className="menu" role="navigation" aria-label="目次">
+          {items.map(([id, label]) => (
+            <button key={id} className="menu-item" type="button" aria-current={cur === id ? "true" : undefined} onClick={() => { setOpen(false); openSection(id); }}>
+              {label}
+            </button>
+          ))}
+        </Pop>
+      )}
+    </div>
   );
 }
 
@@ -1155,7 +1195,7 @@ function Contents({ box, items }: { box: React.RefObject<HTMLDivElement>; items:
 function PlayerBar({ player, note, warn }: { player: ReturnType<typeof usePlayer>; note: string; warn: string }) {
   return (
     <section className="player-bar" aria-label="録音の再生" title={note}>
-          <div className="player-row">
+      <div className="player-row">
         <button type="button" className="play" aria-label={player.playing ? "一時停止" : "再生"} onClick={player.toggle} disabled={!player.available}>
           {player.playing ? (
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -1168,31 +1208,27 @@ function PlayerBar({ player, note, warn }: { player: ReturnType<typeof usePlayer
             </svg>
           )}
         </button>
-        <div className="seek">
-          <input
-            className="range"
-            type="range"
-            min={0}
-            max={Math.max(1, player.duration)}
-            step={1}
-            value={player.current}
-            aria-label="再生位置"
-            aria-valuetext={hms(player.current)}
-            style={{ ["--p" as string]: `${player.duration ? (player.current / player.duration) * 100 : 0}%` }}
-            onChange={(e) => player.seek(Number(e.target.value))}
-          />
-          <div className="seek-times">
-            <span>{hms(player.current)}</span>
-            <span>{hms(player.duration)}</span>
-          </div>
-        </div>
+        <span>{hms(player.current)}</span>
+        <input
+          className="range"
+          type="range"
+          min={0}
+          max={Math.max(1, player.duration)}
+          step={1}
+          value={player.current}
+          aria-label="再生位置"
+          aria-valuetext={hms(player.current)}
+          style={{ ["--p" as string]: `${player.duration ? (player.current / player.duration) * 100 : 0}%` }}
+          onChange={(e) => player.seek(Number(e.target.value))}
+        />
+        <span>{hms(player.duration)}</span>
         <button
           type="button"
           className="rate"
           aria-label={`再生速度 ${player.rate}倍`}
           onClick={() => player.setRate(RATES[(RATES.indexOf(player.rate) + 1) % RATES.length])}
         >
-          {player.rate.toFixed(player.rate === 1.25 ? 2 : 1)}×
+          {player.rate}×
         </button>
       </div>
       {warn && <p className="muted small">{warn}</p>}
@@ -1461,11 +1497,34 @@ function MediaCard({ meetingId, media, kind }: { meetingId: string; media: Media
   );
 }
 
-function MemoPane({ meetingId, extra, start, highlights, onJump }: { meetingId: string; extra: MeetingExtra; start: Date; highlights: Highlight[]; onJump: (ms: number) => void }) {
+function MemoPane({ meetingId, extra, start, highlights, onJump, disabled }: { meetingId: string; extra: MeetingExtra; start: Date; highlights: Highlight[]; onJump: (ms: number) => void; disabled: boolean }) {
   const notes = useMeetingNotes(meetingId, extra.notes ?? "");
+  const [editing, setEditing] = useState(false);
+  const pane = useRef<HTMLDivElement>(null);
+  const toggle = () => {
+    setEditing(!editing);
+    if (editing) void notes.flush();
+    else requestAnimationFrame(() => pane.current?.querySelector<HTMLElement>(".memo-body[contenteditable]")?.focus());
+  };
   return (
-    <div className="memo-pane">
-      <MemoEditor status={<NotesState notes={notes} />} value={notes.value} onChange={(v) => notes.edit(v)} onImage={isWeb ? undefined : (img) => void pasteCapture(meetingId, img)} placeholder={isWeb ? "決まったこと、次にやることなど、自分用のメモ" : "決まったこと、次にやることなど、自分用のメモ。自分で撮った画面は ⌘V で貼り付けられます。"} />
+    <div ref={pane} className={`memo-pane${editing ? " is-editing" : ""}`} onFocus={(e) => { if (e.target.isContentEditable) setEditing(true); }}>
+      <div className="sec-head">
+        <h2 id="h-memo">メモ</h2>
+        <span className="note-private" title="自分用。共有リンクには出ません">
+          <Icon name="lock" size={14} />自分用<span className="sr-only">。共有リンクには出ません</span>
+        </span>
+        <button type="button" className="mm-btn mm-ghost mm-sm" aria-expanded={editing} onClick={toggle}>
+          <Icon name={editing ? "check" : "pencil"} />{editing ? "完了" : "編集"}
+        </button>
+      </div>
+      <div hidden={!editing}><MemoAI meetingId={meetingId} live={false} disabled={disabled} /></div>
+      <MemoEditor
+        status={(editing || notes.state !== "saved") && <NotesState notes={notes} />}
+        value={notes.value}
+        onChange={(v) => notes.edit(v)}
+        onImage={isWeb ? undefined : (img) => void pasteCapture(meetingId, img)}
+        placeholder={isWeb ? "決まったこと、次にやることなど、自分用のメモ" : "決まったこと、次にやることなど、自分用のメモ。自分で撮った画面は ⌘V で貼り付けられます。"}
+      />
       {highlights.length > 0 && (
         <details className="live-marks-box" open>
           <summary className="muted small">印 {highlights.length}件</summary>

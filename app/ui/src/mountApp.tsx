@@ -1,8 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import "./mono-mint/tokens.css";
+import "./mono-mint/components.css";
+import "./styles.css";
+import "./mono-mint/shell.css";
 import App from "./App";
 import { CallWindow } from "./screens/CallWindow";
-import "./styles.css";
 import { applyTheme } from "./theme";
 import { installImeEnterGuard } from "./ime";
 import { installExternalLinks } from "./external";
@@ -14,6 +17,7 @@ fonts.rel = "stylesheet";
 fonts.href = "https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&family=IBM+Plex+Mono&display=swap";
 document.head.append(fonts);
 
+document.documentElement.classList.add("mm");
 applyTheme();
 // 変換を確定する Enter で、送信・保存が走らないようにする
 installImeEnterGuard();

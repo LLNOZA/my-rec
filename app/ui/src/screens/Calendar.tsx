@@ -1,12 +1,15 @@
 import { meetingStart } from "../meetingStart";
 import { matchEventMeetings } from "../eventMeetingMatch";
-// カレンダー（CONTRACTS.md 9章）。リスト・週・月の3つの見方を持つ。
+// カレンダー（CONTRACTS.md 9章）。日・週の時間割、月、リストの4つの見方。
 // - リスト：日ごとにまとめた表（時間・件名・相手・記録・参加）。新しい日が上。下へ進むと、さらに前の会議を読み足す。
 // - 週：時間の目盛りに予定を置く。今の時刻に線を引く。
 // - 月：月の表。日を選ぶと、その日の一覧。
-// 中身は myrec の会議（と、CRM につないだときは CRM の予定）。開くと会議の詳細へ。
+// 同じ予定・記録・検索条件を4表示で共有する。
 import { matchesAll, terms } from "../searchText";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Icon } from "../components/Icon";
+import "./calendar-mint.css";
 import { api, errorMessage, isWeb, on } from "../api";
 import type { CalendarItem, MacEvent } from "../types";
 import { openMeeting } from "../router";
@@ -37,10 +40,15 @@ const p2 = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
 const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-/** 月曜はじまりの週（17.16。左の小さな月と同じ） */
+/** 月曜はじまりの週（17.16。日付選択の月表示と同じ） */
 const weekStart = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
 const hm = (d: Date) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-const HOUR_PX = 48;
+const HOUR_PX = 56;
+const STEP_DAYS = 28;
+const MAX_STEP_DAYS = 365;
+const monthDay = (d: Date) => `${d.getMonth() + 1}月${d.getDate()}日`;
+const fullDate = (d: Date) => `${d.getFullYear()}年${monthDay(d)}`;
+const views: [View, string][] = [["day", "日"], ["week", "週"], ["month", "月"], ["list", "リスト"]];
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** 読んだ期間の会議（記録）を覚えておく（週を移ったとき、すぐ出す） */
 const meetingsCache = rangeCache<CalendarItem>(
@@ -68,11 +76,23 @@ function loadView(): View {
     // ?calview=week などで直接開ける（前回の見方は覚えておく）
     const v = new URLSearchParams(location.search).get("calview") ?? localStorage.getItem("myrec.calView");
     if (v === "week" || v === "day" || v === "month" || v === "list") return v;
-    // 17.39 はじめて開いたスマホは 1 日の時間割
-    return isNarrow() ? "day" : "list";
+    return "week";
   } catch {
-    return isNarrow() ? "day" : "list";
+    return "week";
   }
+}
+
+/** 作成ボタン、時間枠、ドラッグで同じカレンダーと下書きを使う。 */
+function defaultCalendar(mac: MacState) {
+  return mac.calendars?.find((c) => c.id === mac.primary && c.writable) ??
+    mac.calendars?.find((c) => c.source === "google" && c.default && c.writable && !mac.hidden.has(c.id)) ??
+    mac.calendars?.find((c) => c.default && c.writable) ??
+    mac.calendars?.find((c) => c.writable && !mac.hidden.has(c.id));
+}
+
+function newEvent(calendarId: string, start: Date, end: Date): MacEvent {
+  return { id: "", calendarId, title: "", start: start.toISOString(), end: end.toISOString(), allDay: false,
+    location: "", notes: "", url: null, attendees: [], organizerIsSelf: true, recurring: false, writable: true };
 }
 
 export function CalendarScreen({ day }: { day?: string }) {
@@ -83,17 +103,21 @@ export function CalendarScreen({ day }: { day?: string }) {
   const view: View = narrow && viewState === "week" ? "day" : viewState;
   const span = view === "day" ? 1 : 7;
   const grid = view === "day" || view === "week";
-  const [sideOpen, setSideOpen] = useState(false);
+  const picker = useRef<HTMLDialogElement>(null);
+  const dateInput = useRef<HTMLInputElement>(null);
+  const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setActionSlot(document.getElementById("calendar-actions")), []);
+  const [history, setHistory] = useState({ days: STEP_DAYS, lastStep: STEP_DAYS });
   const [anchor, setAnchor] = useState<Date>(() => (day ? new Date(`${day}T00:00:00`) : today));
+  const [listEnd, setListEnd] = useState(() => addDays(weekStart(anchor), 7));
   // 17.29 週の表の左端の日（横スクロールで 1 日ずつ動く。日付を選んだときは月曜）
   // 17.52 開いたとき・「今日」を押したときは、今日を左端に（今日から先の 7 日を見る）
   const [startDay, setStartDay] = useState<Date>(() => {
-    const d0 = day ? new Date(`${day}T00:00:00`) : today;
-    return !day || loadView() === "day" || (isNarrow() && loadView() === "week") ? new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()) : weekStart(d0);
+    return !day || span === 1 ? addDays(anchor, 0) : weekStart(anchor);
   });
   const jump = (d: Date, fromLeft = false) => {
     setAnchor(d);
-    setStartDay(span === 1 || fromLeft ? new Date(d.getFullYear(), d.getMonth(), d.getDate()) : weekStart(d));
+    setStartDay(span === 1 || fromLeft ? addDays(d, 0) : weekStart(d));
   };
   // 日と週を切り替えたら、表の左端をそろえる（日：選んでいた日、週：その週の月曜）
   const spanSeen = useRef(span);
@@ -138,6 +162,11 @@ export function CalendarScreen({ day }: { day?: string }) {
   }, []);
 
   const setView = (v: View) => {
+    if (v === view) return;
+    if (v === "list") {
+      setListEnd(addDays(weekStart(anchor), 7));
+      setHistory({ days: STEP_DAYS, lastStep: STEP_DAYS });
+    }
     setViewState(v);
     try {
       localStorage.setItem("myrec.calView", v);
@@ -148,15 +177,21 @@ export function CalendarScreen({ day }: { day?: string }) {
 
   // 表示する期間
   const range = useMemo(() => {
+    if (view === "list") {
+      const from = addDays(listEnd, -history.days);
+      return { from, to: listEnd, fetchFrom: from, fetchTo: listEnd };
+    }
     if (view === "month") {
       const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
       const from = weekStart(first);
-      return { from, to: addDays(from, 42), fetchFrom: from, fetchTo: addDays(from, 42) };
+      const next = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
+      const to = weekStart(addDays(next, 6));
+      return { from, to, fetchFrom: from, fetchTo: to };
     }
     // 表に出すのは startDay から 7 日。読むのは、週にそろえた 4 週（前の週〜2 週あと）：横に 1 日ずつ動いても読み直さない
     const fetchFrom = addDays(weekStart(startDay), -7);
     return { from: startDay, to: addDays(startDay, span), fetchFrom, fetchTo: addDays(fetchFrom, 28) };
-  }, [view, anchor, startDay, span]);
+  }, [view, anchor, startDay, span, history.days, listEnd]);
 
   useEffect(
     () =>
@@ -166,7 +201,7 @@ export function CalendarScreen({ day }: { day?: string }) {
       }),
     [],
   );
-  const mac = useMacCalendar(range.fetchFrom, range.fetchTo, view !== "list");
+  const mac = useMacCalendar(range.fetchFrom, range.fetchTo, true, view === "list");
   // 17.20 選んでいる予定を Delete（Backspace）で消す。文字を打っている所・確認の画面が出ているときは何もしない
   const selRef = useRef(selected);
   selRef.current = selected;
@@ -197,7 +232,7 @@ export function CalendarScreen({ day }: { day?: string }) {
   const openCopy = async (ev: MacEvent, at: Date) => {
     const mac = macRef.current;
     const cals = mac.calendars;
-    const fallback = cals?.find((c) => c.id === mac.primary && c.writable) ?? cals?.find((c) => c.default && c.writable) ?? cals?.find((c) => c.writable && !mac.hidden.has(c.id));
+    const fallback = defaultCalendar(mac);
     const draft = copyOfEvent(ev, at, cals, fallback);
     if (!draft) return toast("書き込めるカレンダーがありません");
     // 前の下書き・直しかけがあれば、先に保存して閉じる（続けて貼り付けても失わない）。閉じなければ開かない
@@ -275,8 +310,15 @@ export function CalendarScreen({ day }: { day?: string }) {
   }, []);
 
   useEffect(() => {
-    if (view === "list") return; // リストは ListMode が自分で読む
     let alive = true;
+    if (view === "list") {
+      // listCalendar は端末で記憶した全会議を期間で絞る。過去を読む時も表示中の行を残す。
+      api.listCalendar(range.from.toISOString(), range.to.toISOString()).then(
+        (list) => alive && (setItems(list), setError(null)),
+        (e) => alive && setError(errorMessage(e)),
+      );
+      return () => { alive = false; };
+    }
     // 覚えていれば、すぐ出す（そのあと読み直して差し替える）。前後の期間も裏で読んでおく
     const hit = cacheGet(meetingsCache, range.fetchFrom, range.fetchTo);
     // 週の表は、読み直すあいだも前の中身を出しておく（表を消さない）
@@ -306,9 +348,9 @@ export function CalendarScreen({ day }: { day?: string }) {
   const shown = useMemo(() => {
     const ts = terms(query);
     const mine = mac.colors.myrec;
-    const meetings = (meetingsOn || !mac.calendars?.length ? (items ?? []) : []).map((m) => (mine && !m.color ? { ...m, color: mine } : m));
+    const meetings = (meetingsOn ? (items ?? []) : []).map((m) => (mine && !m.color ? { ...m, color: mine } : m));
     const merged = mergeMac(meetings, mac.events.filter((e) => !mac.hidden.has(e.calendarId)), mac.calendars ?? [], mac.primary);
-    return merged.filter((i) => matchesAll(`${i.title}\n${i.people ?? ""}`, ts));
+    return merged.filter((i) => matchesAll(`${i.title}\n${i.people ?? ""}\n${i.event?.attendees.map((a) => a.email).join(" ") ?? ""}`, ts));
   }, [items, query, mac.events, mac.hidden, mac.calendars, mac.colors, mac.primary, meetingsOn, calEnabled]);
 
   // 開いている予定の記録との紐付けを、読み直した表に合わせる（繰り返しの前・次の回へ移ったとき）
@@ -320,7 +362,7 @@ export function CalendarScreen({ day }: { day?: string }) {
   }, [shown]);
 
   const move = (dir: number) => {
-    if (view === "month") setAnchor((a) => new Date(a.getFullYear(), a.getMonth() + dir, 1));
+    if (view === "month") jump(new Date(anchor.getFullYear(), anchor.getMonth() + dir, 1));
     else shiftDays(dir * span);
   };
   /** 週の表を n 日動かす（横スクロール・前へ／次へ） */
@@ -328,13 +370,38 @@ export function CalendarScreen({ day }: { day?: string }) {
     setStartDay((d) => addDays(d, n));
     setAnchor((a) => addDays(a, n));
   };
-  const isThisWeek = view !== "month" && today >= startDay && today < addDays(startDay, 7);
-  const label =
-    view === "month"
-      ? `${anchor.getFullYear()}年${anchor.getMonth() + 1}月`
-      : view === "day"
-      ? `${dayKey(startDay) === dayKey(today) ? "今日 " : ""}${startDay.getMonth() + 1}/${startDay.getDate()}（${WD[startDay.getDay()]}）`
-      : `${isThisWeek ? "今週 " : ""}${range.from.getMonth() + 1}/${range.from.getDate()}〜${addDays(range.to, -1).getMonth() + 1}/${addDays(range.to, -1).getDate()}`;
+  const last = addDays(range.to, -1);
+  const period = view === "month" ? anchor : startDay;
+  const label = view === "list" ? "新しい順"
+    : view === "day" ? `${monthDay(startDay)}（${WD[startDay.getDay()]}）`
+    : view === "week" && range.from.getMonth() !== last.getMonth() ? `${monthDay(range.from)} 〜 ${monthDay(last)}`
+    : `${period.getFullYear()}年${period.getMonth() + 1}月`;
+  const visible = shown.filter((it) => {
+    const start = new Date(it.start);
+    return start < range.to && (start >= range.from || endOf(it) > range.from);
+  });
+  const toDay = (d: Date) => {
+    jump(d, true);
+    setView("day");
+  };
+  const pickDate = (d: Date) => {
+    if (view === "list") toDay(d);
+    else jump(d);
+    picker.current?.close();
+  };
+  const openPicker = async () => {
+    if (panelCloser.current && !(await panelCloser.current())) return;
+    if (dateInput.current) dateInput.current.value = dayKey(anchor);
+    picker.current?.showModal();
+  };
+  const create = async () => {
+    if (panelCloser.current && !(await panelCloser.current())) return;
+    const cal = defaultCalendar(mac);
+    if (!cal) return openPicker();
+    const date = view === "day" ? startDay : anchor;
+    const start = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 10);
+    select(newEvent(cal.id, start, new Date(start.getTime() + 3600000)), null, null);
+  };
 
   // 会議はモーダルで開く。↑↓で、見えている並びの前後の会議へ移れる
   // list：画面に並んでいる順（リスト）。週・月の表は、時刻の順
@@ -364,130 +431,147 @@ export function CalendarScreen({ day }: { day?: string }) {
     openMeeting(it.meetingId, [...new Set(ids)]);
   };
 
+  const actions = (
+    <div className="cal-actions">
+      <button type="button" className="mm-btn mm-ghost mm-sm cal-free-btn" disabled={!mac.loaded}
+        onClick={() => mac.calendars?.some((c) => !mac.hidden.has(c.id)) ? setFreeOpen(true) : void openPicker()}
+        title="表示中のカレンダーを合わせて空いている時間を探す">
+        <Icon name="clock" />空き日程
+      </button>
+      <button type="button" className="mm-btn mm-primary" disabled={!mac.loaded} onClick={() => void create()}>
+        <Icon name="plus" />予定を作成
+      </button>
+    </div>
+  );
+  const ready = items !== null && mac.loaded;
+  const count = view === "month" ? visible.filter((it) => {
+    const month = anchor.getMonth();
+    return new Date(it.start) < new Date(anchor.getFullYear(), month + 1, 1) && endOf(it) > new Date(anchor.getFullYear(), month, 1);
+  }).length : visible.length;
   return (
-    <div className={`page page-wide cal-page${grid ? " fill" : ""}${view !== "list" ? " with-side" : ""}${view === "day" ? " day" : ""}${sideOpen ? " side-open" : ""}`}>
+    <div className={`page cal-page cal-mint${grid ? " fill" : ""}${view === "day" ? " day" : ""}`}>
       <h1 className="sr-only">カレンダー</h1>
+      {actionSlot ? createPortal(actions, actionSlot) : actions}
       <div className="cal-bar">
-        <input className="input cal-search" type="search" placeholder="件名・相手で検索" aria-label="件名・相手で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
-        {view === "list" ? (
-          <div className="cal-nav">
-            <span className="cal-title">新しい順</span>
-          </div>
-        ) : (
-          <div className="cal-nav">
-            <button type="button" className="btn btn-sm" onClick={() => move(-1)} aria-label="前へ">
-              ‹
-            </button>
-            <span className="cal-title">{label}</span>
-            <button type="button" className="btn btn-sm" onClick={() => move(1)} aria-label="次へ">
-              ›
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => jump(new Date(), true)}>
-              今日
-            </button>
-          </div>
-        )}
-        <div className="seg" role="tablist" aria-label="見方">
-          {(
-            [
-              ["list", "リスト"],
-              ["day", "日"],
-              ["week", "週"],
-              ["month", "月"],
-            ] as [View, string][]
-          )
-            .filter(([v]) => !(narrow && v === "week")).map(([v, l]) => (
-            <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)}>
-              {l}
-            </button>
+        <div className="cal-nav">
+          <button type="button" className="mm-btn mm-secondary" onClick={() => view === "list" ? toDay(new Date()) : jump(new Date(), true)}>今日</button>
+          {view !== "list" && <>
+            <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(-1)} aria-label="前へ"><Icon name="chevron-left" /></button>
+            <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(1)} aria-label="次へ"><Icon name="chevron-right" /></button>
+          </>}
+          <h2 aria-live="polite" className="cal-title">{label}</h2>
+        </div>
+        <label className="cal-find">
+          <Icon name="search" />
+          <input className="mm-input cal-search" type="search" placeholder="件名・相手で検索" aria-label="件名・相手で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <div className="mm-segment cal-views" role="group" aria-label="カレンダーの表示">
+          {views.filter(([v]) => !(narrow && v === "week")).map(([v, l]) => (
+            <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}>{l}</button>
           ))}
         </div>
-        {view !== "list" && <span className="muted small cal-count">{items ? `${shown.filter((i) => { const t = new Date(i.start); return t >= range.from && t < range.to; }).length}件` : ""}</span>}
-        {view !== "list" && mac.calendars && (
-          <button type="button" className="btn btn-sm cal-free-btn" onClick={() => setFreeOpen(true)} title="表示しているカレンダーをすべて合わせて、空いている日時を出す">
-            空き日程
-          </button>
-        )}
-        {view !== "list" && (
-          <button type="button" className="btn btn-sm cal-side-toggle" aria-expanded={sideOpen} onClick={() => setSideOpen((o) => !o)}>
-            {sideOpen ? "月とカレンダーを閉じる" : "月・カレンダーを選ぶ"}
-          </button>
+        <button type="button" className="mm-btn mm-sm mm-ghost" aria-haspopup="dialog" aria-label="月・カレンダーを選ぶ" title="月・カレンダーを選ぶ" onClick={() => void openPicker()}>
+          <Icon name="sliders" />
+        </button>
+      </div>
+      <dialog ref={picker} className="mm-dialog cal-picker" aria-labelledby="cal-picker-title"
+        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <div className="cal-picker-head">
+          <h2 id="cal-picker-title">月・カレンダーを選ぶ</h2>
+          <button type="button" className="mm-btn mm-ghost mm-sm" aria-label="閉じる" onClick={() => picker.current?.close()}><Icon name="x" /></button>
+        </div>
+        {mac.loaded && !defaultCalendar(mac) && <p className="mm-status">予定を作成するには、書き込めるカレンダーを接続してください。</p>}
+        {mac.calendars && mac.calendars.length > 0 && mac.calendars.every((c) => mac.hidden.has(c.id)) && <p className="mm-status">空き日程を探すカレンダーを選んでください。</p>}
+        <form className="cal-picker-date" onSubmit={(e) => {
+          e.preventDefault();
+          if (dateInput.current?.value) pickDate(new Date(`${dateInput.current.value}T00:00:00`));
+        }}>
+          <input className="mm-input" type="date" ref={dateInput} aria-label="日付を選択" required />
+          <button type="submit" className="mm-btn mm-secondary">移動</button>
+        </form>
+        <CalSidebar anchor={anchor} onPick={pickDate} mac={mac} meetingsOn={meetingsOn} setMeetingsOn={setMeetingsOn} enabled={calEnabled || isWeb} />
+        <footer><button type="button" className="mm-btn mm-primary" onClick={() => picker.current?.close()}>完了</button></footer>
+      </dialog>
+      {freeOpen && mac.calendars && <FreeSlotsDialog calendars={mac.calendars} hidden={mac.hidden} primary={mac.primary} onClose={() => setFreeOpen(false)} />}
+      <div className="cal-main">
+        {error ? (
+          <p className="error-text">予定を読めませんでした：{error}</p>
+        ) : !ready ? (
+          <p className="empty">読み込んでいます…</p>
+        ) : grid ? (
+          <WeekView
+            span={span}
+            from={range.from}
+            items={shown}
+            open={open}
+            mac={mac}
+            onCreate={(ev, anchor) => select(ev, null, anchor)}
+            blocked={blocked}
+            onShift={shiftDays}
+            onDay={toDay}
+            selectedId={selected?.event.id || null}
+            draft={selected && !selected.event.id ? selected.event : null}
+          />
+        ) : view === "month" ? (
+          <MonthView anchor={anchor} from={range.from} to={range.to} items={visible} open={open} onPick={jump} onDay={toDay} />
+        ) : (
+          <ListMode items={visible} from={range.from} to={range.to} open={open} loading={mac.loading}
+            lastStep={history.lastStep} more={(step) => setHistory((h) => ({ days: h.days + step, lastStep: step }))} />
         )}
       </div>
-      {freeOpen && mac.calendars && <FreeSlotsDialog calendars={mac.calendars} hidden={mac.hidden} primary={mac.primary} onClose={() => setFreeOpen(false)} />}
-      {view === "list" ? (
-        <ListMode query={query} tick={tick} open={open} />
-      ) : (
-        <div className="cal-shell">
-          <CalSidebar anchor={anchor} onPick={(d) => (jump(d), narrow && setSideOpen(false))} mac={mac} meetingsOn={meetingsOn} setMeetingsOn={setMeetingsOn} enabled={calEnabled || isWeb} />
-          <div className="cal-main">
-            {error ? (
-              <p className="error-text">予定を読めませんでした：{error}</p>
-            ) : items === null || !mac.loaded ? (
-              <p className="empty">読み込んでいます…</p>
-            ) : grid ? (
-              <WeekView
-                span={span}
-                from={range.from}
-                items={shown}
-                open={open}
-                mac={mac}
-                onCreate={(ev, anchor) => select(ev, null, anchor)}
-                blocked={blocked}
-                onShift={shiftDays}
-                selectedId={selected?.event.id || null}
-                draft={selected && !selected.event.id ? selected.event : null}
-              />
-            ) : (
-              <MonthView anchor={anchor} from={range.from} items={shown} open={open} selected={day ?? dayKey(today)} />
-            )}
-          </div>
-          {selected && mac.calendars && (
-            <EventPanel
-              key={selected.key}
-              event={selected.event}
-              job={selected.job}
-              closer={panelCloser}
-              calendars={mac.calendars}
-              accountOrder={mac.accountOrder}
-              meetingId={selected.meetingId}
-              meetings={(items ?? []).filter((x) => x.source === "myrec")}
-              onLinked={() => (meetingsCache.weeks.clear(), setTick((t) => t + 1))}
-              anchor={selected.anchor}
-              onClose={() => setSelected((cur) => (cur?.key === selected.key ? null : cur))}
-              onPatched={(id, next) => mac.patchEvent(id, next)}
-              onSaved={(ev, gone) => {
-                if (gone) mac.patchEvent(gone, null);
-                // 消したあとに保存が返っても、表に戻さない
-                if (removed.current.has(ev.id)) return;
-                mac.upsertEvent(ev);
-                // 選んでいる予定も保存した中身にする（下書きには id が付く。閉じていれば開き直さない）
-                setSelected((cur) => (cur?.key === selected.key && cur.event.id === selected.event.id ? { ...cur, event: ev, job: undefined } : cur));
-              }}
-              onCreated={(id) => {
-                // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
-                if (mac.primary !== id) mac.setPrimary(id);
-              }}
-              onStep={(ev) => {
-                // 繰り返しの前・次の回：その週を出して、その回を開く（記録との紐付けは、表を読み直したあと合わせる）
-                // その回が今の表に見えていれば動かさない
-                const t = new Date(ev.start);
-                if (!(t >= startDay && t < addDays(startDay, span))) jump(t);
-                setSelected({ key: selected.key, event: ev, meetingId: null, anchor: null });
-              }}
-              onDuplicate={(ev) => void openCopy(ev, new Date(ev.start))}
-              onDelete={() => void removeSelected()}
-              onOpenMeeting={(id) => openMeeting(id, [id])}
-              onStart={(e, bot, openedUrl) => {
-                // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-                meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e, openedUrl)).then(
-                  () => {},
-                  (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
-                );
-              }}
-            />
-          )}
-        </div>
+      <div className="cal-foot">
+        <span aria-live="polite">{ready && !error && `${count}件${!count ? query ? "　検索結果はありません" : "　表示する予定がありません" : ""}`}</span>
+        <button type="button" className="mm-btn mm-sm mm-ghost" onClick={() => void openPicker()} aria-haspopup="dialog">
+          <Icon name="calendar" />表示するカレンダー
+        </button>
+      </div>
+      {selected && mac.calendars && (
+        <EventPanel
+          key={selected.key}
+          event={selected.event}
+          job={selected.job}
+          closer={panelCloser}
+          calendars={mac.calendars}
+          accountOrder={mac.accountOrder}
+          meetingId={selected.meetingId}
+          meetings={(items ?? []).filter((x) => x.source === "myrec")}
+          onLinked={() => (meetingsCache.weeks.clear(), setTick((t) => t + 1))}
+          anchor={selected.anchor}
+          onClose={() => setSelected((cur) => (cur?.key === selected.key ? null : cur))}
+          onPatched={(id, next) => mac.patchEvent(id, next)}
+          onSaved={(ev, gone) => {
+            if (gone) mac.patchEvent(gone, null);
+            // 消したあとに保存が返っても、表に戻さない
+            if (removed.current.has(ev.id)) return;
+            mac.upsertEvent(ev);
+            // 選んでいる予定も保存した中身にする（下書きには id が付く。閉じていれば開き直さない）
+            setSelected((cur) => (cur?.key === selected.key && cur.event.id === selected.event.id ? { ...cur, event: ev, job: undefined } : cur));
+          }}
+          onCreated={(id) => {
+            // 17.44 前回つかったカレンダーをメインにする（次に新しく作るとき、そこが最初から選ばれる）
+            if (mac.primary !== id) mac.setPrimary(id);
+          }}
+          onStep={(ev) => {
+            // 繰り返しの前・次の回：その週を出して、その回を開く（記録との紐付けは、表を読み直したあと合わせる）
+            // その回が今の表に見えていれば動かさない
+            const t = new Date(ev.start);
+            if (t < range.from || t >= range.to) {
+              if (view === "list") toDay(t);
+              else jump(t);
+            }
+            setSelected({ key: selected.key, event: ev, meetingId: null, anchor: null });
+          }}
+          onDuplicate={(ev) => void openCopy(ev, new Date(ev.start))}
+          onDelete={() => void removeSelected()}
+          onOpenMeeting={(id) => openMeeting(id, [id])}
+          onStart={(e, bot, openedUrl) => {
+            // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
+            meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e, openedUrl)).then(
+              () => {},
+              (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
+            );
+          }}
+        />
       )}
     </div>
   );
@@ -520,88 +604,40 @@ function JoinCell({ it }: { it: CalendarItem }) {
   );
 }
 
-/** 一度に読み足す日数。会議のない期間が続いたら、だんだん広げる（最大1年） */
-const STEP_DAYS = 28;
-const MAX_STEP_DAYS = 365;
-
-/**
- * リスト：今週の終わりから過去へ向かって読む。下の端が見えたら（または「さらに前を表示」で）前の期間を読み足す。
- * 会議のない期間が続いたら自動では読まず、ボタンで読む。
- */
-function ListMode({ query, tick, open }: { query: string; tick: number; open: (it: CalendarItem, list?: CalendarItem[]) => void }) {
-  const end = useMemo(() => addDays(weekStart(new Date()), 7), []);
-  const [from, setFrom] = useState(() => addDays(end, -STEP_DAYS));
-  const [items, setItems] = useState<CalendarItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState(STEP_DAYS);
-  const [lastEmpty, setLastEmpty] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/** 表の末尾が見えたら4週間分追加する。予定がない時は自動で読まず、手動で期間を広げる。 */
+function ListMode({ items, from, to, open, loading, lastStep, more }: {
+  items: CalendarItem[];
+  from: Date;
+  to: Date;
+  open: (it: CalendarItem, list?: CalendarItem[]) => void;
+  loading: boolean;
+  lastStep: number;
+  more: (days: number) => void;
+}) {
   const sentinel = useRef<HTMLDivElement>(null);
-  const fromRef = useRef(from);
-  fromRef.current = from;
-
-  // 最初と、会議が変わったとき：読み込んだ期間をまとめて読み直す（表示は消さない）
-  useEffect(() => {
-    let alive = true;
-    api.listCalendar(fromRef.current.toISOString(), end.toISOString()).then(
-      (l) => alive && (setItems(l), setError(null)),
-      (e) => alive && setError(errorMessage(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [tick, end]);
-
-  const loadMore = async () => {
-    if (loading) return;
-    setLoading(true);
-    const to = fromRef.current;
-    const nextFrom = addDays(to, -step);
-    try {
-      const more = await api.listCalendar(nextFrom.toISOString(), to.toISOString());
-      setItems((cur) => {
-        const seen = new Set((cur ?? []).map((i) => i.id));
-        return [...(cur ?? []), ...more.filter((i) => !seen.has(i.id))];
-      });
-      setFrom(nextFrom);
-      setLastEmpty(more.length === 0);
-      setStep(more.length === 0 ? Math.min(MAX_STEP_DAYS, step * 2) : STEP_DAYS);
-      setError(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 下の端が見えたら読み足す（会議のない期間が続いたら止める）
+  const previous = addDays(from, lastStep);
+  const empty = !items.some((it) => new Date(it.start) >= from && new Date(it.start) < previous);
+  const step = empty && +previous !== +to ? Math.min(MAX_STEP_DAYS, lastStep * 2) : STEP_DAYS;
   useEffect(() => {
     const el = sentinel.current;
-    if (!el || items === null || lastEmpty || error) return;
+    if (!el || empty || loading) return;
     const io = new IntersectionObserver((es) => {
-      if (es.some((e) => e.isIntersecting)) void loadMore();
+      if (es.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        more(step);
+      }
     }, { rootMargin: "200px" });
     io.observe(el);
     return () => io.disconnect();
-  }); // 毎回つなぎ直す（loadMore が新しい from を使うように）
+  }, [loading, empty, more, step]);
 
-  const shown = useMemo(() => {
-    const ts = terms(query);
-    return (items ?? []).filter((i) => matchesAll(`${i.title}\n${i.people ?? ""}`, ts));
-  }, [items, query]);
-
-  if (items === null) return error ? <p className="error-text">予定を読めませんでした：{error}</p> : <p className="empty">読み込んでいます…</p>;
-  const fmt = (d: Date) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
   return (
     <>
-      <ListView items={shown} open={open} />
+      <ListView items={items} open={open} includeToday={new Date() >= from && new Date() < to} />
       <div ref={sentinel} className="cal-more" aria-live="polite">
-        <span className="muted small">
-          {fmt(from)}〜{fmt(addDays(end, -1))}・{shown.length}件
-        </span>
-        {error && <span className="error-text small">読めませんでした：{error}</span>}
-        {lastEmpty && !loading && <span className="muted small">この期間に会議はありませんでした。</span>}
-        <button type="button" className="btn btn-md" onClick={() => void loadMore()} disabled={loading}>
+        <span className="muted small">{fullDate(from)}〜{fullDate(addDays(to, -1))}</span>
+        {empty && !loading && <span className="muted small">{items.length ? "追加した期間に予定はありません。" : "この期間に表示できる予定はありません。"}</span>}
+        <button type="button" className="mm-btn mm-secondary" onClick={() => more(step)} disabled={loading}>
           {loading ? "読み込んでいます…" : `さらに前を表示（${step >= 365 ? "1年" : step >= 56 ? `${Math.round(step / 28)}か月` : "4週間"}）`}
         </button>
       </div>
@@ -609,7 +645,7 @@ function ListMode({ query, tick, open }: { query: string; tick: number; open: (i
   );
 }
 
-function ListView({ items, open }: { items: CalendarItem[]; open: (it: CalendarItem, list?: CalendarItem[]) => void }) {
+function ListView({ items, open, includeToday }: { items: CalendarItem[]; includeToday: boolean; open: (it: CalendarItem, list?: CalendarItem[]) => void }) {
   const byDay = new Map<string, CalendarItem[]>();
   for (const it of items) {
     const k = dayKey(new Date(it.start));
@@ -619,12 +655,12 @@ function ListView({ items, open }: { items: CalendarItem[]; open: (it: CalendarI
   }
   const today = dayKey(new Date());
   // 会議のある日だけを、新しい日から並べる（今日は会議がなくても出す）
-  if (!byDay.has(today)) byDay.set(today, []);
+  if (includeToday && !byDay.has(today)) byDay.set(today, []);
   const days = [...byDay.keys()].sort().reverse().map((k) => new Date(`${k}T00:00:00`));
   // 画面に並ぶ順（新しい日が上、日の中は時刻の順）。↑↓で前後の会議へ移るときに使う
   const ordered = days.flatMap((d) => [...(byDay.get(dayKey(d)) ?? [])].sort((a, b) => a.start.localeCompare(b.start)));
   return (
-    <div className="card cal-table" role="table" aria-label="予定の一覧">
+    <div className="cal-table" role="table" aria-label="予定の一覧">
       <div className="cal-tr cal-th" role="row">
         <span role="columnheader">時間</span>
         <span role="columnheader">件名</span>
@@ -637,19 +673,19 @@ function ListView({ items, open }: { items: CalendarItem[]; open: (it: CalendarI
         return (
           <div key={dayKey(d)} role="rowgroup">
             <div className={`cal-dayhead${dayKey(d) === today ? " today" : ""}`} role="row">
-              {d.getMonth() + 1}月{d.getDate()}日（{WD[d.getDay()]}）・{list.length}件
+              <span role="cell" aria-colspan={5}>{monthDay(d)}（{WD[d.getDay()]}）・{list.length}件</span>
             </div>
             {list.map((it) => (
               <div
                 key={it.id}
-                className={`cal-tr cal-row${it.meetingId ? " link" : ""}`}
+                className={`cal-tr cal-row${it.meetingId || it.event ? " link" : ""}`}
                 role="row"
-                tabIndex={it.meetingId ? 0 : -1}
+                tabIndex={it.meetingId || it.event ? 0 : -1}
                 onClick={() => open(it, ordered)}
-                onKeyDown={(e) => e.key === "Enter" && open(it, ordered)}
+                onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && open(it, ordered)}
               >
                 <span className="mono" role="cell">
-                  {hm(new Date(it.start))}-{hm(endOf(it))}
+                  {it.event?.allDay ? "終日" : `${hm(new Date(it.start))}–${hm(endOf(it))}`}
                 </span>
                 <span className="cal-name" role="cell">
                   {it.source === "crm" && <span className="badge">CRM</span>} {it.title}
@@ -722,7 +758,7 @@ function mergeMac(meetings: CalendarItem[], all: MacEvent[], calendars: { id: st
       status: m?.status ?? null,
       state: m?.state ?? "none",
       people: e.attendees.map((a) => a.name || a.email).filter(Boolean).join("、") || m?.people || null,
-      meetingUrl: e.url,
+      meetingUrl: e.meet || e.url,
       link: m?.link ?? null,
     });
   }
@@ -766,33 +802,36 @@ function allDayBars(list: CalendarItem[], days: Date[]): { it: CalendarItem; fro
   return bars;
 }
 
-/** Google カレンダーと同じ並べ方：開始が 30 分以内で重なる予定は横に並べ、あとから始まる予定は少し右にずらして上に重ねる（題名が読めるように） */
-const STACK_MS = 30 * 60000;
-/** 17.47 書けるときは各日の右端をこの幅（px）だけ空けておく（Google と同じ）。予定の入っている時間にも、そこを押す・ドラッグして新しい予定を作れる */
-const CREATE_GUTTER_PX = 14;
-function layout(list: CalendarItem[]): Map<string, { left: number; width: number; z: number }> {
-  const sorted = [...list].sort((a, b) => a.start.localeCompare(b.start) || endOf(b).getTime() - endOf(a).getTime());
-  type G = { start: number; end: number; indent: number; items: CalendarItem[] };
-  const groups: G[] = [];
-  for (const it of sorted) {
-    const s = new Date(it.start).getTime();
-    const e = endOf(it).getTime();
-    const g = groups.find((x) => s - x.start < STACK_MS && x.end > s);
-    if (g) {
-      g.items.push(it);
-      g.end = Math.max(g.end, e);
-      continue;
-    }
-    const under = groups.filter((x) => x.end > s);
-    const indent = under.length ? Math.max(...under.map((x) => x.indent)) + 1 : 0;
-    groups.push({ start: s, end: e, indent, items: [it] });
+/** 予定が入っている時間でも、日の右端で新しい予定を作れる。 */
+const CREATE_GUTTER_PX = 10;
+
+/** 重なりが途切れるまでを一組とし、終了した予定の列は次の予定に再利用する。
+ * 右隣の列が空いている時間だけ幅を広げる。長い予定の途中に別の予定が入っても件名を覆わない。 */
+function layout(list: CalendarItem[]) {
+  type Slot = { id: string; start: number; end: number };
+  const sorted = list.map((it) => ({ id: it.id, start: Date.parse(it.start), end: +endOf(it) }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  const out = new Map<string, { left: number; width: number }>();
+  const columns: Slot[][] = [];
+  let end = -Infinity;
+  const place = () => {
+    columns.forEach((column, index) => {
+      for (const item of column) {
+        let right = index + 1;
+        while (right < columns.length && !columns[right].some((other) => other.start < item.end && other.end > item.start)) right++;
+        out.set(item.id, { left: 100 * index / columns.length, width: 100 * (right - index) / columns.length });
+      }
+    });
+    columns.length = 0;
+  };
+  for (const item of sorted) {
+    if (item.start >= end) place();
+    const free = columns.find((column) => column[column.length - 1].end <= item.start);
+    if (free) free.push(item);
+    else columns.push([item]);
+    end = Math.max(end, item.end);
   }
-  const out = new Map<string, { left: number; width: number; z: number }>();
-  for (const g of groups) {
-    const left = Math.min(g.indent * 12, 60);
-    const area = 100 - left;
-    g.items.forEach((it, i) => out.set(it.id, { left: left + (area * i) / g.items.length, width: area / g.items.length, z: 1 + g.indent }));
-  }
+  place();
   return out;
 }
 
@@ -808,6 +847,7 @@ function WeekView({
   onCreate,
   blocked,
   onShift,
+  onDay,
   selectedId,
   draft,
   span = 7,
@@ -815,12 +855,13 @@ function WeekView({
   from: Date;
   items: CalendarItem[];
   open: (it: CalendarItem, list?: CalendarItem[], anchor?: DOMRect | null) => void;
-  mac: MacState | null;
+  mac: MacState;
   onCreate: (e: MacEvent, anchor: DOMRect | null) => void;
   /** 17.27 選んでいるものがあれば、押しても選ぶのをやめるだけにする（true なら何もしない） */
   blocked?: (id?: string | null) => boolean;
   /** 17.29 横スクロールで表を n 日動かした */
   onShift?: (n: number) => void;
+  onDay: (day: Date) => void;
   /** 17.20 選んでいる予定（詳細を開いている予定）。枠で分かるようにする */
   selectedId?: string | null;
   /** 17.20 作っている途中の予定（ドラッグで選んだ枠）。作るか閉じるまで残す */
@@ -846,7 +887,7 @@ function WeekView({
   // 24 時間以上続く時刻つきの予定は、Google と同じく終日の段に帯で出す（時刻の表を突き抜けないように）
   const long = (i: CalendarItem) => !i.event?.allDay && endOf(i).getTime() - new Date(i.start).getTime() >= 24 * 3600000;
   const items = useMemo(() => all.filter((i) => !i.event?.allDay && !long(i)), [all]); // eslint-disable-line react-hooks/exhaustive-deps
-  const allDay = useMemo(() => all.filter((i) => i.event?.allDay || long(i)), [all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allDay = useMemo(() => all.filter((i) => (i.event?.allDay || long(i)) && new Date(i.start) < addDays(from, span) && endOf(i) > from), [all, from, span]); // eslint-disable-line react-hooks/exhaustive-deps
   // 日ごとの予定と並べ方。ドラッグ・ホバー・時計で描き直すたびに 3 週分を数え直していたので、予定か期間が変わったときだけ数える
   const perDay = useMemo(() => {
     const m = new Map<string, { list: CalendarItem[]; clips: Map<CalendarItem, { s: Date; e: Date; cut: boolean }>; place: ReturnType<typeof layout> }>();
@@ -884,13 +925,8 @@ function WeekView({
   const dragRef = useRef<Drag | null>(null);
   dragRef.current = drag;
   const colW = useRef(0);
-  const canWrite = !!mac?.calendars?.some((c) => c.writable);
-  // 新しい予定の既定：Google と直接つないでいればその主のカレンダー、なければ Mac の既定
-  const defaultCal =
-    mac?.calendars?.find((c) => c.id === mac.primary && c.writable) ??
-    mac?.calendars?.find((c) => c.source === "google" && c.default && c.writable && !mac.hidden.has(c.id)) ??
-    mac?.calendars?.find((c) => c.default && c.writable) ??
-    mac?.calendars?.find((c) => c.writable && !mac.hidden.has(c.id));
+  const defaultCal = defaultCalendar(mac);
+  const canWrite = !!defaultCal;
   // ドラッグを離したときの処理は、ドラッグを始めたときに作られる。そこから今の既定を読めるよう、入れ物に入れておく
   const defaultCalRef = useRef(defaultCal);
   defaultCalRef.current = defaultCal;
@@ -930,7 +966,7 @@ function WeekView({
         const dc = defaultCalRef.current;
         if (!dc) return toast("書き込めるカレンダーがありません");
         const ghost = document.querySelector(".cal-ghost")?.getBoundingClientRect() ?? null;
-        onCreate({ id: "", calendarId: dc.id, title: "", start: st.toISOString(), end: en.toISOString(), allDay: false, location: "", notes: "", url: null, attendees: [], organizerIsSelf: true, recurring: false, writable: true }, ghost);
+        onCreate(newEvent(dc.id, st, en), ghost);
         return;
       }
       if (!d.moved) {
@@ -1004,19 +1040,20 @@ function WeekView({
   // 初めの表示：9 時から。その日（今日がこの週にあれば今日、なければ週）の最初の予定が 9 時より早ければ、その予定から。
   // 予定はあとから届くので、自分でスクロールするまでは届くたびに合わせ直す
   const userScrolled = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 横スクロールで動いたときは、縦の位置をそのままにする
     if (swiped.current) {
+      userScrolled.current = true;
       swiped.current = false;
       return;
     }
     userScrolled.current = false;
   }, [from.getTime()]);
-  const todayInWeek = days.some((d) => dayKey(d) === dayKey(new Date()));
+  const todayInWeek = days.some((d) => dayKey(d) === dayKey(now));
   const firstMin = Math.min(
     9 * 60,
     ...items
-      .filter((i) => !todayInWeek || dayKey(new Date(i.start)) === dayKey(new Date()))
+      .filter((i) => todayInWeek ? dayKey(new Date(i.start)) === dayKey(now) : new Date(i.start) >= from && new Date(i.start) < addDays(from, span))
       .map((i) => {
         const d = new Date(i.start);
         return d.getHours() * 60 + d.getMinutes();
@@ -1024,7 +1061,7 @@ function WeekView({
   );
   useLayoutEffect(() => {
     if (userScrolled.current || !scroller.current) return;
-    scroller.current.scrollTop = Math.max(0, (firstMin / 60) * HOUR_PX - 12);
+    scroller.current.scrollTop = Math.max(0, (firstMin / 60) * HOUR_PX);
   }, [from.getTime(), firstMin]); // eslint-disable-line react-hooks/exhaustive-deps
   // ---- 17.29 横スクロール
   const setX = (x: number) => {
@@ -1037,11 +1074,12 @@ function WeekView({
     if (!el) return;
     const measure = () => {
       const gut = parseFloat(getComputedStyle(el).getPropertyValue("--gut")) || 52;
-      setCw(Math.max(44, (el.clientWidth - gut) / spanRef.current));
+      setCw(Math.max(44, ((scroller.current?.clientWidth || el.clientWidth) - gut) / spanRef.current));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    if (scroller.current) ro.observe(scroller.current);
     return () => ro.disconnect();
   }, [span]);
   // 表を動かした（日が替わった）・幅が変わった：同じ見た目の位置に置き直す
@@ -1128,14 +1166,17 @@ function WeekView({
 
   const todayKey = dayKey(now);
   return (
-    <div className="card cal-week slide" ref={weekRef} style={{ "--colw": `${cw}px`, "--cols": span * 3 } as React.CSSProperties}>
+    <div className="cal-week slide" ref={weekRef} style={{ "--colw": `${cw}px`, "--cols": span * 3 } as React.CSSProperties}>
       <div className="cal-week-head" ref={headRef}>
         <span className="cal-gut" />
         {strip.map((d) => (
-          <span key={dayKey(d)} className={`cal-week-day${dayKey(d) === todayKey ? " today" : ""}`}>
+          <button type="button" key={dayKey(d)} className={`cal-week-day${dayKey(d) === todayKey ? " today" : ""}`}
+            aria-current={dayKey(d) === todayKey ? "date" : undefined} aria-label={`${fullDate(d)}の日表示`}
+            tabIndex={d >= from && d < addDays(from, span) && span > 1 ? 0 : -1}
+            disabled={span === 1} onClick={() => onDay(d)}>
             <small>{WD[d.getDay()]}</small>
             <b>{d.getDate()}</b>
-          </span>
+          </button>
         ))}
       </div>
       {allDay.length > 0 && (
@@ -1143,14 +1184,15 @@ function WeekView({
           <span className="muted small cal-gut" style={{ gridColumn: 1, gridRow: 1 }}>
             終日
           </span>
-          {allDayBars(allDay, strip).map(({ it, from: c0, to: c1, row }) => (
+          {allDayBars(allDay, days).map(({ it, from: c0, to: c1, row }) => (
             <button
               key={it.id}
               type="button"
               onMouseEnter={(ev) => hoverOn(it, ev.currentTarget)}
               onMouseLeave={hoverOff}
-              className={`cal-allday-ev${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}`}
-              style={{ "--ev": it.color, gridColumn: `${c0 + 2} / ${c1 + 3}`, gridRow: row + 1 } as React.CSSProperties}
+              aria-label={`${it.title}　${monthDay(new Date(it.start))} ${it.event?.allDay ? "終日" : spanText(new Date(it.start), endOf(it))}`}
+              className={`cal-allday-ev${selectedId && it.event?.id === selectedId ? " selected" : ""}${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}`}
+              style={{ "--ev": it.color, gridColumn: `${c0 + span + 2} / ${c1 + span + 3}`, gridRow: row + 1 } as React.CSSProperties}
               onClick={(ev) => open(it, undefined, ev.currentTarget.getBoundingClientRect())}
             >
               {it.calColor && <i className="cal-ev-cal" style={{ background: it.calColor }} aria-hidden="true" />}
@@ -1161,7 +1203,7 @@ function WeekView({
       )}
       {hover && !drag && <HoverCard it={hover.it} rect={hover.rect} calendars={mac?.calendars ?? []} />}
       <div className="cal-week-body" ref={scroller} onWheel={() => (userScrolled.current = true)} onPointerDown={() => (userScrolled.current = true)}>
-        <div className="cal-hours">
+        <div className="cal-hours" style={{ height: 24 * HOUR_PX }}>
           {Array.from({ length: 24 }, (_, h) => (
             <span key={h} style={{ top: h * HOUR_PX }}>
               {p2(h)}:00
@@ -1177,7 +1219,7 @@ function WeekView({
             <div
               key={dayKey(d)}
               data-day={dayKey(d)}
-              className={`cal-col${isToday ? " today" : ""}${canWrite ? " can-create" : ""}`}
+              className={`cal-col${isToday ? " today" : ""}${d.getDay() === 6 || d.getDay() === 0 ? " weekend" : ""}${canWrite ? " can-create" : ""}`}
               style={{ height: 24 * HOUR_PX }}
               onMouseDown={(e) => {
                 const strip = (e.target as HTMLElement).classList?.contains("cal-add-strip");
@@ -1223,25 +1265,29 @@ function WeekView({
                 const ps = pv ? new Date(pv.ns) : s;
                 const pe = pv ? new Date(pv.ne) : e;
                 const top = ((ps.getHours() * 60 + ps.getMinutes()) / 60) * HOUR_PX;
-                const h = Math.max(22, ((pe.getTime() - ps.getTime()) / 3600000) * HOUR_PX);
-                const l = place.get(it.id) ?? { left: 0, width: 100, z: 1 };
+                const h = Math.max(14, ((pe.getTime() - ps.getTime()) / 3600000) * HOUR_PX - 4);
+                const time = c.cut ? spanText(new Date(it.start), endOf(it)) : `${hm(ps)} – ${hm(pe)}`;
+                const l = place.get(it.id) ?? { left: 0, width: 100 };
+                const width = (cw - gut) * l.width / 100 - 4;
                 const rec = it.hasTranscript || it.hasRecording || it.hasVideo || (it.source === "mac" && !!it.meetingId);
                 const live = now >= s && now < e;
                 const style: React.CSSProperties & { "--ev"?: string } = {
-                  top,
+                  top: top + 2,
                   height: h,
                   // 右端の空き（gut）を除いた幅の中に並べる
                   left: dragging ? "2px" : `calc((100% - ${gut}px) * ${l.left / 100} + 2px)`,
                   width: dragging ? "calc(100% - 4px)" : `calc((100% - ${gut}px) * ${l.width / 100} - 4px)`,
                   transform: dragging?.dDays ? `translateX(calc(${dragging.dDays} * (100% + 4px)))` : undefined,
-                  zIndex: dragging ? 50 : l.z,
+                  zIndex: dragging ? 50 : undefined,
                 };
                 if (it.color) style["--ev"] = it.color;
                 return (
                   <button
                     key={it.id}
                     type="button"
-                    className={`cal-ev${rec ? " rec" : ""}${live ? " live" : ""}${it.source === "crm" ? " crm" : ""}${it.source === "mac" || it.color ? " mac" : ""}${dragging ? " dragging" : ""}${l.width < 34 ? " narrow" : ""}${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}${selectedId && it.event?.id === selectedId ? " selected" : ""}`}
+                    tabIndex={d >= from && d < addDays(from, span) ? 0 : -1}
+                    aria-label={`${monthDay(d)}　${it.title}　${time}${rec ? live ? "　記録中" : "　記録あり" : ""}`}
+                    className={`cal-ev${h < 36 ? " short" : h >= 48 ? " long" : ""}${rec ? " rec" : ""}${live ? " live" : ""}${it.source === "crm" ? " crm" : ""}${it.source === "mac" || it.color ? " mac" : ""}${dragging ? " dragging" : ""}${width < 64 ? " narrow" : ""}${it.event?.myResponse ? ` rsvp-${it.event.myResponse}` : ""}${selectedId && it.event?.id === selectedId ? " selected" : ""}`}
                     style={style}
                     onMouseDown={(ev) => {
                       hoverOff();
@@ -1249,16 +1295,15 @@ function WeekView({
                     }}
                     onMouseEnter={(ev) => !drag && hoverOn(it, ev.currentTarget)}
                     onMouseLeave={hoverOff}
-                    onClick={(ev) => (!editable(it) || !movable) && open(it, undefined, ev.currentTarget.getBoundingClientRect())}
-                    onKeyDown={(ev) => it.event && ev.key === "Enter" && open(it)}
+                    onClick={(ev) => (ev.detail === 0 || !editable(it) || !movable) && open(it, undefined, ev.currentTarget.getBoundingClientRect())}
                   >
                     <b>
                       {it.calColor && <i className="cal-ev-cal" style={{ background: it.calColor }} title="カレンダーの色" aria-hidden="true" />}
                       {it.title}
                     </b>
-                    {(h >= 40 || dragging) && (
+                    {(h >= 36 || (span === 1 && width > 200) || dragging) && (
                       <small className={dragging ? "cal-ev-time-live" : undefined}>
-                        {c.cut ? spanText(new Date(it.start), endOf(it)) : `${hm(ps)}–${hm(pe)}`}
+                        {width < 92 && !dragging ? hm(ps) : time}
                       </small>
                     )}
                     {rec && <i className={`cal-ev-mark${live ? " live" : ""}`} title={live ? "記録中" : "記録あり"} aria-label={live ? "記録中" : "記録あり"} />}
@@ -1279,26 +1324,32 @@ function WeekView({
   );
 }
 
-function MonthView({ anchor, from, items, open, selected }: { anchor: Date; from: Date; items: CalendarItem[]; open: (it: CalendarItem, list?: CalendarItem[]) => void; selected: string }) {
-  const [sel, setSel] = useState(selected);
-  const grid = Array.from({ length: 42 }, (_, i) => addDays(from, i));
+function MonthView({ anchor, from, to, items, open, onPick, onDay }: {
+  anchor: Date;
+  from: Date;
+  to: Date;
+  items: CalendarItem[];
+  open: (it: CalendarItem, list?: CalendarItem[]) => void;
+  onPick: (day: Date) => void;
+  onDay: (day: Date) => void;
+}) {
+  const sel = dayKey(anchor);
+  const grid: Date[] = [];
   const byDay = new Map<string, CalendarItem[]>();
-  for (const it of items) {
-    const k = dayKey(new Date(it.start));
-    const l = byDay.get(k);
-    if (l) l.push(it);
-    else byDay.set(k, [it]);
+  for (let d = from; d < to; d = addDays(d, 1)) {
+    grid.push(d);
+    const next = addDays(d, 1);
+    byDay.set(dayKey(d), items.filter((it) => new Date(it.start) < next && endOf(it) > d).sort((a, b) => Date.parse(a.start) - Date.parse(b.start)));
   }
   const today = dayKey(new Date());
-  const list = (byDay.get(sel) ?? []).sort((a, b) => a.start.localeCompare(b.start));
-  const selDate = new Date(`${sel}T00:00:00`);
+  const list = byDay.get(sel) ?? [];
   // 月の表の右に、選んだ日の会議を並べる（サイドピーク）。狭い画面では表の下
   return (
     <div className="cal-month">
-      <section className="card cal">
-        <div className="cal-grid" role="grid">
+      <section className="cal">
+        <div className="cal-grid" role="group" aria-label="日付を選択">
           {[...WD.slice(1), WD[0]].map((w) => (
-            <span key={w} className="cal-wd" role="columnheader">
+            <span key={w} className="cal-wd">
               {w}
             </span>
           ))}
@@ -1309,43 +1360,44 @@ function MonthView({ anchor, from, items, open, selected }: { anchor: Date; from
               <button
                 key={k}
                 type="button"
-                role="gridcell"
                 className={`cal-day${d.getMonth() !== anchor.getMonth() ? " out" : ""}${k === sel ? " sel" : ""}${k === today ? " today" : ""}`}
-                aria-selected={k === sel}
-                aria-label={`${d.getMonth() + 1}月${d.getDate()}日 会議${its.length}件`}
-                onClick={() => setSel(k)}
+                aria-pressed={k === sel}
+                aria-current={k === today ? "date" : undefined}
+                aria-label={`${monthDay(d)} 予定${its.length}件`}
+                onClick={() => onPick(d)}
               >
                 <span className="cal-num">{d.getDate()}</span>
+                {its.length > 0 && <small className="cal-chip-count">{its.length}件</small>}
                 <span className="cal-chips">
                   {its.slice(0, 3).map((i) => (
                     <span key={i.id} className={`cal-chip${i.hasTranscript || i.hasRecording || i.hasVideo ? " rec" : ""}`}>
                       {i.title}
                     </span>
                   ))}
-                  {its.length > 3 && <span className="cal-more">+{its.length - 3}</span>}
+                  {its.length > 3 && <span className="cal-extra">ほか{its.length - 3}件</span>}
                 </span>
               </button>
             );
           })}
         </div>
       </section>
-      <aside className="card cal-peek" aria-label="選んだ日の会議">
+      <aside className="cal-peek" aria-label="選んだ日の予定">
         <div className="cal-peek-head">
           <h2 className="cal-peek-date">
-            {selDate.getMonth() + 1}月{selDate.getDate()}日（{WD[selDate.getDay()]}）
+            {monthDay(anchor)}（{WD[anchor.getDay()]}）
           </h2>
           <span className="small muted">{list.length}件</span>
+          <button className="mm-btn mm-sm mm-ghost" type="button" onClick={() => onDay(anchor)}>日表示へ <Icon name="chevron-right" /></button>
         </div>
         {list.length === 0 ? (
-          <p className="empty">この日の会議はありません。</p>
+          <p className="empty">この日の予定はありません。</p>
         ) : (
           <ul className="cal-peek-list">
             {list.map((it) => {
               const body = (
                 <>
                   <span className="cal-peek-time mono">
-                    {hm(new Date(it.start))}
-                    {it.durationMin != null ? ` ・ ${it.durationMin}分` : ""}
+                    {it.event?.allDay ? "終日" : `${hm(new Date(it.start))} – ${hm(endOf(it))}`}
                   </span>
                   <span className="cal-peek-title">{it.title}</span>
                   <span className="cal-peek-tags">

@@ -1,0 +1,89 @@
+// ビルドした Mac 用 UI を Tauri の外で開き、組み込みの試験用データだけで確認する。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { resolve, sep } from "node:path";
+
+const dist = process.env.MYREC_MAC_DIST;
+test("会議ノートの状態保持、カレンダー、会社・人、狭い画面での記録", { skip: !dist }, async () => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ locale: "ja-JP", timezoneId: "Asia/Tokyo", viewport: { width: 1280, height: 860 } });
+    const errors = [];
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", e => errors.push(e.message));
+    const origin = "https://preview.invalid";
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      const path = resolve(dist, url.pathname === "/" ? "index.html" : url.pathname.slice(1));
+      assert.ok(path.startsWith(resolve(dist) + sep));
+      return route.fulfill({ path });
+    });
+    await page.addInitScript(() => localStorage.setItem("myrec.audioChecked", "1"));
+    const open = path => page.goto(origin + "/?notices=none&live=off#/" + path);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const nav = name => page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name, exact: true });
+    const resize = async width => {
+      await page.setViewportSize({ width, height: 820 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    const fits = async selector => {
+      const overflow = await page.locator(selector).evaluateAll(els => els.filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 2).map(e => e.className));
+      assert.deepEqual(overflow, []);
+    };
+    await open("");
+    await page.locator(".meeting-note").waitFor();
+    await page.locator(".memo-pane").getByRole("button", { name: "編集", exact: true }).click();
+    const memo = page.getByRole("textbox", { name: "メモ", exact: true });
+    await memo.fill("編集中のメモを保持する");
+    const seek = page.getByRole("slider", { name: "再生位置" });
+    await seek.press("Home");
+    await seek.press("ArrowRight");
+    const position = await seek.inputValue();
+    assert.ok(Number(position) > 0);
+    await button("一覧を閉じる").click();
+    await button("一覧を表示").click();
+    assert.equal(await seek.inputValue(), position);
+    assert.equal(await memo.innerText(), "編集中のメモを保持する");
+    await button("横並び").click();
+    await page.locator(".meeting-note.is-split").waitFor();
+    await button("字幕を書き出す").click();
+    const exports = await page.getByRole("group", { name: "書き出す形式" }).innerText();
+    for (const format of ["SRT", "WebVTT", "Markdown"]) assert.ok(exports.includes(format), exports);
+    await page.keyboard.press("Escape");
+    await button("まとめ・メモ").click();
+    await page.getByRole("searchbox", { name: /会議名/ }).fill("この名前はない試験会議");
+    await page.getByText(/に一致する会議はありません/).first().waitFor();
+    await button("絞り込みを解除").first().click();
+    await page.locator(".meeting-note").waitFor();
+    await nav("カレンダー").click();
+    const views = page.getByRole("group", { name: "カレンダーの表示" });
+    await views.getByRole("button", { name: "週", pressed: true }).waitFor();
+    await page.locator(".cal-week").waitFor();
+    for (const name of ["日", "月", "リスト", "週"]) {
+      await views.getByRole("button", { name, exact: true }).click();
+      await views.getByRole("button", { name, exact: true, pressed: true }).waitFor();
+    }
+    await resize(390);
+    await views.getByRole("button", { name: "日", pressed: true }).waitFor();
+    await fits(".app-bar, .cal-page, .cal-bar, .nav");
+    await resize(1280);
+    await nav("会社・人").click();
+    await page.locator(".dir-entry a").first().click();
+    await page.locator(".dir-index .mm-item[aria-pressed=true]").waitFor();
+    await page.locator(".dir-title").first().fill("会社名を編集中");
+    await resize(390);
+    assert.equal(await page.locator(".dir-title").first().inputValue(), "会社名を編集中");
+    await open("meeting/m-live");
+    await page.locator(".live-header").waitFor();
+    for (const width of [320, 390, 768, 900, 1280]) {
+      await resize(width);
+      await fits(".app-bar, .nav, .live, .live-header, .live-actions");
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

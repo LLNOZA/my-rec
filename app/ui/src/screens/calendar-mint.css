@@ -1,0 +1,273 @@
+/* カレンダー。日・週は時間軸だけ、月・リストは一覧だけを縦にスクロールする。 */
+.cal-mint.page {
+  --cal-grid-line: color-mix(in srgb, var(--mm-line) 66%, transparent);
+  max-width: none;
+  height: 100%;
+  min-height: 330px;
+  padding: 0 clamp(16px, 1.6vw, 24px) 8px;
+  gap: 0;
+  line-height: 1.5;
+}
+.cal-mint .cal-main {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  border-bottom: 1px solid var(--mm-line);
+}
+.cal-mint.fill .cal-main { overflow: hidden; height: auto; }
+.cal-mint .cal-main > :is(.cal-table, .cal-month, .cal-more) { flex: none; }
+.cal-actions, .cal-mint .cal-foot, .cal-mint .cal-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  justify-content: space-between;
+}
+.cal-actions { justify-content: flex-end; white-space: nowrap; }
+.cal-mint .cal-foot {
+  margin-top: 8px;
+  color: var(--mm-muted);
+  font-size: var(--mm-text-meta);
+}
+.cal-mint .cal-foot .mm-btn { flex: none; }
+.cal-mint .cal-bar { flex: none; gap: 8px; padding: 16px 0; border: none; }
+.cal-mint .cal-nav { gap: 2px; }
+.cal-mint .cal-nav .cal-title { margin: 0 0 0 6px; padding: 0; letter-spacing: -.02em; white-space: nowrap; }
+.cal-mint .cal-find { position: relative; width: clamp(160px, 20vw, 240px); margin-left: auto; }
+.cal-mint .cal-find svg { color: var(--mm-muted); position: absolute; top: 50%; left: 10px; transform: translateY(-50%); pointer-events: none; }
+.cal-mint .cal-search { padding-left: 32px; }
+.cal-mint .cal-views { flex-wrap: nowrap; white-space: nowrap; }
+
+/* 月とカレンダーの選択。色とメインの指定はタッチでも使えるよう、常に表示する。 */
+.cal-mint .cal-picker[open] {
+  max-height: min(800px, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 12px;
+}
+.cal-mint .cal-picker .cal-side {
+  position: static;
+  min-height: 0;
+  max-height: none;
+  padding: 2px;
+  overscroll-behavior: contain;
+}
+.cal-picker .cal-side > * { flex: none; }
+.cal-picker .cal-picker-date { display: flex; flex: none; align-items: center; gap: 8px; }
+.cal-picker .cal-picker-date .mm-btn { flex: none; }
+.cal-picker .mini-day { font-size: 13px; height: 32px; }
+.cal-picker .mini-nav, .cal-picker .cal-star, .cal-picker .cal-color-btn { width: 32px; height: 32px; opacity: 1; }
+.cal-picker .mini-day.today, .cal-picker .mini-day.sel:not(.today) { color: var(--mm-mint-ink); background: var(--mm-mint-soft); font-weight: 700; }
+.cal-picker .mini-day.today:not(.sel) { background: none; }
+.cal-picker .mini-day:hover { background: var(--mm-sunken); }
+.cal-picker .mini-wd { font-size: var(--mm-text-small); }
+.cal-picker .cal-side-account { min-height: 32px; align-items: center; }
+.cal-picker .cal-side-row { padding-block: 1px; gap: 2px; }
+.cal-picker .cal-side-label { min-height: 32px; }
+.cal-picker .cal-side-row .cal-swatch { border-radius: 50%; }
+.cal-picker .cal-star.on { color: var(--mm-mint-ink); }
+.cal-picker .cal-side-group, .cal-picker .cal-google { border-top: 1px solid var(--mm-line); padding-top: 8px; }
+.cal-picker .cal-side-group.drop { box-shadow: none; background: var(--mm-mint-soft); }
+.cal-picker .mini-day:focus-visible { outline-offset: -2px; }
+
+/* 週・日。1時間の高さはドラッグ・貼り付け位置と同じ HOUR_PX を使う。 */
+.cal-mint .cal-week { --gut: 48px; touch-action: pan-y; }
+.cal-mint .cal-week-head { flex: none; }
+.cal-mint .cal-week-day {
+  appearance: none;
+  background: none;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 0 8px;
+  height: 59px;
+  border: none;
+  cursor: pointer;
+}
+.cal-mint .cal-week-day:disabled { cursor: default; opacity: 1; }
+.cal-mint .cal-week-day:enabled:hover { background: var(--mm-sunken); }
+.cal-mint .cal-week-day:focus-visible, .cal-mint .cal-row:focus-visible { outline-offset: -2px; }
+.cal-mint .cal-week-day small { font-size: 12px; line-height: 18px; }
+.cal-mint .cal-week-day b { font-size: 18px; font-weight: 600; line-height: 26px; width: 31px; color: var(--mm-ink); }
+.cal-mint .cal-week-day.today small { color: var(--mm-mint-ink); }
+.cal-mint .cal-week-day.today b { border-radius: 8px; background: var(--mm-mint-soft); color: var(--mm-mint-ink); }
+.cal-mint .cal-week.slide :is(.cal-hours, .cal-gut) { z-index: 51; }
+.cal-mint .cal-allday { max-height: min(28%, 148px); overflow-y: auto; flex: none; }
+.cal-mint .cal-hours span { font: var(--mm-text-small)/1.5 var(--mm-mono); right: 8px; transform: translateY(3px); }
+.cal-mint .cal-col { border-color: var(--cal-grid-line); }
+.cal-mint .cal-col.today { background: none; }
+.cal-mint .cal-col.weekend { background: color-mix(in srgb, var(--mm-sunken) 55%, var(--mm-surface)); }
+.cal-mint .cal-hline { border-top: 1px solid var(--cal-grid-line); pointer-events: none; }
+.cal-mint .cal-now { z-index: 0; pointer-events: none; }
+.cal-mint .cal-add-strip:hover { background: none; }
+.cal-mint .cal-ghost { background: var(--mm-mint-soft); border-color: var(--mm-mint-ink); color: var(--mm-mint-ink); overflow: hidden; }
+.cal-mint .cal-ev, .cal-mint .cal-allday-ev {
+  color: var(--mm-ink);
+  background: color-mix(in srgb, var(--mm-line) 52%, var(--mm-surface));
+  border: 0;
+  box-shadow: 0 0 0 1px var(--mm-surface);
+  border-radius: var(--mm-radius-sm);
+  font: 600 var(--mm-text-meta)/1.3 var(--mm-sans);
+  font-variant-numeric: tabular-nums;
+  padding: 4px 6px;
+  min-width: 0;
+  justify-content: start;
+}
+.cal-mint .cal-allday-ev { padding-block: 1px; }
+.cal-mint .cal-ev.mac, .cal-mint .cal-allday-ev {
+  background: color-mix(in srgb, var(--ev, var(--mm-line)) 18%, var(--mm-surface));
+  color: color-mix(in srgb, var(--ev, var(--mm-ink)) 26%, var(--mm-ink));
+}
+.cal-mint .cal-ev.rec:not(.mac), .cal-mint :is(.cal-allday-ev, .cal-ev).selected {
+  background: var(--mm-mint-soft); color: var(--mm-mint-ink);
+}
+.cal-mint .cal-ev b, .cal-mint .cal-ev.mac b {
+  font-weight: 600;
+  line-height: 1.24;
+  color: inherit;
+  padding: 0;
+  flex: none;
+}
+.cal-mint .cal-ev.rec b { padding-right: 8px; }
+.cal-mint .cal-ev.long b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+.cal-mint .cal-ev small, .cal-mint .cal-ev.mac small {
+  color: inherit; font-family: var(--mm-sans); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; flex: none;
+}
+.cal-mint .cal-ev.short { padding-block: 0; justify-content: center; }
+.cal-mint .cal-ev.long { padding-block: 3px; }
+.cal-mint .cal-ev.narrow.long b { -webkit-line-clamp: 3; }
+.cal-mint.day .cal-ev.short { flex-direction: row; justify-content: start; align-items: center; gap: 10px; }
+.cal-mint.day .cal-ev.short b { flex: 0 1 auto; }
+.cal-mint.day .cal-ev.long { padding-block: 1px; }
+.cal-mint .cal-ev.narrow .cal-ev-time-live { display: block; }
+.cal-mint .cal-ev.dragging.short b { display: none; }
+.cal-mint .cal-ev.narrow { padding-inline: 2px; }
+.cal-mint :is(.cal-ev.mac, .cal-allday-ev):is(.rsvp-needsAction, .rsvp-tentative) {
+  border: 1px dashed color-mix(in srgb, var(--ev) 65%, var(--mm-muted));
+  color: var(--mm-ink);
+}
+.cal-mint :is(.cal-ev.mac, .cal-allday-ev).rsvp-declined { background: var(--mm-sunken); opacity: .7; }
+.cal-mint :is(.cal-ev, .cal-allday-ev):hover { text-decoration: underline; text-underline-offset: 2px; }
+.cal-mint :is(.cal-ev, .cal-allday-ev).selected, .cal-mint :is(.cal-ev, .cal-allday-ev):focus-visible {
+  outline: 2px solid var(--mm-mint-ink); outline-offset: -2px; box-shadow: none; z-index: 40;
+}
+.cal-mint .cal-ev.dragging { opacity: .9; cursor: grabbing; box-shadow: 0 6px 18px rgb(0 0 0 / .18); }
+.cal-mint .cal-hover { max-width: calc(100vw - 16px); overflow-wrap: anywhere; }
+.cal-mint .cal-hover-title { min-width: 0; }
+.cal-mint .cal-hover-title b { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 月と選択日の一覧 */
+.cal-mint .cal-month { grid-template-columns: minmax(0, 1fr) clamp(240px, 24vw, 340px); gap: 20px; }
+.cal-mint .cal { padding: 0; }
+.cal-mint .cal-grid { gap: 0; }
+.cal-mint .cal-day {
+  min-height: clamp(86px, 11dvh, 128px);
+  justify-content: start;
+  align-items: start;
+  border-radius: 0;
+  border: none;
+  border-top: 1px solid var(--mm-line);
+  gap: 3px;
+  padding: 6px;
+}
+.cal-mint .cal-wd { padding: 8px 0; }
+.cal-mint .cal-day.sel { background: var(--mm-sunken); font-weight: 700; }
+.cal-mint .cal-day:focus-visible { outline-offset: -2px; }
+.cal-mint .cal-day.out { opacity: .7; }
+.cal-mint .cal-num { text-align: center; width: 28px; font: 600 14px/24px var(--mm-sans); }
+.cal-mint .cal-day.today .cal-num, .cal-mint .cal-day.sel .cal-num { background: var(--mm-mint-soft); color: var(--mm-mint-ink); border-radius: 6px; }
+.cal-mint .cal-peek { top: 0; max-height: calc(100dvh - 182px); }
+.cal-mint .cal-peek-head { align-items: center; padding: 0 4px 4px; gap: 6px; }
+.cal-mint .cal-peek-date { font-size: 15px; }
+.cal-mint .cal-peek-head .mm-btn { margin-left: auto; }
+.cal-mint .cal-peek-list { padding-inline: 0; }
+.cal-mint .cal-chip-count { display: none; }
+.cal-mint .cal-extra { color: var(--mm-muted); font-size: 11px; }
+.cal-mint .cal-chip { padding: 1px 4px; }
+.cal-mint .cal-tr { line-height: 1.55; }
+
+/* 外部の予定と myrec 専用の情報は見出し・余白と面で区別。 */
+.cal-mint .cal-panel { border-radius: var(--mm-radius-lg); overscroll-behavior: contain; }
+.cal-mint .cal-panel .cal-section { border: none; background: var(--mm-surface); border-radius: 0; }
+.cal-mint .cal-panel .cal-private { border-radius: var(--mm-radius-md); background: var(--mm-sunken); }
+.cal-mint .cal-section-heading > svg, .cal-mint .cal-summary-notes summary { color: var(--mm-muted); }
+.cal-mint .cal-private .cal-section-heading > svg, .cal-mint .prep-private { color: var(--mm-mint-ink); }
+.cal-mint .cal-readonly { background: var(--mm-sunken); color: var(--mm-muted); }
+.cal-mint .prep-field textarea.input:focus-visible { border-color: var(--mm-mint-ink); outline-color: var(--mm-mint-ink); }
+.cal-mint .prep-file .prep-file-ai input { accent-color: var(--mm-mint-ink); }
+.cal-mint .cal-panel :is(.cal-select, .cal-join-sub, .cal-join-main, .cal-bare) { min-width: 0; max-width: 100%; }
+.cal-mint .cal-panel .cal-join { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.cal-mint .cal-panel .cal-panel-head .btn-icon { flex: none; width: 32px; }
+.cal-mint .cal-heading-actions .btn { padding: 0 9px; }
+.cal-mint .cal-heading-actions .btn-icon { width: 32px; }
+.cal-mint .cal-heading-actions { gap: 5px; }
+.cal-mint .cal-panel .cal-bare:focus-visible { outline: 2px solid var(--mm-mint-ink); }
+.cal-mint .cal-panel .cal-event-title { font-size: 20px; letter-spacing: -.025em; }
+.cal-mint .cal-panel .cal-panel-title { font-size: 19px; }
+.cal-mint .cal-section-heading strong { font-size: var(--mm-text-section); }
+.cal-mint .free-slots { overflow-wrap: anywhere; }
+.cal-mint .free-slots .dialog-actions { flex-wrap: wrap; }
+
+@media (max-width: 960px) {
+  .cal-mint .cal-month { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cal-mint .cal-peek { position: static; max-height: none; }
+  .cal-mint .cal-chips { display: none; }
+  .cal-mint .cal-chip-count { display: block; color: var(--mm-muted); font-size: 11px; }
+  .cal-mint .cal-day { min-height: 60px; align-items: center; }
+  .cal-mint .cal-ev { padding-inline: 4px; }
+  .cal-mint .cal-ev b { font-size: 11px; }
+}
+@media (max-width: 760px) {
+  .cal-mint.page { padding-inline: 10px; }
+  .cal-mint .cal-bar { gap: 6px; padding: 10px 0; }
+  .cal-mint .cal-nav .cal-title { font-size: 14px; }
+  .cal-mint .cal-nav .mm-secondary { padding-inline: 10px; }
+  .cal-mint .cal-find { flex: 1 0 100%; order: 3; }
+  .cal-mint .cal-views { margin-left: auto; }
+  .cal-mint .cal-week { --gut: 44px; }
+  .cal-mint .cal-hours span { right: 6px; }
+  .cal-mint.day .cal-week-day { height: 40px; padding-block: 3px 8px; }
+  .cal-mint .cal-foot { margin-top: 4px; }
+  .cal-mint .cal-tr { padding: 9px 6px; gap: 5px 8px; grid-template-columns: 1fr auto; }
+  .cal-mint .cal-tr > :nth-child(3), .cal-mint .cal-tr > :nth-child(5) { display: block; }
+  .cal-mint .cal-tr > :nth-child(3) { color: var(--mm-muted); font-size: 12px; grid-column: 1; }
+  .cal-mint .cal-tr > :nth-child(4) { grid-column: 1; }
+  .cal-mint .cal-tr > :nth-child(5) { grid-column: 2; grid-row: 1 / 5; }
+  .cal-mint .cal-tr.cal-th { display: none; }
+  .cal-mint .cal-name { grid-column: 1; overflow-wrap: anywhere; white-space: normal; }
+  .cal-mint .cal-dayhead { padding: 8px 6px; }
+  .cal-mint .cal-day { min-height: 55px; padding-inline: 1px; }
+}
+@media (max-width: 550px) {
+  .cal-mint .cal-nav { width: 100%; }
+  .cal-mint .cal-views { margin-left: 0; }
+  .cal-mint .cal-find { flex: 1 1 130px; order: 0; }
+  .cal-mint .cal-nav .cal-title { margin-left: 0; }
+  .cal-mint .cal-panel .cal-event-title { font-size: 18px; }
+  .cal-mint .cal-panel .cal-section { padding: 9px; }
+  .cal-mint .cal-heading-actions { width: 100%; justify-content: start; }
+  .cal-mint .cal-panel .cal-time { font-size: 14px; }
+  .cal-mint .cal-panel .cal-field-name { width: auto; min-width: 4em; }
+  .cal-mint .cal-when { gap: 3px; }
+  .cal-mint .free-slots { padding: 16px; max-width: calc(100vw - 16px); width: 100%; }
+  .cal-mint .free-slots :is(.free-field, .free-pair, .input) { min-width: 0; max-width: 100%; }
+  .cal-mint .free-slots .free-field { grid-template-columns: minmax(0, 1fr); }
+  .cal-mint .free-slots .free-pair { gap: 3px; }
+  .cal-mint .free-slots .free-pair input { width: 0; flex: 1 1 0; }
+  .cal-mint .free-slots .free-pair input[type=date] { font-size: 13px; }
+  .cal-mint .free-slots .free-checks { flex-wrap: wrap; gap: 8px 14px; }
+  .cal-mint .free-slots .booking-url { flex-wrap: wrap; }
+  .cal-mint .free-slots .input { padding-inline: 4px; }
+}
+@media (max-width: 374px) {
+  .cal-mint .free-slots .free-pair:has([type=date]) { flex-direction: column; gap: 2px; line-height: 1; }
+  .cal-mint .free-slots .free-pair input[type=date] { flex: none; width: 100%; font-size: 16px; }
+  .cal-mint .cal-find { flex-basis: 100%; order: 3; }
+  .cal-mint .cal-bar { gap: 4px; padding-block: 6px; }
+  .cal-mint .cal-nav .mm-secondary { padding-inline: 5px; }
+  .cal-mint .cal-foot { font-size: 11px; }
+}
+@media (forced-colors: active) {
+  .cal-mint :is(.cal-ev, .cal-allday-ev, .cal-chip) { border: 1px solid ButtonText; }
+  .cal-mint .cal-day.sel { outline: 2px solid Highlight; outline-offset: -2px; }
+}

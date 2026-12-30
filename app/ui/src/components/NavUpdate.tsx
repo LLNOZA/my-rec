@@ -1,4 +1,4 @@
-// 左のメニューの下：アプリの版と、更新の確認（Mac アプリだけ）。押すとその場で確かめ、新しい版があれば「更新して再起動」
+// 上部メニュー：アプリの版と、更新の確認（Mac アプリだけ）。押すとその場で確かめ、新しい版があれば「更新して再起動」
 import { useEffect, useState } from "react";
 import { api, errorMessage, isTauri, on } from "../api";
 import type { UpdateState } from "../types";
@@ -20,7 +20,7 @@ export function NavUpdate() {
         className="nav-update available"
         disabled={busy}
         onClick={() => api.installUpdate().catch((e) => toast(`更新できませんでした：${errorMessage(e)}`))}
-        title={u.notes ?? undefined}
+        title={u.state === "downloading" ? "入れ替えています…" : `${u.version} に更新して再起動　${u.notes ?? ""}`}
       >
         <span className="nav-update-dot" aria-hidden="true" />
         <span>{u.state === "downloading" ? "入れ替えています…" : `${u.version} に更新して再起動`}</span>
@@ -42,7 +42,7 @@ export function NavUpdate() {
           (e) => toast(errorMessage(e)),
         )
       }
-      title="新しい版があるか確かめる"
+      title={`v${u.current} ・ 新しい版があるか確かめる`}
     >
       <span className="mono">v{u.current}</span>
       <span>{u.state === "checking" ? "確かめています…" : "更新を確かめる"}</span>

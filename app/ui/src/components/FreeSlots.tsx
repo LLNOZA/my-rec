@@ -1,4 +1,4 @@
-// 17.56 空き日程：左の一覧で表示しているカレンダー（すべてのアカウント）の予定を合わせて、空いている時間を
+// 17.56 空き日程：表示しているカレンダー（すべてのアカウント）の予定を合わせて、空いている時間を
 // 「12/08 (火) 10:00-12:00」の形で出す。コピーしてメールなどに貼る。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
@@ -148,7 +148,7 @@ export function FreeSlotsDialog({ calendars, hidden, primary, onClose }: { calen
     >
       <h2 id="free-slots-title">空き日程</h2>
       <p className="muted small free-accounts">
-        左で表示している {accounts.length} 個のカレンダーの予定を合わせて探します{accounts.length ? `（${accounts.join("・")}）` : ""}。「空き」の予定・断った予定・終日や 24 時間以上続く予定は、ふさがっていないとみなします（「予定あり」にした終日の予定は除く）。
+        表示中の {accounts.length} 個のカレンダーの予定を合わせて探します{accounts.length ? `（${accounts.join("・")}）` : ""}。「空き」の予定・断った予定・終日や 24 時間以上続く予定は、ふさがっていないとみなします（「予定あり」にした終日の予定は除く）。
       </p>
       <div className="free-form">
         <label className="free-field">
@@ -288,7 +288,7 @@ export function BookingSection({ calendars, primary, period, opts }: { calendars
       {link === undefined ? (
         <p className="muted small">読んでいます…</p>
       ) : !targets.length ? (
-        <p className="muted small">{err ?? "Google カレンダーを myrec につなぐと、外の人が空き枠から予約できるリンクを作れます（カレンダーの左の一覧の「Google とつなぐ」）。"}</p>
+        <p className="muted small">{err ?? "Google カレンダーを myrec につなぐと、外の人が空き枠から予約できるリンクを作れます。「表示するカレンダー」から「Google アカウントをつなぐ」を選んでください。"}</p>
       ) : (
         <>
           <p className="muted small booking-note">

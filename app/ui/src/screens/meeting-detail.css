@@ -1,0 +1,253 @@
+/* 詳細は履歴の横・モーダル・単独画面で共用。data-layout は詳細欄の実幅で決まる。 */
+.meeting-note {
+  --note-gutter: var(--mm-space-8);
+  --note-measure: 830px;
+  --note-gap: var(--mm-space-5);
+  font-size: var(--mm-text-body);
+  line-height: 1.65;
+  color: var(--mm-ink);
+}
+.meeting-note.is-split { --note-measure: 100%; }
+.meeting-note[data-layout="compact"] { --note-gutter: var(--mm-space-4); --note-gap: var(--mm-space-4); }
+.meeting-note > :is(.note-header, .detail-body, .player-bar, .card) {
+  width: 100%;
+  max-width: var(--note-measure);
+  margin-inline: auto;
+}
+.meetings-page .meeting-note .detail-back { display: none; }
+.meeting-note .note-header { padding: var(--mm-space-5) var(--note-gutter) 0; }
+.meeting-note :is(.note-meta, .note-guests, .note-roster, .note-avatars, .note-modes, .note-actions, .note-private) {
+  display: flex;
+  align-items: center;
+  gap: var(--mm-space-2);
+  min-width: 0;
+}
+.meeting-note .note-meta {
+  flex-wrap: wrap;
+  gap: 2px var(--mm-space-2);
+  font-size: var(--mm-text-control);
+  font-variant-numeric: tabular-nums;
+  color: var(--mm-muted);
+  margin-bottom: var(--mm-space-1);
+}
+.meeting-note .note-meta > svg, .meeting-note .note-actions > .mm-btn svg { color: var(--mm-mint-ink); }
+.meeting-note .note-meta > time { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--mm-space-2); min-width: 0; }
+.meeting-note .note-meta time > span { white-space: nowrap; }
+.meeting-note .note-duration { font-size: var(--mm-text-meta); }
+.meeting-note .note-index { margin-inline-start: auto; }
+.meeting-note .note-meta .menu, .meeting-note .note-actions .menu { color: var(--mm-ink); max-width: calc(100vw - 16px); }
+.meeting-note .note-index [aria-current] { background: var(--mm-mint-soft); font-weight: 700; }
+.meeting-note .note-title {
+  margin: 0;
+  font-size: var(--mm-text-title);
+  line-height: 1.42;
+  letter-spacing: -.035em;
+}
+.meeting-note .note-title .inline-title { display: block; font: inherit; letter-spacing: inherit; width: 100%; }
+.meeting-note .note-guests { margin: var(--mm-space-2) 0 var(--mm-space-3); }
+.meeting-note .note-roster {
+  flex: 0 1 auto;
+  min-height: var(--mm-height-sm);
+  margin-right: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--mm-muted);
+  font-size: var(--mm-text-meta);
+}
+.meeting-note .note-roster:hover { color: var(--mm-ink); }
+.meeting-note .note-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meeting-note .note-avatars { gap: 0; flex: none; }
+.meeting-note .note-avatars b {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-weight: 600;
+  font-size: var(--mm-text-small);
+  background: var(--mm-sunken);
+  border: 2px solid var(--mm-surface);
+}
+.meeting-note .note-avatars b:first-child { background: var(--mm-mint-soft); color: var(--mm-mint-ink); }
+.meeting-note .note-avatars b + b { margin-left: -5px; }
+.meeting-note .note-guests .mm-btn { flex: none; }
+.meeting-note .note-modes { flex-wrap: wrap; border-bottom: 1px solid var(--mm-line); }
+.meeting-note .note-actions { margin-left: auto; gap: var(--mm-space-1); }
+.meeting-note .note-actions .send-menu > .btn {
+  height: auto;
+  min-height: var(--mm-height-sm);
+  padding: var(--mm-space-1) var(--mm-space-2);
+  color: var(--mm-muted);
+  font: 500 var(--mm-text-meta)/1.5 var(--mm-sans);
+  border: 0;
+  background: transparent;
+  border-radius: var(--mm-radius-sm);
+}
+.meeting-note .note-actions .send-menu > .btn:hover,
+.meeting-note .note-actions [aria-expanded="true"] { color: var(--mm-ink); background: var(--mm-sunken); }
+
+/* 見出しから本文、次の見出しまでの間隔をそろえる。 */
+.meeting-note .detail-body > .detail-main {
+  padding: var(--note-gap) var(--note-gutter) var(--mm-space-10);
+  gap: var(--note-gap);
+}
+.meeting-note .detail-sec { gap: var(--mm-space-2); scroll-margin-top: var(--note-gap); overflow-wrap: anywhere; }
+.meeting-note .sec-head { min-height: 26px; }
+.meeting-note .sec-head h2, .meeting-note .digest h3 {
+  font-size: var(--mm-text-section);
+  line-height: 1.55;
+  color: var(--mm-ink);
+}
+.meeting-note .digest { gap: var(--note-gap); }
+.meeting-note .digest h3 { margin-bottom: var(--mm-space-2); }
+.meeting-note .digest :is(li, p:not(.small)), .meeting-note .digest-lead { font-size: var(--mm-text-body); line-height: 1.8; }
+.meeting-note .digest :is(ul, ol) { padding-left: 2.2em; list-style: decimal-leading-zero; }
+.meeting-note .digest li::marker {
+  content: counter(list-item, decimal-leading-zero) "  ";
+  color: var(--mm-mint-ink);
+  font: 500 var(--mm-text-meta)/1.5 var(--mm-mono);
+}
+.meeting-note :is(.digest .ask-time, .todo-row .ask-time) { font-size: var(--mm-text-small); text-underline-offset: 3px; }
+.meeting-note .detail-sec > .sec-head .btn:not(.btn-primary) {
+  height: var(--mm-height-sm);
+  padding: 0 var(--mm-space-2);
+  border: 0;
+  color: var(--mm-muted);
+  font-size: var(--mm-text-meta);
+  font-weight: 500;
+}
+.meeting-note :is(#h-todo, #h-memo) { margin-right: 0; }
+.meeting-note :is(.todo-row, .todo-add) { padding: 2px 0; gap: var(--mm-space-2); }
+.meeting-note .todo-row input[type=checkbox] { width: 16px; height: 16px; margin-top: 5px; }
+.meeting-note .todo-text, .meeting-note .todo-add input { font-size: var(--mm-text-body); }
+.meeting-note .todo-tag { padding-inline: 6px; border: 0; font-size: var(--mm-text-small); }
+.meeting-note .todo-add input::placeholder { font-size: var(--mm-text-meta); color: var(--mm-muted); }
+.meeting-note :is(#sec-memo, #sec-info) { border-top: 1px solid var(--mm-line); padding-top: var(--mm-space-3); }
+.meeting-note .note-private { gap: 4px; color: var(--mm-muted); font-size: var(--mm-text-meta); }
+.meeting-note .memo-pane .sec-head .mm-btn { margin-left: auto; }
+.meeting-note .memo-pane, .meeting-note .detail-prev { display: flex; flex-direction: column; gap: var(--mm-space-2); }
+.meeting-note .memo-pane .memo-ed { min-height: 140px; }
+.meeting-note .memo-pane .memo-tools { top: 0; }
+.meeting-note .memo-pane .memo-body { font-size: var(--mm-text-body); line-height: 1.8; }
+.meeting-note .memo-pane:not(.is-editing) .memo-ed { min-height: 0; border: 0; }
+.meeting-note .memo-pane:not(.is-editing) .memo-body { padding: 0; min-height: var(--mm-height-sm); cursor: text; }
+.meeting-note .memo-pane:not(.is-editing) .memo-body p.is-editor-empty:first-child::before { content: "メモを追加"; }
+.meeting-note .memo-pane:not(.is-editing) .memo-tools { display: none; }
+.meeting-note .memo-pane .memo-body blockquote { border: 0; }
+.meeting-note :is(.prev-meeting, .event-info, .people-card) { padding: 0; border: 0; }
+.meeting-note .prev-meeting .sec-head h2 { font-size: var(--mm-text-body); }
+.meeting-note .people-edit-actions { flex-wrap: wrap; }
+
+/* 字幕とノートのスクロール・再生位置は別々に保持する。 */
+.meeting-note .detail-body > .detail-caps {
+  padding: var(--note-gap) var(--note-gutter) 0;
+  border: 0;
+  background: var(--mm-surface);
+}
+.meeting-note.is-split .detail-body > .detail-caps { background: var(--mm-sunken); padding-inline: var(--mm-space-4); }
+.meeting-note .detail-tx-scroll { padding-inline: 0; }
+/* 一致箇所へ自動で移動しても、検索語と前後のボタンは入力中の位置に残す。 */
+.meeting-note .tx-head:focus-within { position: sticky; top: 0; z-index: 2; background: var(--mm-surface); padding-bottom: 4px; }
+.meeting-note.is-split .tx-head:focus-within { background: var(--mm-sunken); }
+.meeting-note .tx-tools { gap: var(--mm-space-2); width: 100%; }
+.meeting-note .tx-search { flex: 1 1 280px; min-width: min(100%, 280px); }
+.meeting-note .tx-search .input { width: 100%; min-width: 0; }
+.meeting-note .tx-tools .btn { height: var(--mm-height-sm); padding: 0 var(--mm-space-2); font-size: var(--mm-text-meta); }
+.meeting-note .detail-tx .card.tx { background: transparent; padding: 0; }
+.meeting-note .detail-tx .tx-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 var(--mm-space-2);
+  padding: var(--mm-space-2) var(--mm-space-1);
+  border-radius: var(--mm-radius-sm);
+  align-items: center;
+}
+.meeting-note .detail-tx .tx-row .chip {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mm-mint-ink);
+  font: 600 var(--mm-text-meta)/1.5 var(--mm-sans);
+}
+.meeting-note .detail-tx .tx-time { font-size: var(--mm-text-meta); }
+.meeting-note .detail-tx .tx-row :is(.tx-text, .tx-editor) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  color: var(--mm-ink);
+  font-size: var(--mm-text-body);
+  line-height: 1.8;
+}
+.meeting-note .tx-editor-actions { flex-wrap: wrap; }
+.meeting-note .detail-tx .tx-search .btn-icon { flex: none; width: var(--mm-height-sm); }
+.meeting-note .detail-tx .tx-speaker-filter { max-width: 100%; }
+.meeting-note .detail-tx .tx-speaker-filter select { max-width: min(100%, 220px); }
+.meeting-note .detail-tx .tx-row.search-cur { box-shadow: none; background: var(--mm-mint-soft); }
+.meeting-note .tx-row .hl { color: var(--mm-ink); background: var(--mm-mint-soft); text-decoration: underline; }
+.meeting-note .detail-body > .detail-ask { border: 0; padding: var(--note-gap) var(--note-gutter); }
+.meeting-note.is-split .detail-ask { width: 55%; box-shadow: none; }
+.meeting-note .detail-body.narrow > .detail-ask { box-shadow: none; }
+
+/* 再生位置と速度はノート・字幕のどちらからでも操作できる。 */
+.meeting-note > .player-bar, .meeting-note .detail-body.narrow ~ .player-bar {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: var(--mm-space-2) var(--note-gutter) var(--mm-space-4);
+  border: 0;
+}
+.meeting-note .player-bar .player-row {
+  min-width: min(100%, 260px);
+  padding: var(--mm-space-2) var(--mm-space-3);
+  background: var(--mm-sunken);
+  border-radius: var(--mm-radius-md);
+  color: var(--mm-muted);
+  gap: var(--mm-space-2);
+  font-size: var(--mm-text-small);
+  font-variant-numeric: tabular-nums;
+}
+.meeting-note .player-bar .player-row :is(.play, .rate) {
+  border: 0;
+  width: auto;
+  min-width: var(--mm-height-sm);
+  height: var(--mm-height-sm);
+  background: transparent;
+  color: var(--mm-ink);
+  font: 500 var(--mm-text-meta)/1 var(--mm-sans);
+  padding: 0 var(--mm-space-1);
+}
+.meeting-note .player-bar .player-row :is(.play, .rate):hover { background: var(--mm-surface); }
+.meeting-note .player-bar .play :is(path, rect) { fill: currentColor; }
+.meeting-note .player-bar .range { flex: 1; min-width: 0; height: 30px; }
+.meeting-note .player-bar .range::-webkit-slider-runnable-track { height: 3px; }
+.meeting-note .player-bar .range::-webkit-slider-thumb { margin-top: -5px; }
+.meeting-note .player-bar .range::-moz-range-track { height: 3px; }
+
+.meeting-note[data-layout="compact"] .note-header { padding-top: var(--mm-space-2); }
+.meeting-note[data-layout="compact"] .note-meta { flex-wrap: nowrap; font-size: var(--mm-text-small); gap: 2px 4px; }
+.meeting-note[data-layout="compact"] .note-meta > time { column-gap: 4px; }
+.meeting-note[data-layout="compact"] .note-year { display: none; }
+.meeting-note[data-layout="compact"] .note-meta .mm-status { flex: none; }
+.meeting-note[data-layout="compact"] .note-meta > svg { flex: none; }
+.meeting-note[data-layout="compact"] .note-title { font-size: 21px; }
+.meeting-note[data-layout="compact"] .note-guests { margin-block: var(--mm-space-1); }
+.meeting-note[data-layout="compact"] .note-modes { gap: 0; }
+.meeting-note[data-layout="compact"] .note-actions { gap: 0; }
+.meeting-note[data-layout="compact"] .note-actions .mm-btn { padding-inline: 4px; gap: 4px; }
+.meeting-note[data-layout="compact"] .note-modes .mm-tabs button { padding-inline: 4px; }
+.meeting-note[data-layout="compact"] .note-actions .send-menu > .btn { padding-inline: 4px; }
+.meeting-note[data-layout="compact"] .note-avatars b:nth-child(n+3) { display: none; }
+.meeting-note[data-layout="compact"] .player-row { padding: 4px; gap: 4px; }
+.meeting-note[data-layout="compact"] .tx-replace { grid-template-columns: minmax(0, 1fr); }
+.meeting-note[data-layout="compact"] .tx-replace > .small { grid-column: auto; }
+@media (max-height: 590px) {
+  .meeting-note .note-header { padding-top: 4px; max-height: 42%; overflow-y: auto; }
+  .meeting-note .note-guests { margin: 0; }
+  .meeting-note .detail-body.narrow ~ .player-bar, .meeting-note > .player-bar { padding-block: 4px; }
+}
+@media (pointer: coarse) {
+  .meeting-note :is(.tx-tools .btn, .note-roster, .note-actions .send-menu > .btn, .player-row .play, .player-row .rate) {
+    min-block-size: var(--mm-height-lg);
+  }
+  .meeting-note .memo-pane .memo-body { font-size: 16px; }
+}

@@ -98,6 +98,7 @@ test('run notifications protect one stale fetch, then accept confirmed state wit
     useState: () => [null, (value) => { if (value?.runs) rendered = value; }],
     useCallback: (f) => f,
     useEffect: (f) => { effect = f; },
+    useLayoutEffect: (f) => f(),
   };
   const api = {
     webLiveMeeting: async () => 'meeting',

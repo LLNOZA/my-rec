@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="ja" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mono Mint — myrec デザインシステム</title>
+    <link rel="icon" href="../../app/ui/public/brand/myrec-mark.svg" />
+    <link rel="stylesheet" href="../../app/ui/src/mono-mint/tokens.css" />
+    <link rel="stylesheet" href="../../app/ui/src/mono-mint/components.css" />
+    <link rel="stylesheet" href="patterns.css" />
+    <link rel="stylesheet" href="guide.css" />
+    <script src="examples.js" defer></script>
+    <script src="guide.js" defer></script>
+  </head>
+  <body class="mm">
+    <header class="mast">
+      <a class="wordmark" href="#overview" aria-label="myrec トップ">
+        <img class="light-logo" src="../../app/ui/public/brand/myrec-logo.svg" alt="myrec" />
+        <img class="dark-logo" src="../../app/ui/public/brand/myrec-logo-dark.svg" alt="myrec" />
+      </a>
+      <span class="product">デザインシステム</span>
+      <select id="jump" class="mm-input" aria-label="ページ"></select>
+      <div class="mm-segment" id="theme" role="group" aria-label="配色">
+        <button data-theme="system">自動</button>
+        <button data-theme="light" aria-pressed="true">ライト</button>
+        <button data-theme="dark">ダーク</button>
+        <button data-theme="gray">グレー</button>
+      </div>
+    </header>
+    <div class="guide">
+      <aside class="sidebar">
+        <nav aria-label="デザインシステムの目次">
+          <h2>基本設計</h2>
+          <a href="#overview">概要</a>
+          <a href="#color">色の使い分け</a>
+          <a href="#type">文字・余白・角丸</a>
+          <h2>共通部品</h2>
+          <a href="#actions">ボタンと入力</a>
+          <a href="#selection">選択と移動</a>
+          <a href="#states">状態とダイアログ</a>
+          <h2>画面パターン</h2>
+          <a href="#meetings">会議ノート</a>
+          <a href="#calendar">カレンダー</a>
+          <a href="#other">会社・人、AI、設定</a>
+          <h2>開発</h2>
+          <a href="#usage">使い方</a>
+        </nav>
+      </aside>
+      <main id="guide-main">
+        <section id="overview" class="chapter">
+          <div class="intro">
+            <div class="brand-title">
+              <h1>Mono Mint</h1>
+              <span class="paint" aria-hidden="true">
+                <i></i>
+                <i></i>
+                <i></i>
+              </span>
+            </div>
+            <p>白と黒で情報の強弱をつくり、ミントで今見ている場所を示す。</p>
+          </div>
+          <div class="example-bar">
+            <div class="mm-tabs" role="group" aria-label="画面例">
+              <button data-example="meetings" aria-pressed="true">会議</button>
+              <button data-example="calendar">カレンダー</button>
+            </div>
+            <a id="pattern-link" href="#meetings">
+              設計を見る
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+          <div id="overview-slot">
+            <div class="mm-screen" id="product-preview">
+              <div class="mr-layout">
+                <header class="mr-bar">
+                  <button
+                    class="mm-btn mm-ghost mm-sm mr-fold"
+                    aria-expanded="true"
+                    aria-controls="mr-hist"
+                    aria-label="一覧を閉じる"
+                    title="一覧を閉じる"
+                  >
+                    <i data-icon="panel-left"></i>
+                  </button>
+
+                  <div class="tools meeting-tools">
+                    <button class="mm-btn mm-ghost mm-sm" data-open="mic">
+                      <i data-icon="mic"></i>
+                      音声の確認
+                    </button>
+                    <button class="mm-btn mm-ghost mm-sm" data-open="import">
+                      <i data-icon="upload"></i>
+                      取り込む
+                    </button>
+                    <button class="mm-btn mm-secondary" data-open="bot">
+                      <i data-icon="bot"></i>
+                      録音ボットを呼ぶ
+                    </button>
+                    <button class="mm-btn mm-primary" data-open="record">
+                      <i data-icon="audio-lines"></i>
+                      今すぐ記録
+                    </button>
+                  </div>
+                  <div class="tools calendar-tools" hidden>
+                    <button class="mm-btn mm-ghost mm-sm" data-open="free">
+                      <i data-icon="clock"></i>
+                      空き日程
+                    </button>
+                    <button class="mm-btn mm-primary" data-open="new">
+                      <i data-icon="plus"></i>
+                      予定を作成
+                    </button>
+                  </div>
+                </header>
+                <section class="meeting">
+                  <aside id="mr-hist">
+                    <div class="row hist-head">
+                      <h3>会議履歴</h3>
+                      <span class="count"></span>
+                      <button data-open="fields" class="mm-btn mm-ghost mm-sm end">
+                        <i data-icon="sliders-horizontal"></i>
+                        表示する項目
+                      </button>
+                    </div>
+                    <label class="search">
+                      <i data-icon="search"></i>
+                      <input
+                        class="mm-input"
+                        type="search"
+                        id="mh-q"
+                        placeholder="会議名・参加者・発言・要約で検索"
+                        aria-label="会議名・参加者・発言・要約で検索"
+                      />
+                    </label>
+                    <div class="filters mm-segment" role="group" aria-label="種類で絞り込み">
+                      <button>すべて</button>
+                      <button>字幕</button>
+                      <button>録音</button>
+                      <button>録画</button>
+                      <button>要約</button>
+                    </div>
+                    <div class="row people">
+                      <select class="mm-input" aria-label="参加者で絞り込み">
+                        <option value="">参加者：すべて</option>
+                      </select>
+                      <button class="mm-btn mm-ghost mm-sm" id="clear" hidden>解除</button>
+                    </div>
+                    <div class="mr-entries"></div>
+                  </aside>
+                  <div class="mm-detail">
+                    <div id="empty" hidden>条件に合う会議はありません。</div>
+                    <article class="mm-note">
+                      <div class="row mr-eyebrow">
+                        <i data-icon="calendar"></i>
+                        <span id="when"></span>
+                        <span id="duration"></span>
+                        <button
+                          data-open="more"
+                          class="mm-btn mm-ghost mm-sm end"
+                          aria-label="その他の操作"
+                          title="その他の操作"
+                        >
+                          <i data-icon="ellipsis"></i>
+                        </button>
+                      </div>
+                      <h2 aria-live="polite" id="meeting-title"></h2>
+                      <div class="mr-guests">
+                        <div class="mr-faces" aria-hidden="true"></div>
+                        <span></span>
+                        <button class="mm-btn mm-ghost mm-sm end" id="linked">
+                          <i data-icon="calendar-days"></i>
+                          予定を開く
+                        </button>
+                      </div>
+                      <div class="row modes mm-tabs">
+                        <button id="summary">まとめ・メモ</button>
+                        <button id="transcript">字幕</button>
+                        <button class="mm-btn mm-ghost mm-sm end" data-open="ask">
+                          <i data-icon="sparkles"></i>
+                          AI に聞く
+                        </button>
+                        <button class="mm-btn mm-ghost mm-sm" data-open="export">
+                          <i data-icon="download"></i>
+                          書き出す
+                        </button>
+                      </div>
+                      <div class="mr-body">
+                        <section class="mr-topics">
+                          <div class="mr-line"><h3>決まったこと</h3></div>
+                          <ol></ol>
+                        </section>
+                        <section>
+                          <div class="mr-line">
+                            <h3>次にやること</h3>
+                            <span id="progress"></span>
+                          </div>
+                          <div class="mr-context-body"></div>
+                        </section>
+                        <section class="memo">
+                          <div class="mr-line">
+                            <h3>メモ</h3>
+                            <span class="row">
+                              <i data-icon="lock-keyhole"></i>
+                              自分用
+                            </span>
+                            <button class="mm-btn mm-ghost mm-sm" id="edit">
+                              <i data-icon="pencil"></i>
+                              <span>編集</span>
+                            </button>
+                          </div>
+                          <p></p>
+                          <textarea class="mm-input" hidden rows="3" aria-label="自分用のメモ"></textarea>
+                        </section>
+                      </div>
+                      <div class="mr-transcript" hidden>
+                        <div class="row">
+                          <input
+                            class="mm-input"
+                            type="search"
+                            id="ts-search"
+                            aria-label="字幕を検索"
+                            placeholder="字幕を検索"
+                          />
+                          <button class="mm-btn mm-ghost mm-sm" data-open="replace">検索と置換</button>
+                          <select class="mm-input" aria-label="話者"></select>
+                        </div>
+                        <div class="quotes"></div>
+                      </div>
+                      <div class="row recording">
+                        <button class="mm-btn mm-ghost mm-sm" aria-label="再生プレビュー" data-open="play">
+                          <i data-icon="play"></i>
+                        </button>
+                        <span>00:00</span>
+                        <div></div>
+                        <span id="length"></span>
+                        <button class="mm-btn mm-ghost mm-sm" id="speed">1×</button>
+                      </div>
+                    </article>
+                  </div>
+                </section>
+                <section class="calendar" hidden>
+                  <div class="row cal-tools">
+                    <div class="row cal-head">
+                      <button class="mm-btn mm-secondary" id="today">今日</button>
+                      <button class="mm-btn mm-ghost mm-sm" id="prev" aria-label="前へ">
+                        <i data-icon="chevron-left"></i>
+                      </button>
+                      <button class="mm-btn mm-ghost mm-sm" id="next" aria-label="次へ">
+                        <i data-icon="chevron-right"></i>
+                      </button>
+                      <h3 id="period"></h3>
+                    </div>
+                    <label class="search">
+                      <i data-icon="search"></i>
+                      <input
+                        class="mm-input"
+                        type="search"
+                        id="cal-search"
+                        placeholder="件名・相手で検索"
+                        aria-label="件名・相手で検索"
+                      />
+                    </label>
+                    <div class="mm-segment switch" role="group" aria-label="カレンダーの表示">
+                      <button>日</button>
+                      <button>週</button>
+                      <button>月</button>
+                      <button>リスト</button>
+                    </div>
+                    <button
+                      class="mm-btn mm-ghost mm-sm"
+                      data-open="calendars"
+                      aria-label="月・カレンダーを選ぶ"
+                      title="月・カレンダーを選ぶ"
+                    >
+                      <i data-icon="sliders-horizontal"></i>
+                    </button>
+                  </div>
+                  <div class="schedule"></div>
+                  <div class="row cal-foot">
+                    <span></span>
+                    <button class="mm-btn mm-ghost mm-sm end" data-open="calendars">
+                      <i data-icon="calendar-check"></i>
+                      表示するカレンダー
+                    </button>
+                  </div>
+                </section>
+              </div>
+              <dialog id="overlay" class="mm-dialog" aria-labelledby="dialogtitle">
+                <section class="screen-form">
+                  <div class="row popup-title">
+                    <h3 id="dialogtitle"></h3>
+                    <button id="close" class="mm-btn mm-ghost mm-sm end" aria-label="閉じる">
+                      <i data-icon="x"></i>
+                    </button>
+                  </div>
+                  <div class="popup-content">
+                    <div data-pane="record bot">
+                      <label>
+                        会議名（任意）
+                        <input class="mm-input" id="recName" placeholder="例：週次定例" />
+                      </label>
+                      <div data-pane="record">
+                        <div class="mm-segment switch rec-mode">
+                          <button aria-pressed="true">オンライン会議</button>
+                          <button aria-pressed="false">対面（マイクだけ）</button>
+                        </div>
+                        <p class="muted" id="rec-hint"></p>
+                        <div class="row">
+                          <button class="mm-btn mm-ghost mm-sm" data-open="mic">音声の確認へ</button>
+                          <button class="mm-btn mm-primary end" data-demo="文字起こしを開始">
+                            文字起こしを開始
+                          </button>
+                        </div>
+                      </div>
+                      <div data-pane="bot">
+                        <label>
+                          会議URL
+                          <input
+                            class="mm-input"
+                            id="recUrl"
+                            type="url"
+                            placeholder="https://meet.example.com/…"
+                          />
+                        </label>
+                        <p class="muted">
+                          ボットが参加者として会議に入り、録音だけします。会議名は「今すぐ記録」と共通です。
+                        </p>
+                        <button class="mm-btn mm-primary" data-demo="録音ボットを呼ぶ">
+                          録音ボットを呼ぶ
+                        </button>
+                      </div>
+                    </div>
+                    <div data-pane="mic">
+                      <p>マイクの許可と、自分の声・ブラウザの音が入るかを確認します。所要時間は約1分です。</p>
+                      <button class="mm-btn mm-primary" data-demo="音声の確認">音声の確認を始める</button>
+                    </div>
+                    <div data-pane="fields">
+                      <p class="muted">日時と会議名は常に表示します。</p>
+                      <div class="checks"></div>
+                      <button class="mm-btn mm-ghost mm-sm" id="reset-cols">元に戻す</button>
+                      <button class="mm-btn mm-primary" data-dismiss>完了</button>
+                    </div>
+                    <div data-pane="import">
+                      <button class="mm-btn mm-secondary" data-demo="ファイル選択">ファイルを選ぶ</button>
+                      <p class="muted">録音（m4a・mp3・wav）または文字起こし（txt・md・srt・vtt）</p>
+                      <label>
+                        または、文字起こしを貼り付ける
+                        <textarea
+                          class="mm-input"
+                          rows="3"
+                          placeholder="00:12 田中　おはようございます。"
+                        ></textarea>
+                      </label>
+                      <label>
+                        会議名
+                        <input class="mm-input" placeholder="取り込んだ会議" />
+                      </label>
+                      <label>
+                        始まった日時
+                        <input class="mm-input" type="datetime-local" value="2026-12-30T10:00" />
+                      </label>
+                      <button class="mm-btn mm-primary" data-demo="取り込み">取り込む</button>
+                    </div>
+                    <div data-pane="ask">
+                      <label>
+                        この会議について質問する
+                        <textarea class="mm-input" rows="3" placeholder="次回までに必要な準備は？"></textarea>
+                      </label>
+                      <button class="mm-btn mm-primary" data-demo="AI への質問">AI に聞く</button>
+                    </div>
+                    <div data-pane="export">
+                      <label>
+                        字幕の形式
+                        <select class="mm-input">
+                          <option>テキスト</option>
+                          <option>SRT</option>
+                          <option>WebVTT</option>
+                          <option>Markdown</option>
+                        </select>
+                      </label>
+                      <div class="row">
+                        <button class="mm-btn mm-secondary" data-demo="コピー">コピー</button>
+                        <button class="mm-btn mm-primary" data-demo="保存">保存</button>
+                      </div>
+                    </div>
+                    <div data-pane="more">
+                      <button class="mm-btn mm-ghost mm-sm" data-open="rename">名前を変更</button>
+                      <button class="mm-btn mm-ghost mm-sm" data-demo="AI による命名">
+                        AI で名前を付け直す
+                      </button>
+                      <button class="mm-btn mm-ghost mm-sm" data-demo="字幕の再作成">
+                        録音から字幕を作り直す
+                      </button>
+                      <button class="mm-btn mm-danger mm-sm" data-demo="削除">会議を削除</button>
+                    </div>
+                    <div data-pane="rename">
+                      <label>
+                        会議名
+                        <input class="mm-input" id="rename" />
+                      </label>
+                      <button class="mm-btn mm-primary" id="rename-save">変更</button>
+                    </div>
+                    <div data-pane="replace">
+                      <label>
+                        検索
+                        <input class="mm-input" id="find-word" />
+                      </label>
+                      <label>
+                        置き換える文字
+                        <input class="mm-input" id="replace-word" />
+                      </label>
+                      <button class="mm-btn mm-primary" id="replace-now">この会議の字幕を置換</button>
+                    </div>
+                    <div data-pane="play"><p>録音がある会議では、ここから音声を再生できます。</p></div>
+                    <div data-pane="calendars">
+                      <label>
+                        日付を選択
+                        <input class="mm-input" type="date" id="datepick" />
+                      </label>
+                      <div class="cal-checks"></div>
+                      <button class="mm-btn mm-primary" data-dismiss>完了</button>
+                    </div>
+                    <div data-pane="free">
+                      <p class="muted">
+                        表示中のカレンダーで、選んだ週の平日 9〜18時に1時間以上空いている時間
+                      </p>
+                      <div class="free-times"></div>
+                    </div>
+                    <div data-pane="new">
+                      <label>
+                        件名
+                        <input class="mm-input" id="new-name" placeholder="新しい予定" />
+                      </label>
+                      <label>
+                        開始日時
+                        <input class="mm-input" type="datetime-local" id="new-at" />
+                      </label>
+                      <label>
+                        長さ
+                        <select class="mm-input" id="new-length">
+                          <option value="30">30分</option>
+                          <option value="60">1時間</option>
+                          <option value="90">1時間30分</option>
+                          <option value="120">2時間</option>
+                        </select>
+                      </label>
+                      <button class="mm-btn mm-primary" id="new-add">見本に追加</button>
+                    </div>
+                    <div data-pane="event">
+                      <div class="event-split">
+                        <div>
+                          <h4>Google カレンダー</h4>
+                          <p id="ev-when"></p>
+                          <p id="ev-who"></p>
+                          <div class="row">
+                            <button class="mm-btn mm-primary" data-demo="Google Meet への参加">
+                              Meet に参加
+                            </button>
+                            <button class="mm-btn mm-secondary" data-open="bot">録音ボットを呼ぶ</button>
+                          </div>
+                          <div class="row">
+                            <button class="mm-btn mm-ghost mm-sm" data-open="record">今すぐ記録</button>
+                            <button class="mm-btn mm-ghost mm-sm" id="ev-edit">予定を編集</button>
+                            <button class="mm-btn mm-ghost mm-sm" id="ev-copy">複製</button>
+                            <button class="mm-btn mm-danger mm-sm" data-demo="削除">削除</button>
+                            <button class="mm-btn mm-ghost mm-sm" data-demo="共有用にコピー">
+                              共有用にコピー
+                            </button>
+                          </div>
+                          <button id="ev-linked" class="mm-btn mm-secondary">会議ノートを開く</button>
+                        </div>
+                        <div>
+                          <h4 class="row">
+                            <i data-icon="lock-keyhole"></i>
+                            myrec 専用
+                          </h4>
+                          <label>
+                            議題
+                            <textarea class="mm-input" rows="3" id="ev-agenda"></textarea>
+                          </label>
+                          <label>
+                            前提条件（AI にだけ伝える）
+                            <textarea class="mm-input" rows="2" id="ev-note"></textarea>
+                          </label>
+                          <div class="row">
+                            <button class="mm-btn mm-ghost mm-sm" data-demo="資料の添付">資料を付ける</button>
+                            <button class="mm-btn mm-ghost mm-sm" data-demo="議題のメール送信">
+                              議題をメールで送る
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <p id="feedback" role="status" hidden></p>
+                </section>
+              </dialog>
+            </div>
+          </div>
+          <p class="hint example-caption">架空のデータを使った操作例です。録音や外部への送信は行いません。</p>
+          <div class="principles">
+            <div>
+              <b>01</b>
+              <h3>本文を主役にする</h3>
+              <p>見出しと余白で内容を分ける。枠線は履歴と本文の境界など、読む場所が変わる所に絞る。</p>
+            </div>
+            <div>
+              <b>02</b>
+              <h3>選択は面で示す</h3>
+              <p>履歴は淡いミントの背景と太字。角丸の横には色帯を付けない。下線は直線的なタブに使う。</p>
+            </div>
+            <div>
+              <b>03</b>
+              <h3>操作を見失わせない</h3>
+              <p>最もよく使う操作を塗りのボタンにする。記録開始とボットの呼び出しはそれぞれ直接選べる。</p>
+            </div>
+          </div>
+        </section>
+        <section class="chapter" id="color" hidden>
+          <h1>色の使い分け</h1>
+          <p class="lead">
+            背景と文字の組み合わせを用途で選ぶ。上の配色を切り替えると、各色の値も変わります。
+          </p>
+          <h2>面と文字</h2>
+          <div class="swatches" data-colors="surface sunken line ink muted"></div>
+          <h2>操作と選択</h2>
+          <div
+            class="swatches"
+            data-colors="action on-action mint-on-action mint mint-ink mint-soft danger"
+          ></div>
+          <p class="explain">
+            明るいミントは記号や選択中のタブの下線に。白地に置く小さな文字には、濃いミントを使います。エラーは色と具体的な理由を併記します。
+          </p>
+          <h2>読みやすさ</h2>
+          <div id="contrast"></div>
+          <p class="explain">
+            現在の配色で文字と背景のコントラスト比を計算します。通常の文字は 4.5 対 1 以上を目安にします。
+          </p>
+        </section>
+        <section class="chapter" id="type" hidden>
+          <h1>文字・余白・角丸</h1>
+          <p class="lead">
+            会議名から本文へ自然に読み進められるように、文字サイズと行間を役割ごとにそろえます。
+          </p>
+          <h2>文字の階層</h2>
+          <div id="type-scale"></div>
+          <p class="explain">
+            日本語は Noto Sans JP、ヒラギノ角ゴ、游ゴシックの順。時刻や経過時間は桁幅をそろえ、番号には IBM
+            Plex Mono または端末の等幅書体を使います。
+          </p>
+          <div class="pair">
+            <div>
+              <h2>余白</h2>
+              <div id="spaces"></div>
+            </div>
+            <div>
+              <h2>角丸</h2>
+              <div id="radii"></div>
+            </div>
+          </div>
+          <h2>アイコン</h2>
+          <p>
+            線の太さをそろえた 16px のアイコンを基本にします。意味が分かりにくい操作にはラベルを添えます。
+          </p>
+          <div class="icons">
+            <span>
+              <i data-icon="calendar"></i>
+              カレンダー
+            </span>
+            <span>
+              <i data-icon="wave"></i>
+              会議
+            </span>
+            <span>
+              <i data-icon="mic"></i>
+              音声の確認
+            </span>
+            <span>
+              <i data-icon="bot"></i>
+              録音ボット
+            </span>
+            <span>
+              <i data-icon="upload"></i>
+              取り込み
+            </span>
+          </div>
+        </section>
+        <section class="chapter" id="actions" hidden>
+          <h1>ボタンと入力</h1>
+          <p class="lead">
+            記録開始は塗り、録音ボットは枠線、補助操作は文字とアイコン。どちらの記録方法も直接選べる配置にします。
+          </p>
+          <h2>操作の優先順位</h2>
+          <div class="tray" data-sample>
+            <button class="mm-btn mm-primary" data-open="record">
+              <i data-icon="wave"></i>
+              今すぐ記録
+            </button>
+            <button class="mm-btn mm-secondary" data-open="bot">
+              <i data-icon="bot"></i>
+              録音ボットを呼ぶ
+            </button>
+            <button class="mm-btn mm-ghost" data-open="import">
+              <i data-icon="upload"></i>
+              取り込む
+            </button>
+            <button class="mm-btn mm-danger" data-open="remove">会議を削除</button>
+          </div>
+          <h2>サイズ</h2>
+          <div class="tray" data-sample>
+            <button class="mm-btn mm-secondary mm-sm" data-open="edit">編集</button>
+            <button class="mm-btn mm-secondary" data-open="edit">会議名を編集</button>
+            <button class="mm-btn mm-secondary mm-lg" data-open="edit">会議名を編集</button>
+          </div>
+          <p class="explain">
+            項目の多い一覧は 32px、標準は 36px、タッチ操作は 44px 以上。文字が折り返すときは高さを広げます。
+          </p>
+          <h2>入力と検証</h2>
+          <div class="form-example" data-sample>
+            <label class="mm-field">
+              会議名（任意）
+              <input class="mm-input" placeholder="例　営業チームの定例" />
+            </label>
+            <label class="mm-field">
+              録音方法
+              <select class="mm-input">
+                <option>オンライン会議</option>
+                <option>対面（マイクだけ）</option>
+              </select>
+            </label>
+            <label class="mm-field">
+              会議URL
+              <input
+                type="url"
+                class="mm-input"
+                id="url"
+                aria-invalid="true"
+                aria-describedby="url-error"
+                value="meet.google.com/"
+              />
+              <span id="url-error" class="mm-status mm-error" role="status">
+                https:// から始まる会議URLを入力してください。
+              </span>
+            </label>
+            <label class="mm-check">
+              <input type="checkbox" checked />
+              資料を AI に渡す
+            </label>
+          </div>
+        </section>
+        <section class="chapter" id="selection" hidden>
+          <h1>選択と移動</h1>
+          <p class="lead">タブには下線、表示単位にはボタンの面、履歴には淡いミントの背景を使います。</p>
+          <h2>同じ会議の中を移動する</h2>
+          <div data-sample>
+            <div class="mm-tabs" role="group" aria-label="ノートの表示" id="sample-tabs">
+              <button aria-pressed="true">まとめ・メモ</button>
+              <button aria-pressed="false">字幕</button>
+            </div>
+            <p class="tab-text" aria-live="polite">先行導入は営業部の10名から始める。</p>
+          </div>
+          <h2>同じ予定を別の単位で表示する</h2>
+          <div class="tray" data-sample>
+            <div id="sample-segment" class="mm-segment" role="group" aria-label="日付の単位">
+              <button>日</button>
+              <button aria-pressed="true">週</button>
+              <button>月</button>
+              <button>リスト</button>
+            </div>
+            <span class="hint" id="period-hint" aria-live="polite">12月28日 〜 1月3日</span>
+          </div>
+          <h2>会議の履歴</h2>
+          <div class="sample-list" data-sample>
+            <div class="sample-items">
+              <button class="mm-item" aria-pressed="true">
+                <small>12/29　14:00 · 60分</small>
+                <strong>導入打ち合わせ</strong>
+                <span>営業部の先行利用について</span>
+              </button>
+              <button class="mm-item" aria-pressed="false">
+                <small>12/28　11:00 · 30分</small>
+                <strong>週次定例</strong>
+                <span>今週の優先事項</span>
+              </button>
+            </div>
+            <p class="explain" id="item-hint">選択中の「導入打ち合わせ」を本文に開きます。</p>
+          </div>
+          <h2>カレンダーの予定</h2>
+          <div class="tray events" data-sample>
+            <button class="mm-event" data-open="event">
+              <strong>週次定例</strong>
+              <small>09:00 – 10:00</small>
+            </button>
+            <button class="mm-event mm-external" data-open="event">
+              <strong>導入打ち合わせ</strong>
+              <small>14:00 – 15:00</small>
+            </button>
+          </div>
+          <p class="explain">
+            角丸の一覧行や予定には、左端や右端の色帯を使いません。予定の区別には件名・時刻と面の色を使い、カレンダー名は詳細でも確認できます。
+          </p>
+        </section>
+        <section class="chapter" id="states" hidden>
+          <h1>状態とダイアログ</h1>
+          <p class="lead">今どうなっているかと、次に選べる操作を一緒に示します。</p>
+          <h2>進行中・完了・中断</h2>
+          <div class="tray" data-sample>
+            <span class="mm-status">準備中</span>
+            <span class="mm-status mm-success">文字起こし中</span>
+            <span class="mm-status mm-success">保存済み</span>
+            <span class="mm-status mm-error">録音が中断しました</span>
+          </div>
+          <h2>二重操作の防止</h2>
+          <div class="tray" data-sample>
+            <button class="mm-btn mm-primary" aria-busy="true" disabled>開始しています…</button>
+            <button class="mm-btn mm-secondary" disabled>字幕を書き出す</button>
+          </div>
+          <h2>一部の機能が止まった場合</h2>
+          <div class="message">
+            <div>
+              <strong>ブラウザの音声を取得できません</strong>
+              <p>マイクの文字起こしは続いています。共有するタブと音声の設定を確認してください。</p>
+            </div>
+            <button data-open="mic" class="mm-btn mm-secondary">音声の確認へ</button>
+          </div>
+          <h2>条件に合う会議がない場合</h2>
+          <div class="message">
+            <div>
+              <strong>条件に合う会議はありません</strong>
+              <p>絞り込みを解除すると、すべての履歴に戻れます。</p>
+            </div>
+            <a class="mm-btn mm-secondary" href="#meetings">会議履歴へ</a>
+          </div>
+          <h2>確認が必要な操作</h2>
+          <p>
+            モーダルを開くとフォーカスが中へ移ります。Esc または「キャンセル」で閉じ、元の操作へ戻ります。
+          </p>
+          <button class="mm-btn mm-danger" data-open="remove">削除の確認を開く</button>
+        </section>
+        <section class="chapter" id="meetings" hidden>
+          <h1>会議ノート</h1>
+          <p class="lead">過去の会議を選び直しながら、要約・宿題・自分用メモを一続きで読みます。</p>
+          <div id="meetings-slot"></div>
+          <p class="hint">
+            会議名と録り方を指定する画面の例です。製品では「今すぐ記録」で直接開始し、隣の矢印からこの設定を開きます。
+          </p>
+          <h2>組み立て方</h2>
+          <ul>
+            <li>
+              上部に音声確認、取り込み、ボット、今すぐ記録を置きます。ボットと文字起こしは個別に開始・停止できる状態を保ちます。
+            </li>
+            <li>
+              左の履歴は幅の約29％、250〜340px。会議名と日時は常に表示し、補足項目を選べるようにします。
+            </li>
+            <li>
+              右側のノートは最大830px。会議名と参加者を先頭に置き、字幕を見ても同じ会議を選択したままにします。
+            </li>
+            <li>狭い画面は履歴とノートを切り替えます。戻ったときは検索条件と選択を保ちます。</li>
+          </ul>
+        </section>
+        <section class="chapter" id="calendar" hidden>
+          <h1>カレンダー</h1>
+          <p class="lead">時刻と予定の位置をそろえ、空き時間と重なりを見渡せるようにします。</p>
+          <div id="calendar-slot"></div>
+          <h2>組み立て方</h2>
+          <ul>
+            <li>日・週・月・リストを使い分けます。週の列が収まらない幅では日表示に切り替えます。</li>
+            <li>
+              予定の高さは所要時間に合わせ、短い予定は件名を優先します。日時と正式な件名は詳細で読めます。
+            </li>
+            <li>
+              予定を開くと、Google カレンダーの情報と myrec
+              専用の議題・前提を明確に分けて表示します。狭い画面では縦に並べます。
+            </li>
+            <li>予定と会議記録は相互に開けるようにします。空き日程の計算対象は表示中のカレンダーです。</li>
+          </ul>
+        </section>
+        <section class="chapter" id="other" hidden>
+          <h1>会社・人、AI、設定</h1>
+          <p class="lead">同じ部品を他の画面に展開する例です。実際の登録情報や設定には接続していません。</p>
+          <h2>会社・人</h2>
+          <div class="sample-list" id="people-list">
+            <div class="sample-items">
+              <button class="mm-item" aria-pressed="true">
+                <small>営業部</small>
+                <strong>高橋 美咲</strong>
+                <span>前回　12月29日</span>
+              </button>
+              <button class="mm-item" aria-pressed="false">
+                <small>開発部</small>
+                <strong>森 直人</strong>
+                <span>前回　12月28日</span>
+              </button>
+            </div>
+            <div class="mm-note" aria-live="polite">
+              <h3>高橋 美咲</h3>
+              <p>12月29日　導入打ち合わせ</p>
+              <p>営業部での先行利用を担当。</p>
+            </div>
+          </div>
+          <h2>AI に聞く</h2>
+          <div class="message vertical">
+            <strong>先行導入の対象者は？</strong>
+            <p>2月に営業部の10名で試す予定です。</p>
+            <a href="#meetings">会議ノートの例を見る ↗</a>
+          </div>
+          <h2>設定</h2>
+          <div class="message">
+            <div>
+              <strong>音声の入力</strong>
+              <p>対面で記録するときに使うマイクを選びます。</p>
+            </div>
+            <select class="mm-input" aria-label="マイクの例">
+              <option>内蔵マイク</option>
+              <option>外付けマイク</option>
+            </select>
+          </div>
+        </section>
+        <section class="chapter" id="usage" hidden>
+          <h1>使い方</h1>
+          <p class="lead">
+            共通の値と部品のスタイルを読み込み、対象の領域に
+            <code>mm</code>
+            を付けます。画面例はサンプルデータで動きます。「HTML
+            を見る」から部品の構造をコピーできます。切り替えや保存は利用する画面側で実装します。
+          </p>
+          <h2>最小構成</h2>
+          <pre><code>&lt;link rel="stylesheet" href="../../app/ui/src/mono-mint/tokens.css"&gt;
+&lt;link rel="stylesheet" href="../../app/ui/src/mono-mint/components.css"&gt;
+
+&lt;main class="mm"&gt;
+  &lt;button type="button" class="mm-btn mm-primary"&gt;
+    今すぐ記録
+  &lt;/button&gt;
+&lt;/main&gt;</code></pre>
+          <h2>ファイル</h2>
+          <div class="files">
+            <a href="../../app/ui/src/mono-mint/tokens.css">
+              tokens.css
+              <span>色・書体・サイズ・余白</span>
+            </a>
+            <a href="../../app/ui/src/mono-mint/components.css">
+              components.css
+              <span>共通部品と状態</span>
+            </a>
+            <a href="patterns.css">
+              patterns.css
+              <span>会議ノートとカレンダーのレイアウト</span>
+            </a>
+            <a href="README.md">
+              README.md
+              <span>実装・変更時のガイド</span>
+            </a>
+            <a href="parity.md">
+              parity.md
+              <span>既存機能の受け入れ表</span>
+            </a>
+          </div>
+          <h2>画面の移行前に</h2>
+          <p>
+            見本の簡略表示を機能の削除理由にしません。録音や外部送信、検索結果の保持、端末による違いは受け入れ表に沿って実機で確認します。
+          </p>
+        </section>
+      </main>
+    </div>
+    <dialog class="mm-dialog" id="example-dialog" aria-labelledby="dialog-title">
+      <div class="dialog-top">
+        <h2 id="dialog-title"></h2>
+        <button class="mm-btn mm-ghost mm-sm" aria-label="閉じる" data-close>×</button>
+      </div>
+      <div class="dialog-body"></div>
+      <p class="hint">デザイン見本です。録音、送信、データの変更は行いません。</p>
+      <div class="dialog-foot">
+        <button class="mm-btn mm-secondary" data-close>キャンセル</button>
+        <button id="dialog-action" class="mm-btn mm-primary"></button>
+      </div>
+    </dialog>
+    <div id="notice" role="status"></div>
+  </body>
+</html>
