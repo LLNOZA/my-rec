@@ -675,7 +675,9 @@ const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
   };
 };
 
-/** 予定の詳細（右）。新しい予定（id が空）もここで作る（17.82 題名を打つだけで作る） */
+const splitWidth = 1120;
+
+/** 予定の詳細。新しい予定（id が空）もここで作る（17.82 題名を打つだけで作る） */
 export function EventPanel({
   event,
   calendars,
@@ -738,7 +740,21 @@ export function EventPanel({
   const [base, setBase] = useState<MacEvent>({ ...event, notes: notesText });
   const [autoSaved, setAutoSaved] = useState<"" | "made" | "saved">("");
   const box = useRef<HTMLElement>(null);
-  // 押した予定の右（入らなければ左）に置き、画面からはみ出さないようにする
+  const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= splitWidth);
+  const split = wide && !isNew;
+  const [tab, setTab] = useState<"event" | "prep">("event");
+  const prepOnly = !isNew && !split && tab === "prep";
+  // 初めて開くまで議題は取得しない。一度開いたら、幅の変更や詳細に戻る操作でも入力欄を残す。
+  const [prepOpened, setPrepOpened] = useState(split);
+  useLayoutEffect(() => {
+    if (split || prepOnly) setPrepOpened(true);
+  }, [split, prepOnly]);
+  const switchTab = (next: "event" | "prep") => {
+    flushSync(() => setTab(next));
+    box.current?.scrollTo(0, 0);
+    box.current?.querySelector<HTMLElement>(next === "prep" ? ".cal-prep-pane" : ".cal-detail-pane")?.focus({ preventScroll: true });
+  };
+  // 広い詳細は押した予定の横に収まらなければ中央に置く。
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -748,9 +764,12 @@ export function EventPanel({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const a = anchor;
-      let left = a ? (a.right + 8 + w <= vw - 8 ? a.right + 8 : a.left - 8 - w) : vw - w - 24;
-      left = Math.max(8, Math.min(left, vw - w - 8));
-      let top = a ? a.top - 8 : 72;
+      const inset = split ? 24 : 8;
+      const rightFits = a && a.right + 8 + w <= vw - inset;
+      const center = split && !rightFits && (!a || a.left - 8 - w < inset);
+      let left = center ? (vw - w) / 2 : a ? (rightFits ? a.right + 8 : a.left - 8 - w) : vw - w - 24;
+      left = Math.max(inset, Math.min(left, vw - w - inset));
+      let top = center ? (vh - h) / 2 : a ? a.top - 8 : 72;
       top = Math.max(8, Math.min(top, vh - h - 8));
       el.style.left = `${left}px`;
       el.style.top = `${top}px`;
@@ -758,12 +777,16 @@ export function EventPanel({
     place();
     const ro = new ResizeObserver(place);
     ro.observe(el);
-    window.addEventListener("resize", place);
+    const resize = () => {
+      setWide(window.innerWidth >= splitWidth);
+      place();
+    };
+    window.addEventListener("resize", resize);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", place);
+      window.removeEventListener("resize", resize);
     };
-  }, [anchor]);
+  }, [anchor, split]);
   // 外を押す・Esc で閉じる（予定を押したときは、その予定が開く）
   useEffect(() => {
     const down = (x: MouseEvent) => {
@@ -790,10 +813,9 @@ export function EventPanel({
   // 日本語入力の変換中（途中の文字では作らない・保存しない）
   const [composing, setComposing] = useState(false);
   const [editing, setEditing] = useState(isNew);
-  const [tab, setTab] = useState<"event" | "prep">("event");
   // この画面で保存した予定。selected に戻ってきても、打っている途中の中身・フォーカスを初めに戻さない
   const adopted = useRef(new WeakSet<MacEvent>());
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (adopted.current.has(event)) return;
     const n = { ...event, notes: notesToHtml(event.notes) };
     setE(n);
@@ -802,7 +824,9 @@ export function EventPanel({
     setComposing(false);
     setEditing(isNew);
     setTab("event");
+    setPrepOpened(split);
     box.current?.scrollTo(0, 0);
+    box.current?.querySelectorAll(".cal-detail-pane, .cal-prep-pane").forEach(pane => pane.scrollTo(0, 0));
   }, [event.id, event.start, event.end]); // eslint-disable-line react-hooks/exhaustive-deps
   const cal = calendars.find((c) => c.id === e.calendarId);
   const writable = isNew || (event.writable && (cal?.writable ?? false));
@@ -1080,10 +1104,10 @@ export function EventPanel({
     </button>
   );
   return (
-    <aside ref={box} className={`cal-panel card${tab === "prep" ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}>
+    <aside ref={box} className={`cal-panel card${split ? " cal-panel-split" : prepOnly ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
       <div className="cal-panel-head">
-        {tab === "prep" ? (
-          <button type="button" className="btn btn-sm" onClick={() => setTab("event")}>‹ 予定の詳細に戻る</button>
+        {prepOnly ? (
+          <button type="button" className="btn btn-sm" onClick={() => switchTab("event")}>‹ 予定の詳細に戻る</button>
         ) : editing ? (
           <span className="muted small">{isNew ? "新しい予定" : "予定を編集"}</span>
         ) : (
@@ -1094,13 +1118,12 @@ export function EventPanel({
           ×
         </button>
       </div>
-      {tab === "prep" ? (
-        <section className="cal-section cal-private" aria-label="myrec 専用">
-          <div className="cal-section-heading"><Ic n="lock" /><strong>myrec 専用</strong><span className="small muted">議題・前提</span></div>
-          <EventPrep event={{ id: base.id, title: base.title, start: base.start, end: base.end, url: base.url, calendar: fromCal?.title ?? null, attendees: base.attendees, uid: base.uid, recurring: base.recurring }} onClose={() => setTab("event")} />
-        </section>
-      ) : (
-        <>
+      <div className="cal-panel-body">
+        <div
+          className="cal-detail-pane" hidden={prepOnly} tabIndex={-1}
+          onFocusCapture={() => setTab("event")} onPointerDownCapture={() => setTab("event")}
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        >
           <section className="cal-section cal-external" aria-label={isGoogle ? "Google カレンダー" : "Mac のカレンダー"}>
             <div className="cal-section-heading">
               <Ic n="calendar" /><strong>{isGoogle ? "Google カレンダー" : "Mac のカレンダー"}</strong>
@@ -1382,7 +1405,7 @@ export function EventPanel({
             <div className="cal-section-heading">
               <Ic n="lock" /><strong>myrec 専用</strong>
               <span style={{ flex: 1 }} />
-              {!isNew && <button type="button" className="btn btn-sm" onClick={() => { setTab("prep"); box.current?.scrollTo(0, 0); }}>議題・前提 ›</button>}
+              {!isNew && !split && <button type="button" className="btn btn-sm" onClick={() => switchTab("prep")}>議題・前提 ›</button>}
             </div>
             {isNew ? <span className="small muted">予定を作成すると、人物や会社を紐づけられます。</span> : (
               <>
@@ -1409,8 +1432,20 @@ export function EventPanel({
               </>
             )}
           </section>
-        </>
-      )}
+        </div>
+        {!isNew && (split || prepOnly || prepOpened) && (
+          <section
+            className="cal-section cal-private cal-prep-pane" aria-label="議題・前提" hidden={!split && !prepOnly} tabIndex={-1}
+            onFocusCapture={() => setTab("prep")} onPointerDownCapture={() => setTab("prep")}
+            onKeyDown={(x) => {
+              // 資料やボタンにフォーカスがある時も、予定の削除・複製にはしない。Esc は詳細全体で扱う。
+              if (x.key === "Backspace" || x.key === "Delete" || ((x.metaKey || x.ctrlKey) && (x.key === "c" || x.key === "v"))) x.stopPropagation();
+            }}
+          >
+            <EventPrep panel split={split} event={{ id: base.id, title: base.title, start: base.start, end: base.end, url: base.url, calendar: fromCal?.title ?? null, attendees: base.attendees, uid: base.uid, recurring: base.recurring }} onClose={() => switchTab("event")} />
+          </section>
+        )}
+      </div>
     </aside>
   );
 }
