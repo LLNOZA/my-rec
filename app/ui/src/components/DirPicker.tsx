@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
 import type { DirCompany, DirPerson } from "../types";
+import { usePopup } from "./usePopup";
 
 export type Picked = { id: string; name: string };
 export type PickItem = { id: string; name: string; sub: string; reason?: string };
@@ -18,7 +19,7 @@ export const personItem = (p: DirPerson, reason?: string): Item => ({
   sub: [p.emails[0], p.companyName].filter(Boolean).join("　"),
 });
 
-export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeholder, allowNone = false, label, autoFocus = false, onClose }: {
+export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeholder, allowNone = false, label, autoFocus = false, onClose, inputId, disabled, floating = false }: {
   kind: "company" | "person";
   value: Picked | null;
   onChange: (v: Picked | null) => void;
@@ -29,6 +30,10 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
   /** 「（なし）」を選べるようにする */
   allowNone?: boolean;
   label: string;
+  inputId?: string;
+  disabled?: boolean;
+  /** スクロールする予定詳細では、見える側に候補を出す。 */
+  floating?: boolean;
   autoFocus?: boolean;
   /** Escape で閉じたとき */
   onClose?: () => void;
@@ -79,6 +84,8 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
   }, [open, q, kind, excludeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const options: (Item | null)[] = [...(allowNone && !q.trim() && value ? [null] : []), ...(items ?? [])];
+  const expanded = open && (!floating || !!q.trim() || !!items?.length || !!error);
+  const popup = usePopup<HTMLDivElement>(floating && expanded, "left");
   const pick = (it: Item | null) => {
     onChange(it ? { id: it.id, name: it.name } : null);
     setOpen(false);
@@ -91,30 +98,41 @@ export function DirPicker({ kind, value, onChange, suggest, exclude = [], placeh
     <div className="picker">
       <input
         ref={inputRef}
+        id={inputId}
+        disabled={disabled}
         autoFocus={autoFocus}
         className="input"
         role="combobox"
         aria-label={label}
-        aria-expanded={open}
-        aria-controls={listId}
+        aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
+        aria-activedescendant={expanded && options.length ? listId + "-" + active : undefined}
         aria-autocomplete="list"
         value={open ? q : value?.name ?? ""}
-        placeholder={open ? `${what}の名前${kind === "company" ? "・ドメイン" : "・メール"}で探す` : placeholder ?? (allowNone ? "（なし）" : `${what}を探す…`)}
-        onFocus={() => (setOpen(true), setItems(null))}
-        onBlur={() => setOpen(false)}
-        onChange={(e) => setQ(e.target.value)}
+        placeholder={open && !floating ? `${what}の名前${kind === "company" ? "・ドメイン" : "・メール"}で探す` : placeholder ?? (allowNone ? "（なし）" : `${what}を探す…`)}
+        onFocus={() => { setOpen(true); setItems(null); setError(null); setMore(0); }}
+        onBlur={() => { setOpen(false); if (floating) setQ(""); }}
+        onChange={(e) => {
+          // 次の検索中に Enter で前の候補を紐づけない。
+          setQ(e.target.value); setItems(null); setActive(0); setMore(0); setError(null);
+        }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(options.length - 1, a + 1)));
-          else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
-          else if (e.key === "Enter" && open && options.length) (e.preventDefault(), pick(options[active] ?? null));
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
+            e.preventDefault();
+            const next = Math.min(options.length - 1, Math.max(0, active + (e.key === "ArrowDown" ? 1 : -1)));
+            setActive(next);
+            document.getElementById(listId + "-" + next)?.scrollIntoView({ block: "nearest" });
+          }
+          else if (e.key === "Enter" && expanded && options.length) (e.preventDefault(), pick(options[active] ?? null));
           else if (e.key === "Escape") (e.stopPropagation(), setOpen(false), inputRef.current?.blur(), onClose?.());
         }}
       />
-      {open && (
-        <div className="picker-pop" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
+      {expanded && (
+        <div ref={popup} className="picker-pop" id={listId} role="listbox" onMouseDown={(e) => e.preventDefault()}>
           {!q.trim() && suggest && items && items.length > 0 && <div className="picker-head muted small">おすすめ</div>}
           {options.map((it, i) => (
-            <button key={it?.id ?? "-none"} type="button" role="option" aria-selected={i === active} className={`picker-item${i === active ? " active" : ""}`}
+            <button key={it?.id ?? "-none"} id={listId + "-" + i} tabIndex={-1} type="button" role="option" aria-selected={i === active} className={`picker-item${i === active ? " active" : ""}`}
               onMouseEnter={() => setActive(i)} onClick={() => pick(it)}>
               {it ? (
                 <>

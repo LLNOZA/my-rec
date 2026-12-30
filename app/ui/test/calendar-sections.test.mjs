@@ -22,7 +22,8 @@ function load(file, imports = {}) {
   return exports;
 }
 const { EventPanel } = load("CalendarKit", {
-  "./RichNotes": { notesToHtml: x => x },
+  "./RichNotes": { notesToHtml: x => x, RichNotes: () => null },
+  "./GuestInput": load("GuestInput"),
   "./EventLinks": load("EventLinks"),
   "../format": { isMeet: () => false },
   "../eventShare": { locationHref: x => x ? "https://maps.example/" + encodeURIComponent(x) : undefined },
@@ -44,7 +45,17 @@ for (const writable of [true, false]) {
     const [external, internal] = html.split('aria-label="myrec 専用"');
     assert.match(external, /Google カレンダー/);
     assert.match(external, /Googleゲスト/);
-    assert.match(external, writable ? /予定を編集/ : /読み取り専用/);
+    assert.doesNotMatch(external, /予定を編集/);
+    assert.match(external, /<input[^>]*aria-label="題名"[^>]*value="定例"/);
+    if (writable) {
+      assert.match(external, /aria-label="場所"/);
+      assert.match(external, /aria-label="ゲストを追加"/);
+      assert.doesNotMatch(external, /<input[^>]*aria-label="題名"[^>]*readonly/i);
+    } else {
+      assert.match(external, /読み取り専用/);
+      assert.match(external, /<input[^>]*aria-label="題名"[^>]*readonly/i);
+      assert.doesNotMatch(external, /aria-label="ゲストを追加"/);
+    }
     assert.doesNotMatch(external, /人物・会社|議題・前提/);
     assert.match(internal, /議題・前提/);
     assert.match(internal, /人物・会社を読み込んでいます/);
@@ -58,7 +69,9 @@ test("Macの予定をGoogleと誤表示せず、繰り返しはこの回だけ�
   assert.match(html, /この回だけ/);
   assert.doesNotMatch(html, /Google カレンダー/);
 });
-test("場所は地図を開くリンクにし、空ならリンクにしない", () => {
-  assert.match(render({ writable: true }), /<a class="cal-location" href="https:\/\/maps\.example\/[^"]+" target="_blank" rel="noreferrer">会議室<\/a>/);
-  assert.doesNotMatch(render({ writable: true, location: "" }), /cal-location/);
+test("編集時も地図に移動でき、空なら場所を直接入力できる", () => {
+  assert.match(render({ writable: true }), /<a class="cal-location" href="https:\/\/maps\.example\/[^"]+" target="_blank" rel="noreferrer"[^>]*aria-label="場所を開く"/);
+  const blank = render({ writable: true, location: "" });
+  assert.doesNotMatch(blank, /<a class="cal-location"/);
+  assert.match(blank, /aria-label="場所"/);
 });

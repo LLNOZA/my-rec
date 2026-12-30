@@ -4,9 +4,18 @@
   max-width: none;
   height: 100%;
   min-height: 330px;
-  padding: 0 clamp(16px, 1.6vw, 24px) 8px;
+  flex-direction: row;
+  padding: 0;
   gap: 0;
   line-height: 1.5;
+}
+.cal-mint .cal-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 clamp(16px, 1.6vw, 24px) 8px;
 }
 .cal-mint .cal-main {
   flex: 1 1 0;
@@ -30,6 +39,7 @@
   font-size: var(--mm-text-meta);
 }
 .cal-mint .cal-foot .mm-btn { flex: none; }
+.cal-mint.rail-open .cal-foot { min-height: 26px; }
 .cal-mint .cal-bar { flex: none; gap: 8px; padding: 16px 0; border: none; }
 .cal-mint .cal-nav { gap: 2px; }
 .cal-mint .cal-nav .cal-title { margin: 0 0 0 6px; padding: 0; letter-spacing: -.02em; white-space: nowrap; }
@@ -38,38 +48,89 @@
 .cal-mint .cal-search { padding-left: 32px; }
 .cal-mint .cal-views { flex-wrap: nowrap; white-space: nowrap; }
 
-/* 月とカレンダーの選択。色とメインの指定はタッチでも使えるよう、常に表示する。 */
-.cal-mint .cal-picker[open] {
-  max-height: min(800px, calc(100dvh - 32px));
+/* ナビの下の左端。カレンダーの一覧は予定の時間軸と独立してスクロールする。 */
+.cal-mint .cal-rail {
+  flex: none;
+  width: clamp(258px, 21vw, 292px);
+  min-height: 0;
+  border-inline-end: 1px solid var(--mm-line);
+  background: var(--mm-sunken);
+}
+.cal-mint .cal-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  width: min(328px, 100vw - 32px);
+  height: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  background: var(--mm-sunken);
+  color: var(--mm-ink);
+  border: 0;
+}
+.cal-mint .cal-drawer::backdrop { background: rgb(11 12 12 / .32); }
+@media (prefers-reduced-motion: no-preference) {
+  .cal-mint .cal-drawer[open] { animation: cal-slide-in .16s ease-out; }
+  @keyframes cal-slide-in { from { transform: translateX(-100%); } }
+}
+.cal-mint .cal-picker {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+  padding-top: 14px;
+}
+.cal-mint .cal-picker-head { padding-inline: 16px 12px; }
+.cal-mint .cal-picker-head h2 { margin: 0; font-size: var(--mm-text-section); line-height: 1.5; }
+.cal-mint .cal-picker-scroll {
+  min-height: 0;
+  flex: 1;
+  padding: 3px 12px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .cal-mint .cal-picker .cal-side {
   position: static;
-  min-height: 0;
   max-height: none;
-  padding: 2px;
-  overscroll-behavior: contain;
+  padding: 0;
+  overflow: visible;
 }
+.cal-mint .cal-picker footer { display: flex; justify-content: flex-end; padding: 4px 12px 12px; }
 .cal-picker .cal-side > * { flex: none; }
-.cal-picker .cal-picker-date { display: flex; flex: none; align-items: center; gap: 8px; }
-.cal-picker .cal-picker-date .mm-btn { flex: none; }
-.cal-picker .mini-day { font-size: 13px; height: 32px; }
-.cal-picker .mini-nav, .cal-picker .cal-star, .cal-picker .cal-color-btn { width: 32px; height: 32px; opacity: 1; }
+.cal-picker .cal-picker-date { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+.cal-picker .cal-picker-date .mm-input { padding-inline: 8px; }
+.cal-picker .cal-picker-date .mm-btn { flex: none; padding-inline: 12px; }
+.cal-picker .mm-status { margin-bottom: 8px; }
+.cal-picker .mini-month { margin-bottom: 6px; }
+.cal-picker .mini-month-head { padding-inline-start: 5px; }
+.cal-picker .mini-day { padding: 0; font-size: 13px; min-width: 0; height: 30px; }
+.cal-picker .mini-nav, .cal-picker .cal-star, .cal-picker .cal-color-btn { width: 30px; height: 30px; padding: 0; opacity: 1; }
 .cal-picker .mini-day.today, .cal-picker .mini-day.sel:not(.today) { color: var(--mm-mint-ink); background: var(--mm-mint-soft); font-weight: 700; }
 .cal-picker .mini-day.today:not(.sel) { background: none; }
-.cal-picker .mini-day:hover { background: var(--mm-sunken); }
 .cal-picker .mini-wd { font-size: var(--mm-text-small); }
 .cal-picker .cal-side-account { min-height: 32px; align-items: center; }
 .cal-picker .cal-side-row { padding-block: 1px; gap: 2px; }
 .cal-picker .cal-side-label { min-height: 32px; }
 .cal-picker .cal-side-row .cal-swatch { border-radius: 50%; }
 .cal-picker .cal-star.on { color: var(--mm-mint-ink); }
-.cal-picker .cal-side-group, .cal-picker .cal-google { border-top: 1px solid var(--mm-line); padding-top: 8px; }
+.cal-picker .cal-side-group, .cal-picker .cal-google { border-top: 1px solid var(--mm-line); padding-top: 6px; margin-top: 6px; }
 .cal-picker .cal-side-group.drop { box-shadow: none; background: var(--mm-mint-soft); }
 .cal-picker .mini-day:focus-visible { outline-offset: -2px; }
+.cal-picker :is(.cal-side-note, .cal-google) { overflow-wrap: anywhere; }
+.cal-picker .cal-google-add { white-space: normal; height: auto; min-height: 34px; }
+@media (hover: hover) {
+  .cal-picker :is(.mini-day:not(.sel), .mini-nav, .cal-side-account, .cal-side-row, .cal-google-row):hover,
+  .cal-mint .cal-picker .mm-ghost:hover:not(:disabled) { background: var(--mm-surface); }
+}
+@media (pointer: coarse) {
+  .cal-picker .mini-day { height: 36px; }
+  .cal-picker :is(.mini-nav, .cal-star, .cal-color-btn) { width: 36px; height: 36px; }
+  .cal-picker :is(.cal-side-label, .cal-side-account) { min-height: 40px; }
+}
 
 /* 週・日。1時間の高さはドラッグ・貼り付け位置と同じ HOUR_PX を使う。 */
 .cal-mint .cal-week { --gut: 48px; touch-action: pan-y; }
@@ -208,7 +269,7 @@
 .cal-mint .free-slots { overflow-wrap: anywhere; }
 .cal-mint .free-slots .dialog-actions { flex-wrap: wrap; }
 
-@media (max-width: 960px) {
+@media (max-width: 960px), (min-width: 1024px) and (max-width: 1170px) {
   .cal-mint .cal-month { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .cal-mint .cal-peek { position: static; max-height: none; }
   .cal-mint .cal-chips { display: none; }
@@ -218,7 +279,7 @@
   .cal-mint .cal-ev b { font-size: 11px; }
 }
 @media (max-width: 760px) {
-  .cal-mint.page { padding-inline: 10px; }
+  .cal-mint .cal-workspace { padding-inline: 10px; }
   .cal-mint .cal-bar { gap: 6px; padding: 10px 0; }
   .cal-mint .cal-nav .cal-title { font-size: 14px; }
   .cal-mint .cal-nav .mm-secondary { padding-inline: 10px; }
@@ -265,6 +326,7 @@
   .cal-mint .cal-find { flex-basis: 100%; order: 3; }
   .cal-mint .cal-bar { gap: 4px; padding-block: 6px; }
   .cal-mint .cal-nav .mm-secondary { padding-inline: 5px; }
+  .cal-mint .cal-nav .mm-sm { min-inline-size: 36px; padding-inline: 4px; }
   .cal-mint .cal-foot { font-size: 11px; }
 }
 @media (forced-colors: active) {

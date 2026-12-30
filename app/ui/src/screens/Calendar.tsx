@@ -22,19 +22,17 @@ import { copyOfEvent } from "../eventCopy";
 import { newDraftJob, type DraftJob } from "../eventDraft";
 
 type View = "list" | "day" | "week" | "month";
-/** 17.39 スマホの幅（この幅以下では「週」の代わりに「日」を出す） */
-const NARROW = "(max-width: 640px)";
-const isNarrow = () => typeof window !== "undefined" && !!window.matchMedia?.(NARROW).matches;
-function useNarrow() {
-  const [n, setN] = useState(isNarrow);
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.(query).matches);
   useEffect(() => {
-    const m = window.matchMedia?.(NARROW);
-    if (!m) return;
-    const f = () => setN(m.matches);
-    m.addEventListener("change", f);
-    return () => m.removeEventListener("change", f);
-  }, []);
-  return n;
+    const media = window.matchMedia?.(query);
+    if (!media) return;
+    const sync = () => setMatches(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [query]);
+  return matches;
 }
 const p2 = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
@@ -98,13 +96,27 @@ function newEvent(calendarId: string, start: Date, end: Date): MacEvent {
 export function CalendarScreen({ day }: { day?: string }) {
   const today = new Date();
   const [viewState, setViewState] = useState<View>(loadView);
-  const narrow = useNarrow();
+  const narrow = useMedia("(max-width: 640px)");
   // 17.39 スマホでは週の表は細すぎるので 1 日にする。広い画面では「日」も週の表の 1 日分として出す
   const view: View = narrow && viewState === "week" ? "day" : viewState;
   const span = view === "day" ? 1 : 7;
   const grid = view === "day" || view === "week";
+  // 週の7列を確保できない幅では、一覧だけを左から重ねて開く。
+  const drawer = useMedia("(max-width: 1023px)");
+  const [folded, setFolded] = useState(() => {
+    try { return localStorage.getItem("myrec.calSidebarFolded") === "1"; }
+    catch { return false; }
+  });
+  const railOpen = !drawer && !folded;
   const picker = useRef<HTMLDialogElement>(null);
   const dateInput = useRef<HTMLInputElement>(null);
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const setRailFolded = (next: boolean) => {
+    setFolded(next);
+    try { localStorage.setItem("myrec.calSidebarFolded", next ? "1" : "0"); }
+    catch { /* 端末設定を記憶できなくても表示は切り替える */ }
+    requestAnimationFrame(() => railToggle.current?.focus({ preventScroll: true }));
+  };
   const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setActionSlot(document.getElementById("calendar-actions")), []);
   const [history, setHistory] = useState({ days: STEP_DAYS, lastStep: STEP_DAYS });
@@ -391,8 +403,15 @@ export function CalendarScreen({ day }: { day?: string }) {
   };
   const openPicker = async () => {
     if (panelCloser.current && !(await panelCloser.current())) return;
-    if (dateInput.current) dateInput.current.value = dayKey(anchor);
-    picker.current?.showModal();
+    if (drawer) {
+      if (dateInput.current) dateInput.current.value = dayKey(anchor);
+      picker.current?.showModal();
+      picker.current?.querySelector(".cal-picker-scroll")?.scrollTo(0, 0);
+    } else if (folded) {
+      setRailFolded(false);
+    } else {
+      dateInput.current?.focus();
+    }
   };
   const create = async () => {
     if (panelCloser.current && !(await panelCloser.current())) return;
@@ -448,83 +467,109 @@ export function CalendarScreen({ day }: { day?: string }) {
     const month = anchor.getMonth();
     return new Date(it.start) < new Date(anchor.getFullYear(), month + 1, 1) && endOf(it) > new Date(anchor.getFullYear(), month, 1);
   }).length : visible.length;
-  return (
-    <div className={`page cal-page cal-mint${grid ? " fill" : ""}${view === "day" ? " day" : ""}`}>
-      <h1 className="sr-only">カレンダー</h1>
-      {actionSlot ? createPortal(actions, actionSlot) : actions}
-      <div className="cal-bar">
-        <div className="cal-nav">
-          <button type="button" className="mm-btn mm-secondary" onClick={() => view === "list" ? toDay(new Date()) : jump(new Date(), true)}>今日</button>
-          {view !== "list" && <>
-            <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(-1)} aria-label="前へ"><Icon name="chevron-left" /></button>
-            <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(1)} aria-label="次へ"><Icon name="chevron-right" /></button>
-          </>}
-          <h2 aria-live="polite" className="cal-title">{label}</h2>
-        </div>
-        <label className="cal-find">
-          <Icon name="search" />
-          <input className="mm-input cal-search" type="search" placeholder="件名・相手で検索" aria-label="件名・相手で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </label>
-        <div className="mm-segment cal-views" role="group" aria-label="カレンダーの表示">
-          {views.filter(([v]) => !(narrow && v === "week")).map(([v, l]) => (
-            <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}>{l}</button>
-          ))}
-        </div>
-        <button type="button" className="mm-btn mm-sm mm-ghost" aria-haspopup="dialog" aria-label="月・カレンダーを選ぶ" title="月・カレンダーを選ぶ" onClick={() => void openPicker()}>
-          <Icon name="sliders" />
-        </button>
-      </div>
-      <dialog ref={picker} className="mm-dialog cal-picker" aria-labelledby="cal-picker-title"
-        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
-        <div className="cal-picker-head">
-          <h2 id="cal-picker-title">月・カレンダーを選ぶ</h2>
+  const sidebar = (
+    <div className="cal-picker">
+      <div className="cal-picker-head">
+        <h2 id="cal-picker-title">月・カレンダーを選ぶ</h2>
+        {drawer ? (
           <button type="button" className="mm-btn mm-ghost mm-sm" aria-label="閉じる" onClick={() => picker.current?.close()}><Icon name="x" /></button>
-        </div>
+        ) : (
+          <button type="button" className="mm-btn mm-ghost mm-sm" ref={railOpen ? railToggle : undefined}
+            aria-label="カレンダーの一覧を折りたたむ" title="カレンダーの一覧を折りたたむ" aria-expanded={railOpen} aria-controls="cal-picker"
+            onClick={() => setRailFolded(true)}><Icon name="panel-left" size={18} /></button>
+        )}
+      </div>
+      <div className="cal-picker-scroll">
         {mac.loaded && !defaultCalendar(mac) && <p className="mm-status">予定を作成するには、書き込めるカレンダーを接続してください。</p>}
         {mac.calendars && mac.calendars.length > 0 && mac.calendars.every((c) => mac.hidden.has(c.id)) && <p className="mm-status">空き日程を探すカレンダーを選んでください。</p>}
         <form className="cal-picker-date" onSubmit={(e) => {
           e.preventDefault();
           if (dateInput.current?.value) pickDate(new Date(`${dateInput.current.value}T00:00:00`));
         }}>
-          <input className="mm-input" type="date" ref={dateInput} aria-label="日付を選択" required />
+          <input className="mm-input" type="date" key={dayKey(anchor)} defaultValue={dayKey(anchor)} ref={dateInput} aria-label="日付を選択" required />
           <button type="submit" className="mm-btn mm-secondary">移動</button>
         </form>
         <CalSidebar anchor={anchor} onPick={pickDate} mac={mac} meetingsOn={meetingsOn} setMeetingsOn={setMeetingsOn} enabled={calEnabled || isWeb} />
-        <footer><button type="button" className="mm-btn mm-primary" onClick={() => picker.current?.close()}>完了</button></footer>
-      </dialog>
+      </div>
+      {drawer && <footer><button type="button" className="mm-btn mm-primary" onClick={() => picker.current?.close()}>完了</button></footer>}
+    </div>
+  );
+  return (
+    <div className={`page cal-page cal-mint${grid ? " fill" : ""}${view === "day" ? " day" : ""}${railOpen ? " rail-open" : ""}`}>
+      <h1 className="sr-only">カレンダー</h1>
+      {drawer ? (
+        <dialog id="cal-picker" ref={picker} className="cal-drawer" aria-labelledby="cal-picker-title"
+          onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+          {sidebar}
+        </dialog>
+      ) : (
+        <section id="cal-picker" className="cal-rail" aria-labelledby="cal-picker-title" hidden={folded}>{sidebar}</section>
+      )}
+      <div className="cal-workspace">
+        {actionSlot ? createPortal(actions, actionSlot) : actions}
+        <div className="cal-bar">
+          <div className="cal-nav">
+            {!railOpen && (
+              <button type="button" className="mm-btn mm-sm mm-ghost cal-rail-toggle" ref={railToggle}
+                aria-label="月・カレンダーを選ぶ" title="月・カレンダーを選ぶ" aria-controls="cal-picker"
+                aria-expanded={drawer ? undefined : false} aria-haspopup={drawer ? "dialog" : undefined} onClick={() => void openPicker()}>
+                <Icon name="panel-left" size={18} />
+              </button>
+            )}
+            <button type="button" className="mm-btn mm-secondary" onClick={() => view === "list" ? toDay(new Date()) : jump(new Date(), true)}>今日</button>
+            {view !== "list" && <>
+              <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(-1)} aria-label="前へ"><Icon name="chevron-left" /></button>
+              <button type="button" className="mm-btn mm-ghost mm-sm" onClick={() => move(1)} aria-label="次へ"><Icon name="chevron-right" /></button>
+            </>}
+            <h2 aria-live="polite" className="cal-title">{label}</h2>
+          </div>
+          <label className="cal-find">
+            <Icon name="search" />
+            <input className="mm-input cal-search" type="search" placeholder="件名・相手で検索" aria-label="件名・相手で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </label>
+          <div className="mm-segment cal-views" role="group" aria-label="カレンダーの表示">
+            {views.filter(([v]) => !(narrow && v === "week")).map(([v, l]) => (
+              <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}>{l}</button>
+            ))}
+          </div>
+        </div>
+        <div className="cal-main">
+          {error ? (
+            <p className="error-text">予定を読めませんでした：{error}</p>
+          ) : !ready ? (
+            <p className="empty">読み込んでいます…</p>
+          ) : grid ? (
+            <WeekView
+              span={span}
+              from={range.from}
+              items={shown}
+              open={open}
+              mac={mac}
+              onCreate={(ev, anchor) => select(ev, null, anchor)}
+              blocked={blocked}
+              onShift={shiftDays}
+              onDay={toDay}
+              selectedId={selected?.event.id || null}
+              draft={selected && !selected.event.id ? selected.event : null}
+            />
+          ) : view === "month" ? (
+            <MonthView anchor={anchor} from={range.from} to={range.to} items={visible} open={open} onPick={jump} onDay={toDay} />
+          ) : (
+            <ListMode items={visible} from={range.from} to={range.to} open={open} loading={mac.loading}
+              lastStep={history.lastStep} more={(step) => setHistory((h) => ({ days: h.days + step, lastStep: step }))} />
+          )}
+        </div>
+        <div className="cal-foot">
+          <span aria-live="polite">{ready && !error && `${count}件${!count ? query ? "　検索結果はありません" : "　表示する予定がありません" : ""}`}</span>
+          {!railOpen && (
+            <button type="button" className="mm-btn mm-sm mm-ghost" onClick={() => void openPicker()}
+              aria-controls="cal-picker" aria-haspopup={drawer ? "dialog" : undefined}>
+              <Icon name="calendar" />表示するカレンダー
+            </button>
+          )}
+        </div>
+      </div>
       {freeOpen && mac.calendars && <FreeSlotsDialog calendars={mac.calendars} hidden={mac.hidden} primary={mac.primary} onClose={() => setFreeOpen(false)} />}
-      <div className="cal-main">
-        {error ? (
-          <p className="error-text">予定を読めませんでした：{error}</p>
-        ) : !ready ? (
-          <p className="empty">読み込んでいます…</p>
-        ) : grid ? (
-          <WeekView
-            span={span}
-            from={range.from}
-            items={shown}
-            open={open}
-            mac={mac}
-            onCreate={(ev, anchor) => select(ev, null, anchor)}
-            blocked={blocked}
-            onShift={shiftDays}
-            onDay={toDay}
-            selectedId={selected?.event.id || null}
-            draft={selected && !selected.event.id ? selected.event : null}
-          />
-        ) : view === "month" ? (
-          <MonthView anchor={anchor} from={range.from} to={range.to} items={visible} open={open} onPick={jump} onDay={toDay} />
-        ) : (
-          <ListMode items={visible} from={range.from} to={range.to} open={open} loading={mac.loading}
-            lastStep={history.lastStep} more={(step) => setHistory((h) => ({ days: h.days + step, lastStep: step }))} />
-        )}
-      </div>
-      <div className="cal-foot">
-        <span aria-live="polite">{ready && !error && `${count}件${!count ? query ? "　検索結果はありません" : "　表示する予定がありません" : ""}`}</span>
-        <button type="button" className="mm-btn mm-sm mm-ghost" onClick={() => void openPicker()} aria-haspopup="dialog">
-          <Icon name="calendar" />表示するカレンダー
-        </button>
-      </div>
       {selected && mac.calendars && (
         <EventPanel
           key={selected.key}

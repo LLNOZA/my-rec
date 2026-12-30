@@ -1,0 +1,157 @@
+/* 予定詳細。開いたまま値を直接編集し、myrec 専用欄には介入しない。 */
+.cal-mint .event-inline .cal-event-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: visible;
+}
+.cal-mint .event-inline .cal-event-title .cal-panel-title {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 2px 5px;
+  font: inherit;
+  letter-spacing: inherit;
+  text-overflow: ellipsis;
+}
+.cal-mint .event-inline .cal-event-title .cal-panel-title:focus { text-overflow: clip; }
+.event-inline .event-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--mm-text-control);
+  line-height: 1.5;
+}
+.event-inline .event-field {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-width: 0;
+}
+.event-inline .event-field .cal-field-name {
+  width: auto;
+  font-size: var(--mm-text-meta);
+  line-height: 18px;
+  padding-top: 5px;
+}
+.event-inline .event-field:focus-within > .cal-field-name { color: var(--mm-mint-ink); }
+.event-inline .event-value {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 28px;
+}
+.event-inline .event-fields .cal-bare {
+  margin: 0;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 5px;
+  border-radius: var(--mm-radius-sm);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.event-inline .event-fields .cal-bare:focus { text-overflow: clip; }
+.event-inline :is(.event-fields, .cal-event-title) .cal-bare:is(:disabled, input[readonly], [aria-readonly="true"]) {
+  color: var(--mm-ink);
+  background: transparent;
+}
+.event-inline :is(.event-fields, .cal-event-title) .cal-bare:not(:disabled, [readonly], [aria-readonly="true"]):hover {
+  background: var(--mm-sunken);
+}
+.event-inline :is(.event-fields, .cal-event-title) .cal-bare:not(:disabled, [readonly], [aria-readonly="true"]):focus {
+  background: var(--mm-surface);
+  outline: 2px solid var(--mm-mint-ink);
+  outline-offset: -1px;
+}
+.event-inline .event-fields input[aria-invalid="true"] { outline: 1px solid var(--mm-danger); }
+.event-inline .event-dates, .event-inline .event-dates > span, .event-inline .event-meet,
+.event-inline .event-dates label, .event-inline .event-place, .event-inline .event-options {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+.event-inline .event-dates { flex-wrap: wrap; gap: 0 4px; font-variant-numeric: tabular-nums; }
+.event-inline .event-dates > span { gap: 1px; }
+.event-inline .event-dates .cal-bare { width: auto; padding-inline: 3px; }
+.event-inline .event-meet, .event-inline .event-dates label { align-self: flex-start; min-height: 28px; cursor: pointer; }
+.event-inline .event-meet { padding-inline: 5px; }
+.event-inline :is(.event-dates, .event-meet) input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--mm-mint-ink);
+}
+.event-inline .event-attendance { font-size: var(--mm-text-small); padding-left: 5px; }
+.event-inline .event-value .cal-guests {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  max-height: 96px;
+  padding: 2px 5px;
+}
+.event-inline .event-value .cal-guests li { gap: 4px; min-width: 0; }
+.event-inline .event-value .guest-input { min-width: 0; }
+.event-inline .event-place input { flex: 1 1 0; }
+.event-inline .event-place .cal-location {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--mm-muted);
+  border-radius: var(--mm-radius-sm);
+}
+.event-inline .event-place .cal-location:hover { color: var(--mm-ink); background: var(--mm-sunken); }
+.event-inline .event-value .cal-select { width: auto; align-self: flex-start; }
+.event-inline .event-value .cal-when { padding-inline-start: 5px; }
+.event-inline .event-value .cal-when .cal-select { max-width: calc(100% - 40px); }
+.event-inline .event-value .cal-ellipsis { padding-inline: 5px; }
+.event-inline .event-fields .rn-body { max-height: 86px; overflow-y: auto; text-align: left; }
+/* フォーカスが移ってもクリック中の他の欄や保存ボタンを上下に動かさない。 */
+.event-inline .event-fields .rn-tools {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 4;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px;
+  background: var(--mm-surface);
+  border: 1px solid var(--mm-line);
+  border-radius: var(--mm-radius-md);
+}
+.event-inline .event-options { flex-wrap: wrap; gap: 2px clamp(36px, 5vw, 72px); }
+.event-inline .event-options > .event-field { grid-template-columns: 72px minmax(0, auto); }
+.event-inline .event-options > .event-field + .event-field { grid-template-columns: auto minmax(0, auto); }
+.event-inline .event-fields .cal-ev-colors {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-inline-start: 5px;
+  gap: 6px 10px;
+}
+.event-inline .event-fields .cal-ev-colors-row { min-width: 0; gap: 2px; }
+.event-inline .event-fields .cal-color-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  padding: 4px;
+  background-clip: content-box;
+}
+.event-inline .event-fields .cal-ev-colors .small { font-size: var(--mm-text-small); }
+.event-inline .event-fields .picker-pop { max-width: 100%; }
+
+@media (max-width: 520px) {
+  .event-inline .event-field, .event-inline .event-options > .event-field, .event-inline .event-options > .event-field + .event-field { grid-template-columns: 62px minmax(0, 1fr); gap: 5px; }
+  .event-inline .event-options { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .event-inline .event-fields .cal-ev-colors-sep { display: none; }
+}
+@media (pointer: coarse) {
+  .event-inline .event-fields .cal-bare { min-height: 36px; }
+  .event-inline .event-fields .cal-bare:focus { font-size: 16px; }
+  .event-inline .event-fields .cal-google-x { width: 28px; height: 28px; }
+}

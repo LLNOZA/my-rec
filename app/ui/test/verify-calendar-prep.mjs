@@ -31,7 +31,7 @@ const agenda = "導入スケジュールと本番開始日の確認\n先行導�
 const premises = "先方は 4 月 1 日の全社導入を希望。\n2 月に営業部の 10 名で先行利用する案が出ている。\nデータ移行には最低 2 週間を見込んでおく。";
 const file = { id: "proposal", name: "導入スケジュール案.pdf", type: "application/pdf", size: 143360, ai: true };
 
-async function openCalendar(context, native, dist, writes) {
+async function openCalendar(context, native, dist, writes, timetable = events) {
   const origin = native ? "https://mac.invalid" : "https://web.invalid";
   const preps = new Map([
     [selected.uid, { key: selected.uid, agenda, premises, files: [file], updatedAt: selected.start }],
@@ -44,7 +44,13 @@ async function openCalendar(context, native, dist, writes) {
     preps.set(key, { ...preps.get(key), agenda, premises });
     return preps.get(key);
   };
-  const range = (start, end) => events.filter(e => Date.parse(start) <= Date.parse(e.start) && Date.parse(e.start) < Date.parse(end));
+  const range = (start, end) => timetable.filter(e => Date.parse(start) <= Date.parse(e.start) && Date.parse(e.start) < Date.parse(end));
+  const changeEvent = payload => {
+    writes.push(payload);
+    const index = timetable.findIndex(item => item.id === payload.event.id);
+    assert.notEqual(index, -1, "既存予定の修正で予定が増えた");
+    return timetable[index] = { ...timetable[index], ...payload.event };
+  };
   await context.routeWebSocket("**/*", socket => socket.close());
   await context.route("**/*", async route => {
     const req = route.request(), { origin: target, pathname, searchParams: query } = new URL(req.url());
@@ -52,6 +58,8 @@ async function openCalendar(context, native, dist, writes) {
     if (!pathname.startsWith("/v1/")) return route.fulfill({ path: resolve(dist, pathname.slice(1) || "index.html") });
     if (pathname === "/v1/event-prep" && req.method() === "PUT")
       return route.fulfill({ json: save(query.get("key"), req.postDataJSON()) });
+    if (pathname === "/v1/google/events" && req.method() === "POST")
+      return route.fulfill({ json: { event: changeEvent(req.postDataJSON()) } });
     if (pathname.startsWith("/v1/google/") && req.method() !== "GET") writes.push(pathname);
     const routes = {
       "/v1/me": { user: { id: "demo", email, role: "member", name: "高橋" } },
@@ -66,7 +74,7 @@ async function openCalendar(context, native, dist, writes) {
     return route.fulfill({ status: 404, json: { error: "fixture" } });
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(4500);
+  page.setDefaultTimeout(10000);
   await page.clock.setFixedTime(new Date(day + "T13:30:00+09:00"));
   if (native) await page.exposeFunction("fixtureInvoke", (cmd, args) => {
     if (cmd === "get_settings") return { serverUrl: origin, serverTokenSet: true, accountEmail: email,
@@ -76,6 +84,7 @@ async function openCalendar(context, native, dist, writes) {
     if (cmd === "directory" && args.path === "/v1/dir/events/lookup") return { people: [], companies: [] };
     if (cmd === "get_usage") return { botMinutes: 0 };
     if (cmd === "list_calendars") return { calendars: [calendar], hidden: [], primary: calendar.id, accountOrder: [], colors: {}, google, macReason: null };
+    if (cmd === "save_event") return changeEvent(args);
     if (cmd === "list_events_range") return range(args.start, args.end);
     if (cmd === "event_prep") return read(args.keys);
     if (cmd === "set_event_prep") return save(args.key, args.prep);
@@ -155,8 +164,8 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       };
       await openEvent(selected);
       await checkSplit();
-      await button("人物を追加").waitFor();
-      await button("会社を追加").waitFor();
+      await dialog.getByRole("combobox", { name: "人物を追加", exact: true }).waitFor();
+      await dialog.getByRole("combobox", { name: "会社を追加", exact: true }).waitFor();
       await prep.getByText(/AI にだけ伝える/).first().waitFor();
       await prep.getByText(file.name).waitFor();
       assert.ok(await prep.locator(".prep-file-ai input").isChecked());
@@ -179,7 +188,7 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await resize(1119);
       await openEvent(selected);
       await button("議題・前提 ›").waitFor();
-      await button("人物を追加").waitFor();
+      await dialog.getByRole("combobox", { name: "人物を追加", exact: true }).waitFor();
       assert.equal(await prep.isVisible(), false);
       await checkFits();
       await shot("narrow");
@@ -239,6 +248,100 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await draft.waitFor({ state: "hidden" });
       assert.ok(writes.every(w => w.key === selected.uid), "予定本体や別の予定を更新した");
       assert.deepEqual(writes.at(-1), { key: selected.uid, agenda: "追加の議題", premises: longPremises });
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+for (const [platform, dist] of [["web", web], ["mac", mac]]) {
+  test(platform + " の左カレンダーと予定の直接編集、最後のゲストを外すときも確認", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1340, height: 900 }, locale: "ja-JP",
+        timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const errors = [], writes = [];
+      context.on("weberror", e => errors.push(e.error().message));
+      const guest = { email: "guest@example.test", response: "needsAction" };
+      const first = { ...selected, attendees: [guest] };
+      const locked = { ...event("locked", "別の主催者", day, 10), attendees: [guest], organizerIsSelf: false };
+      const readonly = { ...event("readonly", "参照専用", day, 12), writable: false };
+      const timetable = [first, locked, readonly];
+      const page = await openCalendar(context, platform === "mac", dist, writes, timetable);
+      const click = (name, root = page) => root.getByRole("button", { name, exact: true }).click();
+      const rail = page.locator(".cal-rail");
+      await rail.locator(".mini-day").first().waitFor();
+      assert.ok((await rail.boundingBox()).x < 2);
+      assert.ok((await rail.boundingBox()).width <= (await page.locator(".cal-week").boundingBox()).x);
+      await click("カレンダーの一覧を折りたたむ");
+      await rail.waitFor({ state: "hidden" });
+      await click("月・カレンダーを選ぶ");
+      await rail.waitFor();
+      const dialog = page.getByRole("dialog", { name: "予定の詳細" });
+      const field = name => dialog.getByLabel(name, { exact: true });
+      const open = async item => {
+        await page.locator(".cal-ev").filter({ hasText: item.title }).first().click();
+        await field("題名").waitFor();
+        assert.equal(await field("題名").inputValue(), item.title);
+        assert.equal(await dialog.getByRole("button", { name: "予定を編集" }).count(), 0);
+      };
+      const close = async () => {
+        await click("閉じる", dialog.locator(".cal-panel-head"));
+        await dialog.waitFor({ state: "hidden" });
+      };
+      await open(readonly);
+      assert.equal(await field("題名").isEditable(), false);
+      assert.equal(await field("日付").isEditable(), false);
+      await close();
+      await open(locked);
+      assert.equal(await field("始まり").isEditable(), false);
+      assert.equal(await field("カレンダー（押すと変えられます）").isEnabled(), false);
+      await close();
+      await open(first);
+      for (const name of ["題名", "場所", "日付", "始まり", "終了日", "終わり", "説明", "ゲストを追加", "人物を追加", "会社を追加"]) {
+        await field(name).focus();
+        assert.ok(await field(name).isEditable(), name);
+      }
+      assert.deepEqual(writes, [], "フォーカスだけでは更新しない");
+      await click(guest.email + " を外す", dialog);
+      await click("保存", dialog);
+      const notice = page.locator("dialog.send-ask");
+      await click("戻る", notice);
+      await click("変更を取り消す", dialog);
+      assert.deepEqual(writes, [], "通知を取りやめた変更は未保存");
+      await field("題名").fill("会場と時間を変更");
+      await field("場所").fill("会議室 A");
+      await field("始まり").fill("15:30");
+      await field("終わり").fill("16:45");
+      await field("説明").fill("開始前に集合");
+      await field("ゲストを追加").fill("new@example.test");
+      await field("ゲストを追加").press("Enter");
+      await dialog.getByRole("button", { name: "new@example.test を外す" }).waitFor();
+      await page.setViewportSize({ width: 900, height: 720 });
+      assert.equal(await field("場所").inputValue(), "会議室 A");
+      await click("保存", dialog);
+      await notice.waitFor();
+      assert.deepEqual(writes, []);
+      await click("送らない", notice);
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(writes.length, 1);
+      const { event: saved, sendUpdates } = writes[0];
+      assert.equal(sendUpdates, "none");
+      assert.equal(saved.id, first.id);
+      assert.equal(saved.title, "会場と時間を変更");
+      assert.equal(saved.location, "会議室 A");
+      assert.ok(saved.notes.includes("開始前に集合"));
+      assert.equal(saved.attendees.length, 2);
+      assert.equal(Date.parse(saved.start), Date.parse(day + "T15:30:00+09:00"));
+      assert.equal(Date.parse(saved.end), Date.parse(day + "T16:45:00+09:00"));
+      await page.setViewportSize({ width: 390, height: 800 });
+      await click("月・カレンダーを選ぶ");
+      const drawer = page.getByRole("dialog", { name: "月・カレンダーを選ぶ" });
+      await drawer.waitFor();
+      await drawer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+      assert.ok((await drawer.boundingBox()).x < 2);
+      await click("完了", drawer);
+      await drawer.waitFor({ state: "hidden" });
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

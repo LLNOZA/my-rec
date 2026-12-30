@@ -17,6 +17,7 @@ import { isImeEnter } from "../ime";
 import { askConfirm } from "./askConfirm";
 import { Pop } from "./usePopup";
 import { notesToHtml, notesToPlain, RichNotes } from "./RichNotes";
+import "./event-inline.css";
 
 /** 17.57 置く説明：Google は HTML のまま、Mac は文にする */
 const notesOut = (html: string, google: boolean) => (google ? html : notesToPlain(html));
@@ -353,7 +354,7 @@ function EventColorPicker({ value, calColor, disabled, onChange }: { value: stri
       title={label}
       disabled={disabled}
       className={`cal-color-dot sm${color === null ? " base" : ""}`}
-      style={{ background: bg }}
+      style={{ backgroundColor: bg }}
       onClick={() => onChange(color)}
     >
       {cur === color && (
@@ -716,6 +717,79 @@ const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
 
 const splitWidth = 1120;
 
+function validEventUrl(value: string) {
+  try {
+    return !!safeHref(value) && !!new URL(value).hostname;
+  } catch {
+    return false;
+  }
+}
+
+function EventField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="event-field">
+      <span className="cal-field-name">{label}</span>
+      <div className="event-value">{children}</div>
+    </div>
+  );
+}
+
+/** 終了日は画面では最終日を表示する。終日の保存値だけは翌日0時まで。 */
+function EventDates({ e, locked, change }: { e: MacEvent; locked: boolean; change: (fields: Partial<MacEvent>) => void }) {
+  const start = toLocalInput(e.start);
+  const end = toLocalInput(e.end);
+  const endsAtMidnight = end.time === "00:00" && end.date > start.date;
+  const last = endsAtMidnight ? dayKey(addDays(new Date(e.end), -1)) : end.date;
+  const timed = useRef<{ start: string; end: string; midnight: boolean } | null>(null);
+  const minutes = Math.round((Date.parse(e.end) - Date.parse(e.start)) / 60000);
+  const zone = tzLabel();
+  const nextDay = (date: string) => addDays(new Date(date + "T00:00:00"), 1).toISOString();
+  const moveStart = (date: string, time: string) => {
+    if (!date || !time) return;
+    const next = fromLocal(date, time);
+    if (e.allDay) {
+      // 日数は各日の午前0時の差でなく、暦日で数える（夏時間をまたぐ場合がある）。
+      const days = Math.max(1, 1 + (Date.parse(last) - Date.parse(start.date)) / 86400000);
+      change({ start: next, end: addDays(new Date(next), days).toISOString() });
+    } else {
+      change({ start: next, end: new Date(Date.parse(next) + Date.parse(e.end) - Date.parse(e.start)).toISOString() });
+    }
+  };
+  const changeEnd = (time: string) => {
+    if (!time) return;
+    const next = fromLocal(end.date, time);
+    // 同日の終わりを開始以前にした場合は、翌日にまたがる予定になる。
+    change({ end: Date.parse(next) <= Date.parse(e.start) ? fromLocal(dayKey(addDays(new Date(e.start), 1)), time) : next });
+  };
+  const allDay = (checked: boolean) => {
+    if (checked) {
+      timed.current = { start: start.time, end: end.time, midnight: endsAtMidnight };
+      change({ allDay: true, start: fromLocal(start.date, "00:00"), end: nextDay(last) });
+    } else {
+      const saved = timed.current;
+      change({ allDay: false, start: fromLocal(start.date, saved?.start ?? "09:00"), end: saved?.midnight ? nextDay(last) : fromLocal(last, saved?.end ?? "10:00") });
+    }
+  };
+  return (
+    <div className="event-dates" title={e.allDay ? "終日" : `${fmtDur(minutes)} ・ ${zone.label}（${zone.name}）`}>
+      <span>
+        <input className="cal-bare" type="date" value={start.date} disabled={locked} aria-label="日付" onChange={(x) => moveStart(x.target.value, e.allDay ? "00:00" : start.time)} />
+        {!e.allDay && <input className="cal-bare" type="time" step={300} value={start.time} disabled={locked} aria-label="始まり" onChange={(x) => moveStart(start.date, x.target.value)} />}
+      </span>
+      <span>
+        <span className="muted">〜</span>
+        <input className="cal-bare" type="date" value={e.allDay ? last : end.date} min={start.date} disabled={locked} aria-label="終了日" onChange={(x) => {
+          const date = x.target.value;
+          if (date) change({ end: e.allDay ? nextDay(date) : fromLocal(date, end.time) });
+        }} />
+        {!e.allDay && <input className="cal-bare" type="time" step={300} value={end.time} disabled={locked} aria-label="終わり" onChange={(x) => changeEnd(x.target.value)} />}
+      </span>
+      <label><input type="checkbox" aria-label="終日" checked={e.allDay} disabled={locked} onChange={(x) => allDay(x.target.checked)} />終日</label>
+      {!e.allDay && <span className="sr-only">{fmtDur(minutes)} ・ {zone.label}</span>}
+    </div>
+  );
+}
+
 /** 予定の詳細。新しい予定（id が空）もここで作る（17.82 題名を打つだけで作る） */
 export function EventPanel({
   event,
@@ -861,7 +935,7 @@ export function EventPanel({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // 日本語入力の変換中（途中の文字では作らない・保存しない）
   const [composing, setComposing] = useState(false);
-  const [editing, setEditing] = useState(isNew);
+  const [resetFields, setResetFields] = useState(0);
   // この画面で保存した予定。selected に戻ってきても、打っている途中の中身・フォーカスを初めに戻さない
   const adopted = useRef(new WeakSet<MacEvent>());
   useLayoutEffect(() => {
@@ -871,7 +945,7 @@ export function EventPanel({
     setBase(n);
     setAutoSaved("");
     setComposing(false);
-    setEditing(isNew);
+    setResetFields((k) => k + 1);
     setTab("event");
     setPrepOpened(split);
     box.current?.scrollTo(0, 0);
@@ -892,10 +966,15 @@ export function EventPanel({
       toast(`返事できませんでした：${errorMessage(err)}`);
     }
   };
-  const others = e.attendees.filter((a) => a.email).length > 0;
-  const timeLocked = !isNew && others && !event.organizerIsSelf;
-  const s = toLocalInput(e.start);
-  const en = toLocalInput(e.end);
+  // 外したゲストにも取り消し通知が届きうる。確認対象だけを合算し、保存本体には編集後の一覧を渡す。
+  const affected = new Map<string, MacEvent["attendees"][number]>();
+  for (const guest of [...base.attendees, ...e.attendees]) {
+    const email = guest.email?.trim().toLowerCase();
+    if (email) affected.set(email, guest);
+  }
+  const notificationGuests = [...affected.values()];
+  const others = notificationGuests.length > 0;
+  const timeLocked = !isNew && others && !base.organizerIsSelf;
   const dirty = JSON.stringify(e) !== JSON.stringify(base);
   // 17.25 カレンダー（アカウント）を変えた。Google の同じアカウント・Mac どうしはそのまま移す。別のアカウントへは作り直して元を消す
   const fromCal = calendars.find((c) => c.id === event.calendarId);
@@ -914,10 +993,13 @@ export function EventPanel({
   // 17.53 色だけを変えた：招待を送るか・繰り返しのどれかを聞かずに、色だけを置く（Mac の予定は読むだけでも色は付けられる）
   const onlyColor = !isNew && colorChanged && JSON.stringify({ ...e, color: null }) === JSON.stringify({ ...base, color: null });
   // 17.58 聞くことがない直しは、自動で保存する（ゲストに知らせるか・繰り返しのどれか・カレンダーを移すときは、閉じるときに聞いて保存する）
-  const guestsOther = e.attendees.some((a) => a.email && !a.self);
-  const movedNow = e.start !== base.start || e.end !== base.end;
+  const guestsOther = notificationGuests.some((a) => !a.self);
+  const movedNow = e.start !== base.start || e.end !== base.end || e.allDay !== base.allDay;
+  const invalidUrl = !isGoogle && e.url !== base.url && !!e.url && !validEventUrl(e.url);
+  const validationError = !e.title.trim() ? "題名を入れてください"
+    : invalidUrl ? "会議URLを確認してください"
+    : !(new Date(e.end) > new Date(e.start)) ? "終わりは始まりより後にしてください" : "";
   // ゲストがいる Google の予定・繰り返しの予定は、保存のときに聞くことがある（色だけなら自動）
-  const askOnSave = !isNew && writable && (event.recurring || (isGoogle && guestsOther));
   const quietOK = !isNew && (onlyColor || (writable && !event.recurring && !switched && !(isGoogle ? guestsOther : others && movedNow)));
   const saveColor = async (id: string, google: boolean) => {
     if (google) await api.saveEvent({ id, color: e.color ?? null }, "none", "this");
@@ -926,6 +1008,7 @@ export function EventPanel({
   /** 保存する。quiet：自動で保存（知らせ・閉じるをしない）。保存できたら true */
   const save = async (quiet = false): Promise<boolean> => {
     const snap = e;
+    if (!writable && !(onlyColor && !isGoogle)) return false;
     if (onlyColor) {
       setBusy(true);
       try {
@@ -945,12 +1028,8 @@ export function EventPanel({
         setBusy(false);
       }
     }
-    if (!e.title.trim()) {
-      toast("題名を入れてください");
-      return false;
-    }
-    if (new Date(e.end) <= new Date(e.start)) {
-      toast("終わりは始まりより後にしてください");
+    if (validationError) {
+      toast(validationError);
       return false;
     }
     if (crossAccount) {
@@ -961,7 +1040,6 @@ export function EventPanel({
       if (!(await askConfirm(`「${cal?.account ?? ""}」に作り直して、元の予定（${fromCal?.account ?? ""}）を消します。${others ? "ゲストには新しい招待と、元の予定の取り消しが届くことがあります。" : ""}移しますか？`, { title: "別のアカウントへ移す", ok: "移す" })))
         return false;
     } else if (switched && event.recurring && !(await askConfirm("繰り返しの予定は、すべての回が別のカレンダーへ移ります。移しますか？", { title: "カレンダーを移す", ok: "移す" }))) return false;
-    const moved = e.start !== base.start || e.end !== base.end;
     let scope: RepeatScope = "this";
     if (!isNew && event.recurring) {
       const sc = await askRepeatScope("save", isGoogle);
@@ -971,10 +1049,10 @@ export function EventPanel({
     let send: SendUpdates | undefined;
     if (isGoogle) {
       // Google と同じく、ゲストがいれば招待メールを送るか聞く
-      const s2 = await askSendUpdates("save", e.attendees, cal?.account);
+      const s2 = await askSendUpdates("save", notificationGuests, cal?.account);
       if (s2 === null) return false;
       send = s2;
-    } else if (!isNew && others && moved && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return false;
+    } else if (!isNew && others && movedNow && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return false;
     setBusy(true);
     try {
       const body = saveBody(e, base);
@@ -1021,7 +1099,12 @@ export function EventPanel({
         if (isNew) onCreated?.(e.calendarId);
         if (!quiet) return;
         // 開いたまま。保存した中身を次に比べる元にし、保存しているあいだに直した所は画面に残す
-        setE((cur) => mergeSaved(cur, snap, { ...saved, id }));
+        setE((cur) => {
+          const next = mergeSaved(cur, snap, { ...saved, id });
+          // Mac のURLは編集中の文字を保存応答で上書きしない。
+          if (!isGoogle && cur.url !== snap.url) next.url = cur.url;
+          return next;
+        });
         setBase(mergeSaved(snap, snap, { ...saved, id }));
         setAutoSaved(isNew ? "made" : "saved");
       });
@@ -1060,7 +1143,7 @@ export function EventPanel({
     });
     return p;
   };
-  const canAuto = !busy && !composing && (isNew ? plan === "auto" : dirty && quietOK && failedKey.current !== eKey && !!e.title.trim() && new Date(e.end) > new Date(e.start));
+  const canAuto = !busy && !composing && (isNew ? plan === "auto" && !invalidUrl : dirty && quietOK && failedKey.current !== eKey && !validationError);
   useEffect(() => {
     if (!canAuto) return;
     const t = window.setTimeout(() => void runSave(true), isNew ? 1000 : 800);
@@ -1144,8 +1227,6 @@ export function EventPanel({
       setStepping(false);
     }
   };
-  const isTZ = tzLabel();
-  const mins = Math.round((new Date(e.end).getTime() - new Date(e.start).getTime()) / 60000);
   const remOpts = reminderOptions(isGoogle, e.reminder);
   const stepBtn = (dir: -1 | 1) => (
     <button type="button" className="btn btn-sm btn-icon" disabled={stepping} aria-label={dir < 0 ? "前の回" : "次の回"} title={dir < 0 ? "前の回" : "次の回"} onClick={() => void step(dir)}>
@@ -1153,16 +1234,32 @@ export function EventPanel({
     </button>
   );
   return (
-    <aside ref={box} className={`cal-panel card${split ? " cal-panel-split" : prepOnly ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
+    <aside ref={box} className={`cal-panel card event-inline${split ? " cal-panel-split" : prepOnly ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
       <div className="cal-panel-head">
-        {prepOnly ? (
-          <button type="button" className="btn btn-sm" onClick={() => switchTab("event")}>‹ 予定の詳細に戻る</button>
-        ) : editing ? (
-          <span className="muted small">{isNew ? "新しい予定" : "予定を編集"}</span>
-        ) : (
-          <h2 className="cal-event-title">{e.title || "（題名なし）"}</h2>
-        )}
-        <span style={{ flex: 1 }} />
+        {prepOnly && <button type="button" className="btn btn-sm" onClick={() => switchTab("event")}>‹ 予定の詳細に戻る</button>}
+        <h2 className="cal-event-title" hidden={prepOnly}>
+          <span className="sr-only">{e.title || (isNew ? "新しい予定" : "（題名なし）")}</span>
+          <input
+            className="cal-bare cal-panel-title"
+            aria-label="題名"
+            value={e.title}
+            placeholder={isNew || writable ? "題名を入れる" : "（題名なし）"}
+            autoFocus={isNew}
+            readOnly={!writable}
+            onFocus={() => setTab("event")}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onChange={(x) => setE({ ...e, title: x.target.value })}
+            onKeyDown={(x) => {
+              if (x.key !== "Enter" || isImeEnter(x.nativeEvent)) return;
+              x.preventDefault();
+              if (plan === "empty") return;
+              x.currentTarget.blur();
+              if (canAuto) void runSave(true);
+            }}
+          />
+        </h2>
+        {prepOnly && <span style={{ flex: 1 }} />}
         <button type="button" className="btn btn-sm btn-icon" aria-label="閉じる" onClick={() => void requestClose()}>
           ×
         </button>
@@ -1181,219 +1278,151 @@ export function EventPanel({
                 {!isNew && e.htmlLink && (
                   <a className="btn btn-sm btn-icon" href={safeHref(e.htmlLink)} target="_blank" rel="noreferrer" title="Google カレンダーで開く" aria-label="Google カレンダーで開く"><Ic n="open" /></a>
                 )}
-                {!isNew && onDuplicate && (!editing || !dirty) && (
+                {!isNew && onDuplicate && !dirty && (
                   <button type="button" className="btn btn-sm" title="同じ中身の予定を作る（⌘C で写して、表の上で ⌘V でも）" onClick={() => onDuplicate(event)}>複製</button>
                 )}
-                {!isNew && (writable || !isGoogle) && (!editing || !dirty) && (
-                  <button type="button" className="btn btn-sm" onClick={() => setEditing(!editing)}>{editing ? "表示に戻る" : writable ? "予定を編集" : "色を変更"}</button>
+                {!isNew && dirty && !busy && (
+                  <button type="button" className="btn btn-sm" onClick={() => {
+                    setE(base);
+                    setComposing(false);
+                    setResetFields((n) => n + 1);
+                    failedKey.current = null;
+                  }}>変更を取り消す</button>
                 )}
                 {!isNew && writable && (
                   <button type="button" className="btn btn-sm btn-danger" title="この予定を消す（Backspace でも）" onClick={() => onDelete?.()}>削除</button>
                 )}
               </span>
             </div>
-            {!editing ? (
-              <div className="cal-summary">
-                <div><span className="cal-field-name">日時</span><div className="cal-when">
-                  <span>{new Date(e.start).toLocaleDateString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", weekday: "short" })} {e.allDay ? (mins > 1440 ? "〜" + dayKey(addDays(new Date(e.end), -1)) + " 終日" : "終日") : s.time + "〜" + (s.date === en.date ? "" : en.date + " ") + en.time}</span>
-                  {event.recurring && <>{stepBtn(-1)}<span className="small muted">繰り返し</span>{stepBtn(1)}</>}
-                </div></div>
-                <div><span className="cal-field-name">参加者</span><span className="cal-guest-list">{e.attendees.length
-                  ? e.attendees.map((a, i) => {
-                    const response = a.self ? e.myResponse ?? a.response : a.response;
-                    const role = a.organizer ? "主催者" : a.self ? "自分" : "";
-                    return <span key={i} title={a.email ?? undefined}>
-                      {a.name || a.email}{role && role !== a.name && "（" + role + "）"}
-                      {response && RSVP[response] && <small className="muted"> {RSVP[response]}</small>}
-                    </span>;
-                  })
-                  : <span className="muted">{writable ? "未設定" : "参加者情報はありません"}</span>}</span></div>
-                <div><span className="cal-field-name">場所</span>{locationHref(e.location)
-                  ? <a className="cal-location" href={locationHref(e.location)} target="_blank" rel="noreferrer">{e.location}</a>
-                  : <span>なし</span>}</div>
-                <div><span className="cal-field-name">カレンダー</span><span>
-                  <span className="cal-swatch inline" style={{ background: cal?.color ?? "var(--line)" }} /> {cal?.title}
-                  {calLabel && calLabel !== cal?.title && <span className="muted small">　{calLabel}</span>}
-                  {!!e.alsoIn?.length && <span className="muted small">（{e.alsoIn.join("、")} にも表示）</span>}
-                </span></div>
-                {e.notes && <details className="cal-summary-notes"><summary>説明を表示</summary>
-                  <RichNotes value={e.notes} rich={isGoogle} disabled placeholder="" onChange={() => {}} />
-                </details>}
-              </div>
-            ) : (
-              <>
-                <input className="cal-bare cal-panel-title" value={e.title} placeholder="題名を入れる" disabled={!writable} onChange={(x) => setE({ ...e, title: x.target.value })} autoFocus={isNew}
-                  onKeyDown={(x) => {
-                    // Enter：すぐ作る・保存する。フォーカスを外し、続けて Backspace で消せるようにする（変換を確定する Enter は除く）
-                    if (x.key !== "Enter" || isImeEnter(x.nativeEvent)) return;
-                    x.preventDefault();
-                    if (plan === "empty") return;
-                    x.currentTarget.blur();
-                    if (canAuto) void runSave(true);
-                  }} />
-                <div className="cal-rows">
-                  <Row icon="clock" label="日時">
-                    <div className="cal-when">
-                      {!e.allDay ? (
-                        <>
-                          <input className="cal-bare cal-time" type="time" step={300} value={s.time} disabled={!writable || timeLocked} aria-label="始まり" onChange={(x) => {
-                            const ms = new Date(e.end).getTime() - new Date(e.start).getTime();
-                            const start = fromLocal(s.date, x.target.value);
-                            setE({ ...e, start, end: new Date(new Date(start).getTime() + ms).toISOString() });
-                          }} />
-                          <span className="muted">→</span>
-                          <input className="cal-bare cal-time" type="time" step={300} value={en.time} disabled={!writable || timeLocked} aria-label="終わり" onChange={(x) => {
-                            // 終わりが始まりより前なら、次の日の終わりにする（23:00 → 1:00 など）
-                            let end = fromLocal(s.date, x.target.value);
-                            if (new Date(end) <= new Date(e.start)) end = fromLocal(dayKey(addDays(new Date(e.start), 1)), x.target.value);
-                            setE({ ...e, end });
-                          }} />
-                          <span className="muted small">{fmtDur(mins)}</span>
-                        </>
-                      ) : (
-                        <span>終日{mins > 1440 ? `（${Math.round(mins / 1440)}日）` : ""}</span>
-                      )}
-                    </div>
-                    <div className="cal-when">
-                      <input className="cal-bare" type="date" value={s.date} disabled={!writable || timeLocked} aria-label="日付" onChange={(x) => {
-                        const ms = new Date(e.end).getTime() - new Date(e.start).getTime();
-                        const start = fromLocal(x.target.value, s.time);
-                        setE({ ...e, start, end: new Date(new Date(start).getTime() + ms).toISOString() });
-                      }} />
-                      {en.date !== s.date && !e.allDay && <span className="muted small">→ {en.date.slice(5).replace("-", "/")}</span>}
-                    </div>
-                    <div className="cal-when muted small">
-                      <label className="check small">
-                        <input type="checkbox" checked={e.allDay} disabled={!writable || timeLocked} onChange={(x) => setE({ ...e, allDay: x.target.checked })} />
-                        終日
-                      </label>
-                      {!e.allDay && <span title={isTZ.name}>{isTZ.label}</span>}
-                    </div>
-                    {timeLocked && <span className="muted small">ほかの人が主催する予定なので、日時は変えられません。</span>}
-                  </Row>
-                  {!isNew && event.recurring && (
-                    <Row icon="repeat" label="繰り返し">
-                      <div className="cal-when">
-                        <span style={{ flex: 1 }}>繰り返しの予定</span>
-                        {stepBtn(-1)}
-                        {stepBtn(1)}
-                      </div>
-                    </Row>
+            <div className="event-fields">
+              <EventField label="日時">
+                <EventDates key={resetFields} e={e} locked={!writable || timeLocked} change={(patch) => setE((cur) => ({ ...cur, ...patch }))} />
+                {timeLocked && <span className="muted small">ほかの人が主催する予定なので、日時は変えられません。</span>}
+                {!isNew && event.recurring && (
+                  <div className="cal-when">
+                    <span className="muted small">繰り返し</span>{stepBtn(-1)}{stepBtn(1)}
+                  </div>
+                )}
+              </EventField>
+              <EventField label="参加者">
+                {e.attendees.length > 0 && (
+                  <ul className="cal-guests">
+                    {e.attendees.map((a, i) => {
+                      const response = a.self ? e.myResponse ?? a.response : a.response;
+                      const role = a.organizer ? "主催者" : a.self ? "自分" : "";
+                      return (
+                        <li key={a.email || i}>
+                          <span title={a.email ?? undefined}>{a.name || a.email}{role && role !== a.name && "（" + role + "）"}</span>
+                          {response && RSVP[response] && <small className="muted">{RSVP[response]}</small>}
+                          {isGoogle && writable && !a.organizer && !a.self && (
+                            <button type="button" className="cal-google-x" aria-label={`${a.email ?? a.name} を外す`} onClick={() => setE({ ...e, attendees: e.attendees.filter((x) => x !== a) })}>×</button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {e.attendees.length > 1 && (
+                  <span className="muted small event-attendance">
+                    {e.attendees.length}人
+                    {(["accepted", "tentative", "declined", "needsAction"] as const)
+                      .map((r) => [r, e.attendees.filter((a) => ((a.self ? e.myResponse ?? a.response : a.response) ?? "needsAction") === r).length] as const)
+                      .filter(([, n]) => n > 0)
+                      .map(([r, n]) => `・${RSVP[r]} ${n}`)
+                      .join("")}
+                  </span>
+                )}
+                {isGoogle && writable ? (
+                  <GuestInput key={resetFields} taken={e.attendees.map((a) => (a.email ?? "").toLowerCase()).filter(Boolean)} onAdd={addGuest}
+                    onInvalid={() => toast("メールアドレスを入れるか、候補から選んでください")} onNotice={toast} />
+                ) : !e.attendees.length && <span className="muted">参加者情報はありません</span>}
+              </EventField>
+              <EventField label="場所">
+                <div className="event-place">
+                  <input className="cal-bare" aria-label="場所" value={e.location} readOnly={!writable} placeholder={writable ? "場所を追加" : "なし"} onChange={(x) => setE({ ...e, location: x.target.value })} />
+                  {locationHref(e.location) && (
+                    <a className="cal-location" href={locationHref(e.location)} target="_blank" rel="noreferrer" title="場所を開く" aria-label="場所を開く"><Ic n="open" /></a>
                   )}
-                  {isGoogle ? (
-                    <Row icon="people" label="ゲスト">
-                      {e.attendees.length > 0 && (
-                        <>
-                          <span className="muted small">
-                            {e.attendees.length}人
-                            {(["accepted", "tentative", "declined", "needsAction"] as const)
-                              .map((r) => [r, e.attendees.filter((a) => (a.response ?? "needsAction") === r).length] as const)
-                              .filter(([, n]) => n > 0)
-                              .map(([r, n]) => `・${RSVP[r]} ${n}`)
-                              .join("")}
-                          </span>
-                          <ul className="cal-guests">
-                            {e.attendees.map((a) => (
-                              <li key={a.email ?? a.name}>
-                                <span className={`cal-rsvp ${a.response ?? "needsAction"}`} title={RSVP[a.response ?? "needsAction"]} aria-label={RSVP[a.response ?? "needsAction"]} />
-                                <span className="cal-side-name" title={a.email ?? undefined}>
-                                  {a.name || a.email}
-                                  {a.organizer ? <span className="muted">（主催）</span> : null}
-                                </span>
-                                {writable && !a.organizer && !a.self && (
-                                  <button type="button" className="cal-google-x" aria-label={`${a.email} を外す`} onClick={() => setE({ ...e, attendees: e.attendees.filter((x) => x !== a) })}>
-                                    ×
-                                  </button>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                        </>
-                      )}
-                      {writable && (
-                        <GuestInput taken={e.attendees.map((a) => (a.email ?? "").toLowerCase()).filter(Boolean)} onAdd={addGuest}
-                          onInvalid={() => toast("メールアドレスを入れるか、候補から選んでください")} onNotice={toast} />
-                      )}
-                    </Row>
-                  ) : (
-                    e.attendees.length > 0 && (
-                      <Row icon="people" label="参加者">
-                        <span className="muted small">{e.attendees.length}人</span>
-                        <span className="small">{e.attendees.map((a) => a.name || a.email).join("、")}</span>
-                      </Row>
-                    )
-                  )}
-                  {(e.meet || e.url || (isGoogle && writable)) && (
-                    <Row icon="video" label="ビデオ会議">
-                      {e.meet || e.url ? (
-                        <div className="cal-when">
-                          <a className="small cal-ellipsis" href={join ?? safeHref(e.meet || e.url)} target="_blank" rel="noreferrer">
-                            {e.meet ? "Google Meet" : (e.url ?? "").replace(/^https?:\/\//, "")}
-                          </a>
-                        </div>
-                      ) : (
-                        <label className="check small">
-                          <input type="checkbox" checked={!!e.addMeet} onChange={(x) => setE({ ...e, addMeet: x.target.checked })} />
-                          Google Meet のビデオ会議を追加
-                        </label>
-                      )}
-                    </Row>
-                  )}
-                  <Row icon="pin" label="場所">
-                    <input className="cal-bare" value={e.location} disabled={!writable} placeholder="場所を追加" onChange={(x) => setE({ ...e, location: x.target.value })} />
-                  </Row>
-                  <Row icon="text" label="説明">
-                    <RichNotes value={e.notes} rich={isGoogle} disabled={!writable} placeholder="説明を追加" onChange={(v) => setE((cur) => ({ ...cur, notes: v }))} />
-                  </Row>
-                  <Row icon="calendar" label="カレンダー">
-                    <div className="cal-when">
-                      <span className="cal-swatch" style={{ background: cal?.color ?? "var(--line)" }} aria-hidden="true" />
-                      <select className="cal-bare cal-select" value={e.calendarId} disabled={!writable || timeLocked} aria-label="カレンダー（押すと変えられます）" title="押すと、予定を入れるアカウント・カレンダーを変えられます" onChange={(x) => setE({ ...e, calendarId: x.target.value })}>
-                        {/* 17.46 アカウントごとにまとめ、見出しの下にカレンダーの名前だけを並べる */}
-                        {pickGroups.map(([label, cals, key]) => (
-                          <optgroup key={key} label={label}>
-                            {cals.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.title}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
-                      {writable && !timeLocked && <span className="cal-chev" aria-hidden="true">▾</span>}
-                      {calLabel && calLabel !== cal?.title && <span className="muted small cal-account">{calLabel}</span>}
-                    </div>
-                    {switched && <span className="muted small">{crossAccount ? `保存すると「${cal?.account ?? ""}」に作り直し、元の予定を消します` : "保存すると、このカレンダーへ移します"}</span>}
-                    {e.alsoIn && e.alsoIn.length > 0 && <span className="muted small">ほかに入っているカレンダー：{e.alsoIn.join("、")}</span>}
-                    {!writable && !timeLocked && cal && !cal.writable && <span className="muted small">このカレンダーは読むだけです。</span>}
-                  </Row>
-                  <Row icon="palette" label="予定の色">
-                    <EventColorPicker value={e.color} calColor={cal?.color ?? "#8a8f98"} disabled={isGoogle && !writable} onChange={(c) => setE({ ...e, color: c })} />
-                  </Row>
-                  <Row icon="busy" label="予定あり／空き">
-                    <select className="cal-bare cal-select" value={e.busy === false ? "free" : "busy"} disabled={!writable} aria-label="予定あり／空き" onChange={(x) => setE({ ...e, busy: x.target.value === "busy" })}>
-                      <option value="busy">予定あり</option>
-                      <option value="free">空き</option>
-                    </select>
-                  </Row>
-                  <Row icon="bell" label="リマインダー">
-                    <select
-                      className="cal-bare cal-select"
-                      value={e.reminder === null || e.reminder === undefined ? (isGoogle ? "default" : "-1") : String(e.reminder)}
-                      disabled={!writable}
-                      aria-label="リマインダー"
-                      onChange={(x) => setE({ ...e, reminder: x.target.value === "default" ? null : Number(x.target.value) })}
-                    >
-                      {remOpts.map(([v, l]) => (
-                        <option key={v} value={v}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                  </Row>
                 </div>
-              </>
-            )}
+              </EventField>
+              <EventField label="カレンダー">
+                <div className="cal-when">
+                  <span className="cal-swatch" style={{ background: cal?.color ?? "var(--line)" }} aria-hidden="true" />
+                  <select className="cal-bare cal-select" value={e.calendarId} disabled={!writable || timeLocked} aria-label="カレンダー（押すと変えられます）" title="押すと、予定を入れるアカウント・カレンダーを変えられます" onChange={(x) => setE({ ...e, calendarId: x.target.value })}>
+                    {/* 17.46 アカウントごとにまとめ、見出しの下にカレンダーの名前だけを並べる */}
+                    {pickGroups.map(([label, cals, key]) => (
+                      <optgroup key={key} label={label}>
+                        {cals.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  {writable && !timeLocked && <span className="cal-chev" aria-hidden="true">▾</span>}
+                  {calLabel && calLabel !== cal?.title && <span className="muted small cal-account">{calLabel}</span>}
+                </div>
+                {switched && <span className="muted small">{crossAccount ? `保存すると「${cal?.account ?? ""}」に作り直し、元の予定を消します` : "保存すると、このカレンダーへ移します"}</span>}
+                {e.alsoIn && e.alsoIn.length > 0 && <span className="muted small">ほかに入っているカレンダー：{e.alsoIn.join("、")}</span>}
+                {!writable && !timeLocked && cal && !cal.writable && <span className="muted small">このカレンダーは読むだけです。</span>}
+              </EventField>
+              {(!isGoogle || e.meet || e.url || writable) && (
+                <EventField label="会議URL">
+                  {!isGoogle ? (
+                    <>
+                      <input className="cal-bare" type="url" aria-label="会議URL" value={e.url ?? ""} readOnly={!writable}
+                        placeholder={writable ? "会議URLを追加" : "なし"} aria-invalid={invalidUrl || undefined}
+                        onChange={(x) => setE({ ...e, url: x.target.value || null })} />
+                      {invalidUrl && <span role="alert" className="error-text">http:// または https:// で始まるURLを入れてください。</span>}
+                    </>
+                  ) : rawJoin ? (
+                    <a className="cal-ellipsis" href={join ?? safeHref(rawJoin)} target="_blank" rel="noreferrer" title={rawJoin}>
+                      {e.meet ? "Google Meet" : rawJoin}
+                    </a>
+                  ) : (
+                    <label className="event-meet">
+                      <input type="checkbox" checked={!!e.addMeet} onChange={(x) => setE({ ...e, addMeet: x.target.checked || undefined })} />
+                      Google Meet のビデオ会議を追加
+                    </label>
+                  )}
+                </EventField>
+              )}
+              <EventField label="説明">
+                {writable || e.notes ? (
+                  <RichNotes key={resetFields} value={e.notes} rich={isGoogle} disabled={!writable}
+                    placeholder={isGoogle ? "説明や会議URLを追加" : "説明を追加"} onChange={(v) => setE((cur) => ({ ...cur, notes: v }))} />
+                ) : <span className="muted">なし</span>}
+              </EventField>
+              <EventField label="予定の色">
+                <EventColorPicker value={e.color} calColor={cal?.color ?? "#8a8f98"} disabled={isGoogle && !writable} onChange={(c) => {
+                  if ((e.color ?? null) !== c) setE({ ...e, color: c });
+                }} />
+              </EventField>
+              <div className="event-options">
+                <EventField label="空き状況">
+                  <select className="cal-bare cal-select" value={e.busy === false ? "free" : "busy"} disabled={!writable} aria-label="予定あり／空き" onChange={(x) => setE({ ...e, busy: x.target.value === "busy" })}>
+                    <option value="busy">予定あり</option>
+                    <option value="free">空き</option>
+                  </select>
+                </EventField>
+                <EventField label="通知">
+                  <select
+                    className="cal-bare cal-select"
+                    value={e.reminder === null || e.reminder === undefined ? (isGoogle ? "default" : "-1") : String(e.reminder)}
+                    disabled={!writable}
+                    aria-label="リマインダー"
+                    onChange={(x) => setE({ ...e, reminder: x.target.value === "default" ? null : Number(x.target.value) })}
+                  >
+                    {remOpts.map(([v, l]) => (
+                      <option key={v} value={v}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </EventField>
+              </div>
+            </div>
             {!isNew && join && (
               <JoinChooser className="btn btn-md btn-primary cal-join" href={join} title={join} onRecord={!isWeb && !meetingId ? (bot) => onStart(base, bot, true) : undefined}>
                 <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
@@ -1420,9 +1449,11 @@ export function EventPanel({
                 ))}
               </div>
             )}
-            {editing && (writable || onlyColor) && (
+            {(isNew || dirty || busy || autoSaved) && (writable || onlyColor || autoSaved) && (
               <div className="cal-panel-actions">
-                {isNew ? (
+                {!busy && !composing && validationError && (!isNew || invalidUrl) ? (
+                  <span className="muted small cal-save-state" role="status" aria-live="polite">{validationError}</span>
+                ) : isNew ? (
                   <>
                     {(plan === "ask" || plan === "failed") && (
                       <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void runSave(true)}>
@@ -1443,10 +1474,10 @@ export function EventPanel({
                   </button>
                 ) : (
                   <span className="muted small cal-save-state" role="status" aria-live="polite">
-                    {busy || dirty ? "保存しています…" : autoSaved === "made" ? "予定に入れました" : autoSaved ? "保存しました" : askOnSave ? "直したら、閉じるときに保存します" : "直すと自動で保存します"}
+                    {dirty && !busy && failedKey.current === eKey ? "保存できませんでした" : busy || dirty ? "保存しています…" : autoSaved === "made" ? "予定に入れました" : autoSaved ? "保存しました" : "直すと自動で保存します"}
                   </span>
                 )}
-                {!isNew && dirty && !quietOK && <span className="muted small cal-save-state">閉じるときにも保存します</span>}
+                {!isNew && dirty && !quietOK && !validationError && <span className="muted small cal-save-state">閉じるときにも保存します</span>}
               </div>
             )}
           </section>
