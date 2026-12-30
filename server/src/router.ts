@@ -459,11 +459,12 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     if (!d.db.prepare("SELECT 1 FROM tokens WHERE id = ? AND kind = 'device' AND revoked_at IS NULL").get(tokenId)) {
       throw new HttpError(403, "device_only", "Macアプリからログインしてください");
     }
-    const key = getAnthropicKey(d.db);
     const headers = { "Cache-Control": "no-store" };
-    if (method === "GET") return json(200, d.translator.status(key), headers);
-    if (!key) throw new HttpError(503, "anthropic_not_configured", "ClaudeのAPIキーが設定されていません");
+    if (method === "GET") return json(200, await d.translator.status(getAnthropicKey(d.db)), headers);
     const input = await readTranslation(req);
+    // 本文を待っている間に設定が変わっても、古いキーを使わない。
+    const key = getAnthropicKey(d.db);
+    if (!key) throw new HttpError(503, "anthropic_not_configured", "ClaudeのAPIキーが設定されていません");
     return json(200, await d.translator.translate(uid, key, input), headers);
   }
 
@@ -532,6 +533,7 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
       if ("recallRegion" in body) input.recallRegion = String(body.recallRegion);
       const err = await d.config.save(input);
       if (err) throw new HttpError(400, "bad_request", err);
+      if (input.anthropicApiKey !== undefined) d.translator.resetModelCheck();
       return json(200, { ...d.config.view(url.origin), canEdit: true });
     }
   }

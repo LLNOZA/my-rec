@@ -23,8 +23,15 @@ async function ready(translation: TranslationOptions & { fetch: typeof fetch }) 
   return c;
 }
 
-test("翻訳は有効な端末だけ。設定の照会は外部に接続せずキーやモデルを返さない", async t => {
-  const c = await setup({ translation: { fetch: async () => assert.fail("接続してはいけない") } });
+const modelInfo = () => Response.json({ type: "model", id: "test-model-id" });
+const badKey = { available: false, reason: "anthropic_not_configured", detail: "authentication_failed" };
+
+test("翻訳は有効な端末だけ。未認証・キー未設定時の照会は外部に接続せず、キーやモデルを返さない", async t => {
+  const calls: string[] = [];
+  const c = await setup({ translation: { fetch: async (url, opts) => {
+    calls.push(String(opts?.method) + " " + new URL(String(url)).pathname);
+    return modelInfo();
+  } } });
   t.after(() => c.close());
   const web = issueToken(c.app.db, "web", "web").token;
   const mcp = issueToken(c.app.db, "mcp", "mcp").token;
@@ -39,7 +46,9 @@ test("翻訳は有効な端末だけ。設定の照会は外部に接続せず�
   assert.deepEqual((await c.req("GET", path + "/status")).json, { available: false, reason: "anthropic_not_configured" });
   assert.equal((await c.req("POST", path, input)).status, 503);
   await c.req("PUT", "/v1/config", { anthropicApiKey: key });
+  assert.equal(calls.length, 0);
   const status = await c.req("GET", path + "/status", undefined, c.otherUserToken());
+  assert.deepEqual(calls, ["GET /v1/models/" + TRANSLATE_MODEL]);
   assert.equal(status.res.headers.get("cache-control"), "no-store");
   assert.deepEqual(status.json, { available: true });
 });
@@ -224,7 +233,7 @@ test("サーバーの上限を0にすると停止し、モデルの指定と改�
     return reply({ status: "ok", translation });
   } };
   const disabled = new Translator(db, Date.now, { ...options, perDay: 0 });
-  assert.deepEqual(disabled.status(key), { available: false, reason: "disabled" });
+  assert.deepEqual(await disabled.status(key), { available: false, reason: "disabled" });
   await assert.rejects(disabled.translate("admin", key, input), { status: 503 });
   assert.equal(calls.length, 0);
   const service = new Translator(db, Date.now, options);
@@ -245,4 +254,137 @@ test("HTTPヘッダー受信後に本文だけ途絶えても期限で打ち切�
   await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(3500);
   await assert.rejects(pending, { status: 504 });
+});
+
+test("翻訳モデルの情報のみを取得し、同時照会と成功後30秒は共有。翻訳件数に含めない", async t => {
+  const requests: { method?: string; url: string; hasBody: boolean }[] = [];
+  const gate = Promise.withResolvers<void>();
+  const c = await ready({ model: "custom-test-model", fetch: async (url, init) => {
+    requests.push({ method: init?.method, url: new URL(String(url)).pathname, hasBody: !!init?.body });
+    await gate.promise;
+    return modelInfo();
+  } });
+  t.after(() => c.close());
+  const read = (token?: string) => c.req("GET", path + "/status", undefined, token);
+  const lookups = [read(), read(c.newToken()), read(c.otherUserToken())];
+  await waitFor(() => requests.length > 0);
+  gate.resolve();
+  for (const result of await Promise.all(lookups)) assert.deepEqual(result.json, { available: true });
+  c.clock.t += 29_999;
+  assert.deepEqual((await read()).json, { available: true });
+  assert.deepEqual(requests, [{ method: "GET", url: "/v1/models/custom-test-model", hasBody: false }]);
+  c.clock.t++;
+  assert.deepEqual((await read()).json, { available: true });
+  assert.equal(requests.length, 2);
+  assert.equal(c.app.db.prepare("SELECT 1 FROM translation_usage").get(), undefined);
+});
+
+test("翻訳開始前に401、権限・モデル、混雑、通信エラーを区別。拒否結果は短時間だけ共有", async t => {
+  const replies = [error(401), error(403), error(404), error(429, { "retry-after": "12" }), error(500),
+    new Error("通信エラーの内部情報"), Response.json({}), modelInfo()];
+  let calls = 0;
+  const c = await ready({ fetch: async () => {
+    calls++;
+    const res = replies.shift();
+    if (res instanceof Error) throw res;
+    return res!;
+  } });
+  t.after(() => c.close());
+  const check = async (expected: unknown) => {
+    const r = await c.req("GET", path + "/status");
+    assert.equal(r.status, 200);
+    assert.equal(r.res.headers.get("cache-control"), "no-store");
+    assert.deepEqual(r.json, expected);
+  };
+  await check(badKey);
+  c.clock.t += 4999;
+  await check(badKey);
+  assert.equal((await c.req("POST", path, input)).json.error, "authentication_failed");
+  assert.equal(calls, 1);
+  c.clock.t++;
+  for (let i = 0; i < 2; i++) {
+    await check({ available: false, reason: "model_unavailable" });
+    assert.equal((await c.req("POST", path, input)).json.error, "model_unavailable");
+    c.clock.t += 5000;
+  }
+  await check({ available: false, reason: "rate_limited" });
+  c.clock.t += 11_000;
+  await check({ available: false, reason: "rate_limited" });
+  assert.equal((await c.req("POST", path, input)).res.headers.get("retry-after"), "1");
+  c.clock.t += 1000;
+  for (let i = 0; i < 3; i++) {
+    await check({ available: false, reason: "connection_failed" });
+    c.clock.t += 5000;
+  }
+  await check({ available: true });
+  assert.equal(calls, 8);
+});
+
+test("設定保存で認証の失敗や成功を即座に破棄し、メッセージAPIでの401も正しく案内する", async t => {
+  const replies = [error(401), modelInfo(), error(401), modelInfo(), error(404), modelInfo()];
+  let calls = 0;
+  const c = await ready({ fetch: async () => { calls++; return replies.shift()!; } });
+  t.after(() => c.close());
+  const status = async () => (await c.req("GET", path + "/status")).json;
+  const save = async (anthropicApiKey: string | null) =>
+    assert.equal((await c.req("PUT", "/v1/config", { anthropicApiKey })).status, 200);
+  assert.deepEqual(await status(), badKey);
+  await save(key + "a");
+  assert.deepEqual(await status(), { available: true });
+  const r = await c.req("POST", path, input);
+  assert.equal(r.status, 503);
+  assert.equal(r.json.error, "authentication_failed");
+  assert.doesNotMatch(JSON.stringify(r.json), /内部エラー|sk-ant/);
+  assert.deepEqual(await status(), badKey);
+  await save(key + "b");
+  assert.deepEqual(await status(), { available: true });
+  await save(key + "c");
+  assert.deepEqual(await status(), { available: false, reason: "model_unavailable" });
+  await save(null);
+  assert.deepEqual(await status(), { available: false, reason: "anthropic_not_configured" });
+  await save(key);
+  assert.deepEqual(await status(), { available: true });
+  assert.equal(calls, 6);
+});
+
+test("キー変更前のモデル照会と翻訳の認証失敗が遅れても、新しい設定に影響しない", async t => {
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const c = await ready({ fetch: async () => {
+    if (++calls <= 2) {
+      await gate.promise;
+      return error(401);
+    }
+    return modelInfo();
+  } });
+  t.after(() => c.close());
+  const read = () => c.req("GET", path + "/status");
+  const oldStatus = read();
+  const oldMessage = c.req("POST", path, input);
+  await waitFor(() => calls === 2);
+  await c.req("PUT", "/v1/config", { anthropicApiKey: key + "a" });
+  assert.deepEqual((await read()).json, { available: true });
+  gate.resolve();
+  assert.deepEqual((await oldStatus).json, { available: false, reason: "configuration_changed" });
+  assert.equal((await oldMessage).json.error, "authentication_failed");
+  assert.deepEqual((await read()).json, { available: true });
+  assert.equal(calls, 3);
+});
+
+test("翻訳モデルの照会は2.5秒で中断し、再試行せず通信失敗として扱う", async t => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  let calls = 0;
+  const service = new Translator(db, Date.now, { fetch: async () => {
+    calls++;
+    return new Response(new ReadableStream<Uint8Array>({ start(ctrl) { ctrl.enqueue(new TextEncoder().encode("{")); } }),
+      { headers: { "Content-Type": "application/json" } });
+  } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = [service.status(key), service.status(key)];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  t.mock.timers.tick(2500);
+  for (const result of await Promise.all(pending)) assert.deepEqual(result, { available: false, reason: "connection_failed" });
+  assert.equal(calls, 1);
 });

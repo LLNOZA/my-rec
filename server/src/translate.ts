@@ -6,6 +6,28 @@ import { matchingNumbers } from "./translateNumbers.ts";
 
 export const TRANSLATE_MODEL = "claude-haiku-5-5";
 const DEADLINE_MS = 3500; // 端末の4秒の期限内に返す。多重課金を避けるため再試行はしない。
+const CHECK_MS = 2500;
+type Status =
+  | { available: true }
+  | { available: false; reason: "anthropic_not_configured"; detail?: "authentication_failed" }
+  | { available: false; reason: "disabled" | "rate_limited" | "model_unavailable" | "connection_failed" | "configuration_changed" };
+const badKey = { available: false, reason: "anthropic_not_configured", detail: "authentication_failed" } as const;
+const badModel = { available: false, reason: "model_unavailable" } as const;
+const connectionFailed = { available: false, reason: "connection_failed" } as const;
+
+function accessFailure(e: unknown) {
+  if (!(e instanceof Anthropic.APIError)) return null;
+  if (e.status === 401) return badKey;
+  if (e.status === 403 || e.status === 404) return badModel;
+  return null;
+}
+
+function accessError(reason: "anthropic_not_configured" | "model_unavailable") {
+  return reason === "anthropic_not_configured"
+    ? new HttpError(503, "authentication_failed", "ClaudeのAPIキーを確認してください")
+    : new HttpError(503, "model_unavailable", "翻訳モデルを使えません");
+}
+
 type Lang = "ja" | "en";
 interface Caption {
   from: Lang;
@@ -122,7 +144,9 @@ export class Translator {
   private recent: { at: number; uid: string }[] = [];
   private busy = new Map<string, { uid: string; body: string; pending: Promise<Output> }>();
   private blockedUntil = 0;
-  private modelErrorUntil = 0;
+  private generation = 0;
+  private checked?: { value: Status; until: number };
+  private checking?: Promise<Status>;
 
   constructor(db: SqlDb, now: () => number, opts: TranslationOptions = {}) {
     this.db = db;
@@ -132,20 +156,68 @@ export class Translator {
     this.perDay = positive(opts.perDay, 20_000);
   }
 
-  status(key: string | null) {
+  /** 設定保存後に、それ以前の照会・翻訳の遅れた応答で古い判定を戻さない。 */
+  resetModelCheck() {
+    this.generation++;
+    this.checked = undefined;
+    this.checking = undefined;
+    this.blockedUntil = 0;
+  }
+
+  private remember(value: Status) {
+    this.checked = { value, until: this.now() + (value.available ? 30_000 : 5_000) };
+  }
+
+  /** 端末からの同時照会をまとめ、設定中の翻訳モデルのメタデータだけを取得する。 */
+  async status(key: string | null): Promise<Status> {
     if (!key) return { available: false, reason: "anthropic_not_configured" };
     if (!this.perMinute || !this.perDay) return { available: false, reason: "disabled" };
     const now = this.now();
-    if (now < this.modelErrorUntil) return { available: false, reason: "model_unavailable" };
     const day = new Date(now).toISOString().slice(0, 10);
     if (now < this.blockedUntil || this.db.prepare("SELECT 1 FROM translation_usage WHERE day = ? AND requests >= ?").get(day, this.perDay)) {
       return { available: false, reason: "rate_limited" };
     }
-    return { available: true };
+    if (this.checked && now < this.checked.until) return this.checked.value;
+    if (this.checking) return this.checking;
+    const generation = this.generation;
+    const check = this.inspect(key, generation).then((value): Status => {
+      if (generation !== this.generation) return { available: false, reason: "configuration_changed" };
+      // 照会中にメッセージAPIが拒否された場合は、その判定を優先する。
+      if (this.checking !== check && this.checked) return this.checked.value;
+      this.checking = undefined;
+      // 429 の待ち時間には Retry-After を使う。
+      if (this.now() < this.blockedUntil) return { available: false, reason: "rate_limited" };
+      this.remember(value);
+      return value;
+    });
+    this.checking = check;
+    return check;
+  }
+
+  private async inspect(key: string, generation: number): Promise<Status> {
+    try {
+      const info = await this.request(key, CHECK_MS, (client, signal) =>
+        client.models.retrieve(this.opts.model || TRANSLATE_MODEL, undefined, { signal }));
+      return typeof info?.id === "string" && info.id ? { available: true } : connectionFailed;
+    } catch (e) {
+      if (e instanceof Anthropic.RateLimitError) {
+        this.throttle(e, generation);
+        return { available: false, reason: "rate_limited" };
+      }
+      return accessFailure(e) ?? connectionFailed;
+    }
+  }
+
+  private throttle(e: InstanceType<typeof Anthropic.RateLimitError>, generation: number) {
+    const retry = e.headers?.get("retry-after");
+    const seconds = Number(retry) || (Date.parse(retry || "") - this.now()) / 1000;
+    const error = new TranslationLimit(Number.isFinite(seconds) && seconds > 0 ? seconds : 5);
+    if (generation === this.generation) this.blockedUntil = Math.max(this.blockedUntil, this.now() + error.retryAfter * 1000);
+    return error;
   }
 
   async translate(uid: string, key: string, { requestId, ...caption }: Input) {
-    const id = JSON.stringify([uid, requestId]);
+    const id = JSON.stringify([this.generation, uid, requestId]);
     const body = JSON.stringify(caption);
     const other = this.busy.get(id);
     if (other) {
@@ -154,7 +226,10 @@ export class Translator {
     }
     const now = this.now();
     if (!this.perDay || !this.perMinute) throw new HttpError(503, "disabled", "字幕の翻訳は停止中です");
-    if (now < this.modelErrorUntil) throw new HttpError(503, "model_unavailable", "翻訳モデルを使えません");
+    if (this.checked && now < this.checked.until && !this.checked.value.available) {
+      const { reason } = this.checked.value;
+      if (reason === "anthropic_not_configured" || reason === "model_unavailable") throw accessError(reason);
+    }
     if (now < this.blockedUntil) throw new TranslationLimit((this.blockedUntil - now) / 1000);
     this.recent = this.recent.filter(x => x.at > now - 60_000);
     const user = this.recent.filter(x => x.uid === uid);
@@ -177,47 +252,53 @@ export class Translator {
     }
   }
 
-  private async send(key: string, source: string, body: string, day: string): Promise<Output> {
+  private async request<T>(key: string, timeout: number, run: (client: Anthropic, signal: AbortSignal) => Promise<T>): Promise<T> {
     const client = new Anthropic({
-      apiKey: key, maxRetries: 0, timeout: DEADLINE_MS, logLevel: "off", fetch: this.opts.fetch,
+      apiKey: key, maxRetries: 0, timeout, logLevel: "off", fetch: this.opts.fetch,
     });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DEADLINE_MS);
+    const timer = setTimeout(() => controller.abort(), timeout);
     // ヘッダーだけ届いた後で応答が止まった場合も、本文の読み取りを待ち続けない。
     const deadline = new Promise<never>((_, reject) => {
       controller.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true });
     });
     try {
-      const output = client.messages.create({
+      return await Promise.race([run(client, controller.signal), deadline]);
+    } catch (e) {
+      if (controller.signal.aborted || e instanceof Anthropic.APIConnectionTimeoutError) {
+        throw new HttpError(504, "timeout", "翻訳が時間内に届きませんでした");
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async send(key: string, source: string, body: string, day: string): Promise<Output> {
+    const generation = this.generation;
+    try {
+      const message = await this.request(key, DEADLINE_MS, (client, signal) => client.messages.create({
         model: this.opts.model || TRANSLATE_MODEL, max_tokens: 256,
         output_config: { format: { type: "json_schema", schema: SCHEMA } },
         system: SYSTEM,
         messages: [{ role: "user", content: body }],
-      }, { signal: controller.signal });
-      const message = await Promise.race([output, deadline]);
+      }, { signal }));
       this.db.prepare(`UPDATE translation_usage SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?
         WHERE day = ?`).run(message.usage.input_tokens, message.usage.output_tokens, day);
       return verified(source, message);
     } catch (e) {
       // Claude の本文・エラーメッセージを端末、ログ、分析へ渡さない。
       if (e instanceof HttpError) throw e;
-      if (controller.signal.aborted || e instanceof Anthropic.APIConnectionTimeoutError) {
-        throw new HttpError(504, "timeout", "翻訳が時間内に届きませんでした");
-      }
-      if (e instanceof Anthropic.RateLimitError) {
-        const retry = e.headers?.get("retry-after");
-        const seconds = Number(retry) || (Date.parse(retry || "") - this.now()) / 1000;
-        const error = new TranslationLimit(Number.isFinite(seconds) && seconds > 0 ? seconds : 5);
-        this.blockedUntil = Math.max(this.blockedUntil, this.now() + error.retryAfter * 1000);
-        throw error;
-      }
-      if (e instanceof Anthropic.APIError && [401, 403, 404].includes(e.status ?? 0)) {
-        this.modelErrorUntil = this.now() + 60_000;
-        throw new HttpError(503, "model_unavailable", "翻訳モデルとClaudeの設定を確認してください");
+      if (e instanceof Anthropic.RateLimitError) throw this.throttle(e, generation);
+      const failure = accessFailure(e);
+      if (failure) {
+        if (generation === this.generation) {
+          this.checking = undefined;
+          this.remember(failure);
+        }
+        throw accessError(failure.reason);
       }
       throw new HttpError(502, "translation_failed", "翻訳を取得できませんでした");
-    } finally {
-      clearTimeout(timer);
     }
   }
 }

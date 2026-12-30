@@ -181,7 +181,7 @@ function TeamKeys() {
         {badge(cfg.openaiKeySet)}
       </div>
       <div className="row-between usage">
-        <span className="usage-label">Claude（要約）</span>
+        <span className="usage-label">Claude（要約・同時翻訳）</span>
         {badge(!!cfg.anthropicKeySet)}
       </div>
       <div className="row-between usage">
@@ -453,7 +453,7 @@ function AnthropicSection() {
         Claude
       </h2>
       <p className="hint" style={{ margin: 0 }}>
-        会議の要約・AI の会議名・「Claude に質問」で使う Claude（Anthropic の API）のキーです。サーバーに保存し、Mac アプリ・ブラウザ版・iPhone アプリが使います。ブラウザからは取り出せず、あとから表示もされません。
+        要約、AI による会議名、「Claude に質問」、Mac の日英同時翻訳で使うチーム共通の API キーです。サーバーに保存し、画面に再表示しません。「接続を確認」では要約モデルを、同時翻訳の開始時には翻訳モデルを確認します。
       </p>
       <label className="field">
         <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
