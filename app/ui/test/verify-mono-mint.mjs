@@ -35,6 +35,10 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     };
     await open("");
     await page.locator(".meeting-note").waitFor();
+    const modes = page.getByRole("group", { name: "ノートの表示" });
+    const selectedMode = name => modes.getByRole("button", { name, exact: true, pressed: true }).waitFor();
+    await selectedMode("横並び");
+    assert.deepEqual(await modes.getByRole("button").allTextContents(), ["横並び", "まとめ・メモ", "字幕"]);
     // WebKit で画面が縦に長いほど「完了」まで伸びていた。小さい画面では中身だけをスクロールする。
     await page.setViewportSize({ width: 1280, height: 1112 });
     await button("表示する項目").click();
@@ -52,6 +56,15 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     await page.locator(".memo-pane").getByRole("button", { name: "編集", exact: true }).click();
     const memo = page.getByRole("textbox", { name: "メモ", exact: true });
     await memo.fill("編集中のメモを保持する");
+    // 横並びのまま幅を狭めたときだけまとめに退避し、幅を戻すと入力ごと復元する。
+    await resize(840);
+    await selectedMode("まとめ・メモ");
+    assert.deepEqual(await modes.getByRole("button").allTextContents(), ["まとめ・メモ", "字幕"]);
+    assert.equal(await page.locator(".meeting-note .detail-caps").isVisible(), false);
+    await resize(1280);
+    await selectedMode("横並び");
+    await page.locator(".meeting-note .detail-caps").waitFor();
+    assert.equal(await memo.innerText(), "編集中のメモを保持する");
     const seek = page.getByRole("slider", { name: "再生位置" });
     await seek.press("Home");
     await seek.press("ArrowRight");
@@ -111,6 +124,10 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
     for (const format of ["SRT", "WebVTT", "Markdown"]) assert.ok(exports.includes(format), exports);
     await page.keyboard.press("Escape");
     await button("まとめ・メモ").click();
+    await resize(840);
+    await resize(1280);
+    await modes.getByRole("button", { name: "横並び" }).waitFor();
+    await selectedMode("まとめ・メモ");
     await page.getByRole("searchbox", { name: /会議名/ }).fill("この名前はない試験会議");
     await page.getByText(/に一致する会議はありません/).first().waitFor();
     await button("絞り込みを解除").first().click();
