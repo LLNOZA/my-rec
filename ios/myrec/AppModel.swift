@@ -452,9 +452,12 @@ final class AppModel {
             return
         }
         local.seq = seq
+        let endedElsewhere = live?.meetingId == id && d["data"]["meeting"]["status"].string != "active"
         if local.deleted {
             // 手元で消した会議：消す方を送り直す
-        } else if local.dirty {
+        } else if local.dirty || endedElsewhere {
+            // 録音中の会議は、ほかの端末で終わりにされても記録中のまま。手元の内容を送り直す
+            if endedElsewhere { local.dirty = true }
             local.doc = MeetingDoc.merge(local: MeetingDoc(json: local.doc), remote: MeetingDoc(json: d["data"])).json
         } else {
             local.doc = d["data"]

@@ -100,6 +100,38 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeetingDoc.merge(local: d, remote: other).highlights.count, 2)
     }
 
+    func testEndFromElsewhereClosesOpenRunAtLastCaption() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = start.addingTimeInterval(86_400)
+        func run(_ id: String, _ status: String) -> JSON {
+            .obj(["id": .str(id), "status": .str(status), "stoppedMs": status == "stopped" ? .num(500) : .null,
+                  "tracks": .arr([.obj(["id": .str("\(id)-t"), "kind": .str("mic"), "status": .str(status == "stopped" ? "stopped" : "running")])])])
+        }
+        // 放置された会議：最後の字幕の終わりで終える
+        var d = MeetingDoc.new(id: "M", title: "t", meetingUrl: nil, startedAt: start)
+        d.json["runs"] = .arr([run("R1", "stopped"), run("R2", "degraded")])
+        d.appendUtterance(id: "U1", startMs: 1000, endMs: 90_000, text: "a", engine: "openai")
+        d.appendUtterance(id: "U2", startMs: 2000, endMs: 3000, text: "b", engine: "openai")
+        var noText = d
+        d.endFromElsewhere(now: now)
+        XCTAssertEqual(d.status, "ended")
+        XCTAssertEqual(d.endedAt, start.addingTimeInterval(90))
+        let runs = d.json["runs"].array
+        XCTAssertEqual(runs[0]["stoppedMs"].int, 500)
+        XCTAssertEqual(runs[1]["status"].string, "stopped")
+        XCTAssertEqual(runs[1]["stoppedMs"].int, 90_000)
+        XCTAssertEqual(runs[1]["tracks"].array[0]["status"].string, "stopped")
+        // 字幕が無ければ開始時刻
+        noText.json["utterances"] = .arr([])
+        noText.endFromElsewhere(now: now)
+        XCTAssertEqual(noText.endedAt, start)
+        // 開いた回が無ければ今
+        var closed = MeetingDoc.new(id: "M", title: "t", meetingUrl: nil, startedAt: start)
+        closed.json["runs"] = .arr([run("R1", "stopped")])
+        closed.endFromElsewhere(now: now)
+        XCTAssertEqual(closed.endedAt, now)
+    }
+
     func testUlidShapeAndOrder() {
         let a = ulid(now: Date(timeIntervalSince1970: 1_700_000_000))
         let b = ulid(now: Date(timeIntervalSince1970: 1_800_000_000))

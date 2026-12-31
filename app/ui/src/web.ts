@@ -30,6 +30,7 @@ import type {
   Utterance, SummaryData, QaItem, IssuesState, MinutesDoc, CaptureItem, AssistComment, AssistDoc, AssistMode } from "./types";
 import { clock, fmtDateTime, speakerLabel, srtTime, summarySnippet, vttTime } from "./format";
 import { hasSummary } from "./digest";
+import { closeMeeting, keepRecording } from "./endMeeting";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 import { norm, terms } from "./searchText";
 import { stripPrepImages } from "./notesMarkdown";
@@ -419,6 +420,8 @@ export function createWebBackend(): Backend {
           if (docs.delete(d.id)) changed.push(d.id);
           await saveLocal({ id: d.id, deleted: true });
         } else {
+          // 録音中の会議は、ほかの端末で終わりにされても記録中のまま。次の flush で手元の内容をクラウドに戻す
+          if (live?.meetingId === d.id && keepRecording(d.data, cur?.doc.meeting.status, live.run)) live.runDirty = true;
           const c = { id: d.id, seq: d.seq, doc: d.data };
           docs.set(d.id, c);
           changed.push(d.id);
@@ -1454,13 +1457,13 @@ export function createWebBackend(): Backend {
     },
     end_meeting: async ({ meetingId }) => {
       const id = String(meetingId);
+      const here = liveMeeting() === id;
       await stopLive(id);
       const b = getDoc(id).bot;
       if (b?.botId && !TERMINAL.includes(b.status as BotState) && b.status !== "ingesting") await Promise.resolve(handlers.leave_bot({ meetingId: id })).catch(() => {});
       await mutate(id, (d) => {
         if (d.meeting.status !== "active") return null;
-        d.meeting.status = "ended";
-        d.meeting.endedAt = nowIso();
+        closeMeeting(d, here, nowIso());
         return d;
       });
       // 17.5：設定でオンなら、字幕と参加者から会議名を付ける（自分で付けた名前は変えない）

@@ -14,6 +14,7 @@ struct DetailView: View {
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var confirmDelete = false
+    @State private var confirmEnd = false
     @State private var player = PlayerModel()
     @State private var error: String?
     @State private var replacing = false
@@ -92,6 +93,9 @@ struct DetailView: View {
                 dismiss()
             }
         } message: { Text("字幕と録音が、ほかの端末からも消えます。元に戻せません。") }
+        .confirmationDialog("この会議を終了しますか？", isPresented: $confirmEnd, titleVisibility: .visible) {
+            Button("終了する") { model.mutate(id) { if $0.status == "active" { $0.endFromElsewhere() } } }
+        } message: { Text("記録していた端末が止まっているときに使います。まだ録音している端末があれば、録音は止まらず、会議も記録中に戻ります。その場合は、その端末で終了してください。") }
         .sheet(isPresented: $replacing) {
             ReplaceSheet(count: { f in f.isEmpty ? 0 : utts.filter { $0.text.contains(f) }.count }) { f, r in
                 var n = 0
@@ -143,6 +147,7 @@ struct DetailView: View {
                     }
                     .font(.footnote).foregroundStyle(.secondary)
                     if live { Badge(text: "録音中", color: Theme.rec) }
+                    else if m.status == "active" { Badge(text: "記録中", color: Theme.rec) }
                     else if m.status == "interrupted" { Badge(text: "途中で止まりました", color: .orange) }
                 }
                 .listRowSeparator(.hidden)
@@ -210,6 +215,7 @@ struct DetailView: View {
             // 書き出す文は、押したときに作る（長い会議だと、描くたびに作ると重い）
             ShareLink(item: ExportText(doc: m), subject: Text(m.title), preview: SharePreview(m.title.isEmpty ? "会議" : m.title)) { Label("テキストで書き出す", systemImage: "square.and.arrow.up") }
             if let u = m.meetingUrl, let url = URL(string: u) { Link(destination: url) { Label("会議を開く", systemImage: "video") } }
+            if m.status == "active", !live { Button { confirmEnd = true } label: { Label("会議を終了", systemImage: "stop.circle") } }
             if !live { Button(role: .destructive) { confirmDelete = true } label: { Label("削除", systemImage: "trash") } }
         } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("操作")
     }
