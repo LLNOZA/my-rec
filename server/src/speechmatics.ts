@@ -18,7 +18,8 @@ const object = (v: unknown): v is Record<string, unknown> => typeof v === "objec
 async function issue(fetcher: typeof fetch, key: string): Promise<Result> {
   try {
     const response = await fetcher(ENDPOINT, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      // Cloudflare Workers は redirect: "error" を受け付けず、送信前に例外になる。3xx は下で失敗として扱う。
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json", "Cache-Control": "no-store" },
       body: JSON.stringify({ ttl: 60 }),
     });

@@ -59,7 +59,7 @@ test("同じ一般利用者のブラウザ→Mac・Mac→ブラウザに保存�
   assert.deepEqual(r.json, { token: ephemeral });
   assert.equal((await c.read()).verified, true);
   assert.deepEqual(sent, [0, 1].map(() => ({
-    url: "https://mp.speechmatics.com/v1/jwts?type=rt", method: "POST", redirect: "error", authorized: true, body: '{"ttl":60}',
+    url: "https://mp.speechmatics.com/v1/jwts?type=rt", method: "POST", redirect: "manual", authorized: true, body: '{"ttl":60}',
   })));
   assert.deepEqual((await c.req("PUT", path, { key: null }, c.mac)).json, empty);
   assert.deepEqual(await c.read(), empty);
