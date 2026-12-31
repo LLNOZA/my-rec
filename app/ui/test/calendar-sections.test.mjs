@@ -21,10 +21,12 @@ function load(file, imports = {}) {
   }});
   return exports;
 }
+const join = load("JoinChooser", { "../api": { isTauri: false } });
 const { EventPanel } = load("CalendarKit", {
   "./RichNotes": { notesToHtml: x => x, RichNotes: () => null },
   "./GuestInput": load("GuestInput"),
   "./EventLinks": load("EventLinks"),
+  "./JoinChooser": join,
   "../format": { isMeet: () => false },
   "../eventShare": { locationHref: x => x ? "https://maps.example/" + encodeURIComponent(x) : undefined },
 });
@@ -74,4 +76,14 @@ test("編集時も地図に移動でき、空なら場所を直接入力でき�
   const blank = render({ writable: true, location: "" });
   assert.doesNotMatch(blank, /<a class="cal-location"/);
   assert.match(blank, /aria-label="場所"/);
+});
+test("参加ボタン：記録できるときは参加して記録・参加だけ、できないときは参加とコピーだけ", () => {
+  const html = props => renderToStaticMarkup(React.createElement(join.JoinActions, { note: "Google Meet ・ a@example.test で入る", onCopy() {}, ...props }));
+  const labels = x => [...x.matchAll(/<(?:button|a)[^>]*>([^<]*)</g)].map(m => m[1]);
+  const href = "https://meet.google.com/abc-defg-hij";
+  assert.deepEqual(labels(html({ href, onRecord() {} })), ["参加して記録", "参加だけ", "…"]);
+  assert.deepEqual(labels(html({ href })), ["参加", "共有用にコピー"]);
+  assert.match(html({ href }), /a@example.test で入る/);
+  assert.deepEqual(labels(html({ href: null, onRecord() {} })), ["共有用にコピー"]);
+  assert.doesNotMatch(html({ href: null }), /で入る/);
 });

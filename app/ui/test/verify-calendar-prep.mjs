@@ -134,7 +134,9 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     if (cmd === "set_event_prep") return save(args.key, args.prep);
     if (cmd === "get_vocabulary" || cmd.startsWith("list_")) return [];
     if (cmd === "web_live_meeting") return null;
-    if (cmd.endsWith("_event")) writes.push(cmd);
+    if (cmd === "open_external") return void writes.push(cmd + " " + args.url);
+    if (cmd === "start_from_event") writes.push({ cmd, args });
+    else if (cmd.endsWith("_event")) writes.push(cmd);
     throw new Error("試験用の未設定項目");
   });
   await page.addInitScript(native => {
@@ -608,6 +610,64 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await click("完了", drawer);
       await drawer.waitFor({ state: "hidden" });
       assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+for (const [platform, dist] of [["web", web], ["mac", mac]]) {
+  test(platform + " の予定詳細の参加ボタン", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1340, height: 865 }, deviceScaleFactor: 2,
+        locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const writes = [], native = platform === "mac";
+      const p = await openCalendar(context, native, dist, writes);
+      const dialog = p.getByRole("dialog", { name: "予定の詳細" }), actions = dialog.locator(".join-actions");
+      const open = async () => {
+        await p.locator(".cal-ev").filter({ hasText: selected.title }).press("Enter");
+        await actions.waitFor();
+      };
+      const shot = async name => {
+        if (!reports) return;
+        await p.evaluate(() => document.fonts.ready);
+        await p.screenshot({ path: resolve(reports, name + "-" + platform + ".png"), animations: "disabled" });
+      };
+      await open();
+      const main = actions.locator(".btn-primary");
+      assert.ok((await main.boundingBox()).height <= 40 && (await main.boundingBox()).width < 160, "普通の大きさ");
+      assert.match(await actions.textContent(), /Google Meet ・ takahashi@example.com で入る/);
+      await shot("join");
+      if (!native) {
+        assert.equal(await main.textContent(), "参加");
+        assert.match(await main.getAttribute("href"), /authuser=/);
+        await p.setViewportSize({ width: 390, height: 844 });
+        assert.ok(await actions.evaluate(x => x.scrollWidth <= x.clientWidth + 1));
+        await shot("join-phone");
+        return;
+      }
+      const more = actions.getByRole("button", { name: "ほかの操作" });
+      await more.click();
+      const menu = p.getByRole("menu", { name: "ほかの操作" });
+      await menu.waitFor();
+      await shot("join-menu");
+      await p.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      assert.ok(await actions.isVisible(), "Esc で予定の詳細まで閉じない");
+      await more.click();
+      await menu.getByRole("menuitem", { name: /共有用にコピー/ }).click();
+      assert.match(await p.evaluate(() => window.copied), /meet.google.com/);
+      assert.deepEqual(writes, []);
+      await actions.getByRole("button", { name: "参加だけ" }).click();
+      await p.waitForTimeout(200);
+      assert.equal(writes.length, 1, "参加だけでは記録を始めない");
+      assert.match(writes[0], /^open_external https:\/\/meet/);
+      await actions.getByRole("button", { name: "参加して記録" }).click();
+      await p.waitForTimeout(300);
+      const started = writes.filter(x => x.cmd === "start_from_event");
+      assert.equal(started.length, 1);
+      assert.equal(started[0].args.bot, false);
+      assert.equal(writes.filter(x => typeof x === "string" && x.startsWith("open_external")).length, 2);
     } finally { await browser.close(); }
   });
 }

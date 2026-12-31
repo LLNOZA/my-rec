@@ -256,8 +256,7 @@
 .cal-mint .cal-readonly { background: var(--mm-sunken); color: var(--mm-muted); }
 .cal-mint .prep-field .memo-ed:focus-within { border-color: var(--mm-mint-ink); }
 .cal-mint .prep-file .prep-file-ai input { accent-color: var(--mm-mint-ink); }
-.cal-mint .cal-panel :is(.cal-select, .cal-join-sub, .cal-join-main, .cal-bare) { min-width: 0; max-width: 100%; }
-.cal-mint .cal-panel .cal-join { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.cal-mint .cal-panel :is(.cal-select, .cal-bare) { min-width: 0; max-width: 100%; }
 .cal-mint .cal-panel .cal-panel-head .btn-icon { flex: none; width: 32px; }
 .cal-mint .cal-heading-actions .btn { padding: 0 9px; }
 .cal-mint .cal-heading-actions .btn-icon { width: 32px; }
