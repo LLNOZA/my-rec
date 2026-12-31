@@ -11,6 +11,7 @@ import { Icon } from "../components/Icon";
 import { AudioCheck } from "../components/AudioCheck";
 import { MeetingControls, MeetingDialog, type MeetingPanel } from "./MeetingControls";
 import { MeetingScreen } from "./MeetingScreen";
+import { LANDSCAPE_PHONE } from "./Detail";
 import "./meeting-home.css";
 import { ImportDialog } from "../components/ImportDialog";
 import { TodayEvents } from "../components/TodayEvents";
@@ -294,7 +295,8 @@ export function Home({ meetingId, focusUrl = null, onFocused }: Props) {
   const historyOpen = !live && (narrow ? mobileList : !folded);
   useLayoutEffect(() => {
     const box = workspace.current!;
-    const resize = () => setNarrow(box.clientWidth <= 710);
+    const phone = window.matchMedia(LANDSCAPE_PHONE);
+    const resize = () => setNarrow(box.clientWidth <= 710 || phone.matches);
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(box);

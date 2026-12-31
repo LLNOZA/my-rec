@@ -89,52 +89,125 @@ private struct CaptureThumb: View {
     }
 }
 
+/// 議題と前提は同じエディターを使い、画像の参照先はこの一覧にある資料に限る。
+private struct PrepFields: View {
+    @Environment(AppModel.self) private var model
+    @Binding var agenda: String
+    @Binding var premises: String
+    let currentFiles: () -> [JSON]
+    let maxLength: Int?
+    let addImage: (String, Data) async throws -> JSON
+
+    var body: some View {
+        let files = currentFiles()
+        VStack(alignment: .leading, spacing: 8) {
+            Text("議題（1 行に 1 つ）").font(.caption.weight(.semibold))
+            PrepRichEditor(text: $agenda, label: "議題", files: files, maxLength: maxLength,
+                           addImage: addImage, imageURL: imageURL)
+            Text("前提条件（AI にだけ伝える）").font(.caption.weight(.semibold))
+            PrepRichEditor(text: $premises, label: "前提条件", files: files, maxLength: maxLength,
+                           addImage: addImage, imageURL: imageURL)
+            Text("本文に追加した画像は、「AI に渡す」をオンにしたときだけ AI に送られます。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func imageURL(_ id: String) async throws -> URL {
+        let types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+        guard currentFiles().contains(where: { $0["id"].string == id && types.contains($0["type"].string ?? "") }) else {
+            throw AppError(message: "資料に画像がありません")
+        }
+        return try await model.prepFileURL(id)
+    }
+}
+
+/// 予定と会議の通常資料。画像をこのボタンから資料として付ける場合は以前と同じ AI 設定にする。
+private struct PrepAttachmentButton: View {
+    let addFile: (String, Data) async throws -> Void
+    @State private var importing = false
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        Button { importing = true } label: {
+            Label(busy ? "付けています…" : "資料を付ける", systemImage: "paperclip")
+        }
+        .buttonStyle(.borderless)
+        .disabled(busy)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .image, .plainText, .commaSeparatedText, .data], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            busy = true
+            error = nil
+            Task {
+                defer { busy = false }
+                do {
+                    for url in urls {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            let ok = url.startAccessingSecurityScopedResource()
+                            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                            guard size <= 20 * 1024 * 1024 else { throw AppError(message: "資料は1つ20MBまでです") }
+                            return try Data(contentsOf: url)
+                        }.value
+                        try await addFile(url.lastPathComponent, data)
+                    }
+                } catch { self.error = error.localizedDescription }
+            }
+        }
+        if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+    }
+}
+
+private extension JSON {
+    var prepFileID: String { self["id"].string ?? "" }
+}
+
 /// 前提・議題（myrec の AI に伝えること。17.15）
 struct PrepSection: View {
     @Environment(AppModel.self) private var model
     let id: String
     let m: MeetingDoc
-    @State private var agenda = ""
-    @State private var premises = ""
-    @State private var loaded = false
     @State private var open = false
+    @State private var error: String?
+
     var body: some View {
+        let prep = m.json["prep"]
+        let files = prep["files"].array
         Section {
             DisclosureGroup(isExpanded: $open) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("議題（1 行に 1 つ）").font(.caption.weight(.semibold))
-                    TextEditor(text: $agenda).frame(minHeight: 70).padding(4).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                    Text("前提条件（AI にだけ伝える）").font(.caption.weight(.semibold))
-                    TextEditor(text: $premises).frame(minHeight: 70).padding(4).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                    let files = m.json["prep"]["files"].array
-                    if !files.isEmpty {
-                        Text("資料").font(.caption.weight(.semibold)).padding(.top, 4)
-                        ForEach(files.indices, id: \.self) { i in
-                            PrepFileRow(file: files[i]) { ai in
-                                if let fid = files[i]["id"].string { model.setPrepFileAi(id, fileId: fid, ai: ai) }
-                            }
+                // もう一方の欄や転送中の資料を古い値で戻さないよう、入力の都度、対象の欄だけを更新する。
+                PrepFields(
+                    agenda: Binding(get: { model.doc(id)?.json["prep"]["agenda"].string ?? "" }, set: { model.setPrep(id, agenda: $0) }),
+                    premises: Binding(get: { model.doc(id)?.json["prep"]["premises"].string ?? "" }, set: { model.setPrep(id, premises: $0) }),
+                    currentFiles: { model.doc(id)?.json["prep"]["files"].array ?? [] }, maxLength: nil,
+                    addImage: { name, data in try await model.addMeetingPrepFile(id, name: name, data: data, image: true) }
+                )
+                ForEach(files, id: \.prepFileID) { file in
+                    PrepFileRow(file: file, onToggleAi: { model.setPrepFileAi(id, fileId: file.prepFileID, ai: $0) }, onRemove: {
+                        Task {
+                            error = nil
+                            do { try await model.removeMeetingPrepFile(id, fileId: file.prepFileID) }
+                            catch { self.error = error.localizedDescription }
                         }
-                    }
-                    Text("要約・議事メモ・「AI に聞く」が、ここに書いたことと「AI に渡す」資料を踏まえます。").font(.caption).foregroundStyle(.secondary)
+                    })
                 }
+                PrepAttachmentButton { name, data in
+                    _ = try await model.addMeetingPrepFile(id, name: name, data: data, image: false)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                Text("要約・議事メモ・「AI に聞く」が、ここに書いたことと「AI に渡す」資料を踏まえます。")
+                    .font(.caption).foregroundStyle(.secondary)
             } label: {
-                let n = agenda.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                let n = prepTextLines(prep["agenda"].string ?? "").count
+                let hasPremises = !prepTextLines(prep["premises"].string ?? "").isEmpty
+                let summary = [n > 0 ? "議題 \(n)件" : nil, hasPremises ? "前提あり" : nil, files.isEmpty ? nil : "資料 \(files.count)件"].compactMap { $0 }.joined(separator: "・")
                 HStack {
                     Text("前提・議題").fontWeight(.medium)
                     Spacer()
-                    Text(n > 0 || !premises.isEmpty ? [n > 0 ? "議題 \(n)件" : nil, premises.isEmpty ? nil : "前提あり"].compactMap { $0 }.joined(separator: "・") : "AI に伝えたいことを書く")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text(summary.isEmpty ? "AI に伝えたいことを書く" : summary).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
-        .onAppear {
-            guard !loaded else { return }
-            agenda = m.json["prep"]["agenda"].string ?? ""
-            premises = m.json["prep"]["premises"].string ?? ""
-            loaded = true
-        }
-        .onChange(of: agenda) { _, _ in if loaded { model.setPrep(id, agenda: agenda, premises: premises) } }
-        .onChange(of: premises) { _, _ in if loaded { model.setPrep(id, agenda: agenda, premises: premises) } }
     }
 }
 
@@ -248,7 +321,9 @@ struct PrepFileRow: View {
     @Environment(\.openURL) private var openURL
     let file: JSON
     var onToggleAi: (Bool) -> Void
+    var onRemove: () -> Void
     @State private var opening = false
+    @State private var confirm = false
     @State private var error: String?
 
     var body: some View {
@@ -274,6 +349,17 @@ struct PrepFileRow: View {
                     .labelsHidden()
                     .accessibilityLabel("AI に渡す")
                 Text("AI").font(.caption2).foregroundStyle(.secondary)
+                Button(role: .destructive) { confirm = true } label: {
+                    Image(systemName: "minus.circle").frame(width: 32, height: 36)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("「\(file["name"].string ?? "資料")」を外す")
+                .confirmationDialog("この資料を外しますか？", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("外す", role: .destructive, action: onRemove)
+                    Button("やめる", role: .cancel) {}
+                } message: {
+                    Text("議題や前提条件にこの画像があれば、本文からも外します。")
+                }
             }
             if let error { Text(error).font(.caption2).foregroundStyle(.red) }
         }
@@ -291,101 +377,208 @@ struct PrepFileRow: View {
     }
 }
 
-/// 17.37 予定の議題・前提と資料（サーバーに置き、Mac・ブラウザ版と同じ）。資料はこの iPhone からも付けられる
-struct EventPrepSection: View {
-    @Environment(AppModel.self) private var model
-    let event: GEvent
-    @State private var agenda = ""
-    @State private var premises = ""
-    @State private var files: [JSON] = []
-    @State private var key = ""
-    @State private var loaded = false
-    @State private var saveTask: Task<Void, Never>?
-    @State private var importing = false
-    @State private var busy = false
-    @State private var error: String?
+/// 同じ予定でだけ書き込みを直列化する。閉じてすぐ開いた場合は直前の保存が終わってから読む。
+@MainActor
+enum PrepWrites {
+    private static var writes: [String: (id: UUID, done: Task<Void, Never>)] = [:]
 
-    var body: some View {
-        Section {
-            if !loaded {
-                ProgressView()
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("議題（1 行に 1 つ）").font(.caption.weight(.semibold))
-                    TextEditor(text: $agenda).frame(minHeight: 110).padding(4).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                    Text("前提条件（AI にだけ伝える）").font(.caption.weight(.semibold))
-                    TextEditor(text: $premises).frame(minHeight: 110).padding(4).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                }
-                ForEach(files.indices, id: \.self) { i in
-                    PrepFileRow(file: files[i]) { ai in
-                        guard let fid = files[i]["id"].string else { return }
-                        run { files = try await model.setEventPrepFileAi(key: key, fileId: fid, ai: ai) }
-                    }
-                    .swipeActions {
-                        Button("外す", role: .destructive) {
-                            guard let fid = files[i]["id"].string else { return }
-                            run { files = try await model.removeEventPrepFile(key: key, fileId: fid) }
-                        }
-                    }
-                }
-                Button {
-                    importing = true
-                } label: {
-                    Label(busy ? "付けています…" : "資料を付ける", systemImage: "paperclip")
-                }
-                .disabled(busy)
-                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-            }
-        } header: {
-            Text("議題・前提")
-        } footer: {
-            Text("この予定から会議を始めると、議題・前提と「AI に渡す」資料を AI が踏まえます。Mac・ブラウザ版と同じものです。")
+    @discardableResult
+    static func enqueue<T>(_ key: String, _ run: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let previous = writes[key]?.done
+        let id = UUID()
+        let work = Task { @MainActor in
+            await previous?.value
+            return try await run()
         }
-        .task {
-            guard !loaded else { return }
-            let keys = prepKeys(event)
-            key = keys.write
+        let done = Task { @MainActor in
+            _ = await work.result
+            if writes[key]?.id == id { writes[key] = nil }
+        }
+        writes[key] = (id, done)
+        return work
+    }
+
+    static func wait(for keys: [String]) async {
+        for key in keys {
+            while let done = writes[key]?.done { await done.value }
+        }
+    }
+}
+
+/// 予定の表示中はこの下書きを編集・録音開始・資料追加で共有する。
+@MainActor
+@Observable
+final class EventPrepDraft {
+    var agenda = "" { didSet { if loaded && oldValue != agenda { scheduleSave() } } }
+    var premises = "" { didSet { if loaded && oldValue != premises { scheduleSave() } } }
+    private(set) var files: [JSON] = []
+    private(set) var loaded = false
+    private(set) var loadError: String?
+    private(set) var saveError: String?
+    private(set) var saving = false
+    private(set) var busy = false
+    private(set) var fileError: String?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var version = 0
+    @ObservationIgnored private var key = ""
+    @ObservationIgnored private var start = ""
+    @ObservationIgnored private var owner: AppModel?
+    @ObservationIgnored private var user = ""
+    @ObservationIgnored private var server = ""
+
+    private var model: AppModel? {
+        guard let owner, owner.userId == user, owner.serverURL == server else { return nil }
+        return owner
+    }
+
+    func load(_ app: AppModel, event: GEvent) {
+        guard !loaded, loading == nil else { return }
+        owner = app
+        user = app.userId
+        server = app.serverURL
+        start = nowIso(event.start)
+        loadError = nil
+        let keys = prepKeys(event)
+        loading = Task {
+            defer { loading = nil }
             do {
+                await PrepWrites.wait(for: keys.read)
+                guard let model else { return }
                 let p = try await model.eventPrep(keys: keys.read)
-                if p["updatedAt"].string != nil, let k = p["key"].string { key = k }
-                agenda = p["agenda"].string ?? ""
-                premises = p["premises"].string ?? ""
-                files = p["files"].array
-            } catch { self.error = error.localizedDescription }
-            loaded = true
-        }
-        .onChange(of: agenda) { _, _ in scheduleSave() }
-        .onChange(of: premises) { _, _ in scheduleSave() }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .image, .plainText, .commaSeparatedText, .data], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            run {
-                for u in urls {
-                    let ok = u.startAccessingSecurityScopedResource()
-                    defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                    let data = try Data(contentsOf: u)
-                    files = try await model.addEventPrepFile(key: key, name: u.lastPathComponent, data: data)
+                guard self.model != nil, let a = p["agenda"].string, let b = p["premises"].string,
+                      let k = p["key"].string, keys.read.contains(k) else {
+                    throw AppError(message: "議題・前提の応答を確認できませんでした")
                 }
-            }
+                key = p["updatedAt"].string == nil ? keys.write : k
+                agenda = a
+                premises = b
+                files = p["files"].array
+                loaded = true
+            } catch { loadError = error.localizedDescription }
         }
     }
 
     private func scheduleSave() {
-        guard loaded else { return }
-        saveTask?.cancel()
-        let a = agenda, p = premises, k = key, start = nowIso(event.start)
-        saveTask = Task {
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            if Task.isCancelled { return }
-            do { _ = try await model.saveEventPrep(key: k, agenda: a, premises: p, start: start) } catch { self.error = error.localizedDescription }
+        version += 1
+        timer?.cancel()
+        saveError = nil
+        saving = true
+        timer = Task {
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            flush()
         }
     }
 
-    private func run(_ f: @escaping () async throws -> Void) {
+    func flush() {
+        guard loaded, timer != nil else { return }
+        timer?.cancel()
+        timer = nil
+        let revision = version, a = agenda, p = premises
+        PrepWrites.enqueue(key) { [self] in
+            guard let model else { return }
+            do {
+                _ = try await model.saveEventPrep(key: key, agenda: a, premises: p, start: start)
+            } catch {
+                if revision == version {
+                    saveError = error.localizedDescription
+                    model.toast = "議題・前提を保存できませんでした"
+                }
+            }
+            if revision == version { saving = false }
+        }
+    }
+
+    func retry() {
+        scheduleSave()
+        flush()
+    }
+
+    func add(_ name: String, _ data: Data, image: Bool) async throws -> JSON {
+        try await PrepWrites.enqueue(key) { [self] in
+            guard let model else { throw CancellationError() }
+            let file = try await model.addEventPrepFile(key: key, name: name, data: data, image: image)
+            files.append(file)
+            return file
+        }.value
+    }
+
+    func change(_ id: String, ai: Bool? = nil) {
+        busy = true
+        fileError = nil
+        PrepWrites.enqueue(key) { [self] in
+            defer { busy = false }
+            guard let model else { return }
+            do {
+                if let ai {
+                    files = try await model.setEventPrepFileAi(key: key, fileId: id, ai: ai)
+                } else {
+                    files = try await model.removeEventPrepFile(key: key, fileId: id)
+                    // 転送中に編集した内容を含む最新の本文から、その資料の参照だけを外す。
+                    agenda = stripPrepImages(agenda, fileId: id)
+                    premises = stripPrepImages(premises, fileId: id)
+                    flush()
+                }
+            } catch { fileError = error.localizedDescription }
+        }
+    }
+
+    var snapshot: JSON? { meetingPrep(agenda: agenda, premises: premises, files: files) }
+
+    /// 読み込み待ちで録音の開始を遅らせない。先に会議で編集された内容も上書きしない。
+    func completeTransfer(to meetingID: String, initial: JSON?) {
+        flush()
         Task {
-            busy = true
-            error = nil
-            do { try await f() } catch { self.error = error.localizedDescription }
-            busy = false
+            await loading?.value
+            guard loaded else { return }
+            await PrepWrites.wait(for: [key])
+            guard let model, let prep = snapshot, prep != initial else { return }
+            model.mutate(meetingID, pushAfter: 0.3) { m in
+                if m.json["prep"] == (initial ?? .null) { m.json["prep"] = prep }
+            }
+        }
+    }
+}
+
+/// 17.37 予定の議題・前提と資料（サーバーに置き、Mac・ブラウザ版と同じ）
+struct EventPrepSection: View {
+    @Environment(AppModel.self) private var model
+    let event: GEvent
+    @Bindable var draft: EventPrepDraft
+
+    var body: some View {
+        Section {
+            if let error = draft.loadError {
+                Text(error).font(.footnote).foregroundStyle(.red)
+                Button("読み込みを再試行") { draft.load(model, event: event) }
+            } else if !draft.loaded {
+                ProgressView()
+            } else {
+                PrepFields(agenda: $draft.agenda, premises: $draft.premises, currentFiles: { draft.files }, maxLength: 8000,
+                           addImage: { name, data in try await draft.add(name, data, image: true) })
+                ForEach(draft.files, id: \.prepFileID) { file in
+                    PrepFileRow(file: file, onToggleAi: { draft.change(file.prepFileID, ai: $0) },
+                                onRemove: { draft.change(file.prepFileID) })
+                    .swipeActions {
+                        Button("外す", role: .destructive) { draft.change(file.prepFileID) }
+                    }
+                    .disabled(draft.busy)
+                }
+                PrepAttachmentButton { name, data in _ = try await draft.add(name, data, image: false) }
+                if let error = draft.fileError { Text(error).font(.footnote).foregroundStyle(.red) }
+                if let error = draft.saveError {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                    Button("保存を再試行") { draft.retry() }
+                }
+            }
+        } header: {
+            HStack {
+                Text("議題・前提")
+                Spacer()
+                if draft.loaded && draft.saveError == nil { Text(draft.saving ? "保存中…" : "保存済み").font(.caption) }
+            }
+        } footer: {
+            Text("この予定から会議を始めると、議題・前提と「AI に渡す」資料を AI が踏まえます。Mac・ブラウザ版と同じものです。")
         }
     }
 }

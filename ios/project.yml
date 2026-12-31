@@ -23,6 +23,12 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: NO
     postBuildScripts:
+      - name: 議題エディタを同梱
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          node "$SRCROOT/scripts/build-editor.mjs" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/PrepEditor.html"
       # 既定のサーバーの URL を、リポジトリ直下の .env.local（.gitignore 済み）から Info.plist に入れる。公開リポジトリには書かない
       - name: 既定のサーバー
         basedOnDependencyAnalysis: false
@@ -39,9 +45,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
         MyrecServer: ""
+        NSCameraUsageDescription: 議題や前提条件に入れる写真を撮影するときに使います。
         NSMicrophoneUsageDescription: 会議の発言を録音して文字にするため、マイクの音を取り込みます。
         NSSpeechRecognitionUsageDescription: iPhone 内蔵の音声認識で、録音した発言を文字にします。
         NSAppTransportSecurity:

@@ -393,15 +393,7 @@ export function useCaptures(meetingId: string, initial: CaptureItem[] | undefine
   return list;
 }
 
-/** クリップボード・ドロップの中の画像を取り出す */
-export function imageFromTransfer(dt: DataTransfer | null): File | null {
-  if (!dt) return null;
-  for (const it of Array.from(dt.items ?? [])) {
-    if (it.kind === "file" && it.type.startsWith("image/")) return it.getAsFile();
-  }
-  for (const f of Array.from(dt.files ?? [])) if (f.type.startsWith("image/")) return f;
-  return null;
-}
+export { imageFromTransfer } from "../editorUtils";
 
 const KEEP_SIDE = 3200;
 const MAX_SIDE = 2560;

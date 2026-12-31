@@ -13,7 +13,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { BulletList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import { docToNotes, notesToDoc, prepDocToNotes, prepNotesToDoc, type NNode } from "../notesMarkdown";
-import { imageFromTransfer } from "./Capture";
+import { imageFromTransfer } from "../editorUtils";
 import { safeLink } from "./RichNotes";
 import { toast } from "./Toast";
 

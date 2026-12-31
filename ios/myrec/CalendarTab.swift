@@ -310,6 +310,7 @@ private struct EventRow: View {
 /// 予定の詳細：参加・ボット・録音・出欠・記録を開く
 private struct EventSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State var e: GEvent
@@ -321,6 +322,7 @@ private struct EventSheet: View {
     @State private var error: String?
     @State private var copied = false
     @State private var copiedReset: Task<Void, Never>?
+    @State private var prep = EventPrepDraft()
 
     var body: some View {
         NavigationStack {
@@ -353,7 +355,15 @@ private struct EventSheet: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                        Button { run { openURL(url); _ = try await model.callBot(url: u, title: e.title, extra: model.eventExtra(e)) ; model.toast = "ボットを呼びました" } } label: { Label("参加してボットを呼ぶ", systemImage: "video.badge.plus") }
+                        Button {
+                            run {
+                                openURL(url)
+                                let current = prep.snapshot
+                                let id = try await model.callBot(url: u, title: e.title, extra: model.eventExtra(e, prep: current))
+                                prep.completeTransfer(to: id, initial: current)
+                                model.toast = "ボットを呼びました"
+                            }
+                        } label: { Label("参加してボットを呼ぶ", systemImage: "video.badge.plus") }
                     } footer: { Text("iPhone ではほかのアプリの音を録れないので、オンライン会議はボットで録音します。") }
                 }
                 // 17.78 題名・日時・会議 URL・場所を、相手に送れる文でコピー
@@ -361,7 +371,15 @@ private struct EventSheet: View {
                     Button { copyShareText() } label: { Label(copied ? "コピーしました" : "共有用にコピー", systemImage: copied ? "checkmark" : "doc.on.doc") }
                 }
                 Section {
-                    Button { run { try await model.startRecording(title: e.title, extra: model.eventExtra(e)); model.toast = "録音を始めました（会議の画面の下から開けます）"; dismiss() } } label: { Label("この予定で録音を始める（対面）", systemImage: "mic") }
+                    Button {
+                        run {
+                            let current = prep.snapshot
+                            try await model.startRecording(title: e.title, extra: model.eventExtra(e, prep: current))
+                            if let id = model.live?.meetingId { prep.completeTransfer(to: id, initial: current) }
+                            model.toast = "録音を始めました（会議の画面の下から開けます）"
+                            dismiss()
+                        }
+                    } label: { Label("この予定で録音を始める（対面）", systemImage: "mic") }
                 }
                 if let r = e.myResponse, !e.organizerIsSelf {
                     Section("参加しますか？（\(rsvpLabel[r] ?? r)）") {
@@ -387,7 +405,7 @@ private struct EventSheet: View {
                     }
                 }
                 if !e.notes.isEmpty { Section("メモ") { Text(htmlToText(e.notes)).font(.footnote).textSelection(.enabled) } }
-                EventPrepSection(event: e)
+                EventPrepSection(event: e, draft: prep)
                 if let h = e.htmlLink, let url = URL(string: h) { Section { Link(destination: url) { Label("Google カレンダーで開く", systemImage: "arrow.up.right.square") } } }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
@@ -395,6 +413,9 @@ private struct EventSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } } }
             .disabled(busy)
         }
+        .onAppear { prep.load(model, event: e) }
+        .onDisappear { prep.flush() }
+        .onChange(of: phase) { _, next in if next != .active { prep.flush() } }
     }
 
     private var joinAs: String? {

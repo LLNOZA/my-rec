@@ -132,3 +132,35 @@
   .mh-history { overflow: auto; }
   .mh-scroller { flex: none; overflow: visible; }
 }
+
+/* 横向きのスマホでは会議ノートの上下を両方ナビゲーションに使わない。 */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  .app:has(.meetings-page .meeting-note) > .main {
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .app:has(.meetings-page .meeting-note) .app-bar:has(#meeting-actions) {
+    padding: env(safe-area-inset-top) max(5px, env(safe-area-inset-right)) 0 max(5px, env(safe-area-inset-left));
+    min-height: 46px;
+    gap: 2px;
+  }
+  .app:has(.meetings-page .meeting-note) .nav {
+    position: static;
+    padding: 0;
+    border: 0;
+    flex: none;
+    align-self: stretch;
+  }
+  .app:has(.meetings-page .meeting-note) .nav-item { min-height: 0; min-width: 34px; padding: 0; justify-content: center; }
+  .app:has(.meetings-page .meeting-note) .nav-icon { width: 19px; height: 19px; padding: 0; background: none; }
+  .app:has(.meetings-page .meeting-note) .nav-label {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .app:has(.meetings-page .meeting-note) .nav-item[aria-current]::after {
+    display: block; bottom: 0; height: 2px;
+  }
+  .app:has(.meetings-page .meeting-note) .app-bar { --_mm-target: 38px; }
+  .app:has(.meetings-page .meeting-note) .mh-actions .mm-btn { min-block-size: 38px; }
+  @container meeting-actions (max-width: 244px) {
+    .app:has(.meetings-page .meeting-note) .mh-actions .mm-btn { padding-inline: 4px; }
+  }
+}
