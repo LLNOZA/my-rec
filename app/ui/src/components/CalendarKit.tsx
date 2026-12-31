@@ -1,7 +1,7 @@
 // 17.16 カレンダー：Mac の「カレンダー」につないだアカウント（Google など。ドメインはばらばらでよい）のカレンダーを、
 // カレンダーの一覧で出す・隠す（アカウントごとにまとめて切り替えられる）。予定を押すと右に詳細が出て、直す・消す・参加・記録ができる。
 import { GuestInput } from "./GuestInput";
-import { JoinChooser } from "./JoinChooser";
+import { JoinActions } from "./JoinChooser";
 import { copyEventShare } from "./copyEventShare";
 import { locationHref } from "../eventShare";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
@@ -1427,14 +1427,13 @@ export function EventPanel({
                 </EventField>
               </div>
             </div>
-            {!isNew && join && (
-              <JoinChooser className="btn btn-md btn-primary cal-join" href={join} title={join} onRecord={!isWeb && !meetingId ? (bot) => onStart(base, bot, true) : undefined}>
-                <span className="cal-join-main">{isMeet(rawJoin) ? "Google Meet に参加" : "会議に参加"}</span>
-                {joinAs && <span className="cal-join-sub">{joinAs} で入る</span>}
-              </JoinChooser>
-            )}
             {!isNew && (
-              <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} title="題名・日時・会議 URL・場所を、相手に送れる文でコピーする" onClick={() => void copyEventShare(e)}>共有用にコピー</button>
+              <JoinActions
+                href={join}
+                note={`${isMeet(rawJoin) ? "Google Meet" : "ビデオ会議"}${joinAs ? ` ・ ${joinAs} で入る` : ""}`}
+                onRecord={!isWeb && !meetingId ? (bot) => onStart(base, bot, true) : undefined}
+                onCopy={() => void copyEventShare(e)}
+              />
             )}
             {!isNew && e.myResponse && !e.organizerIsSelf && (
               <div className="cal-rsvp-row">

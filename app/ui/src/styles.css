@@ -1401,12 +1401,10 @@ dialog.free-slots p.free-accounts { margin: 0 0 16px; font-size: 13px; line-heig
 .mcp-writes ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .mcp-writes li { display: grid; gap: 2px; font-size: 14px; }
 
-/* 17.40 予定の詳細の「参加」：題名のすぐ下に大きく。どのアカウントで入るかも出す */
-.cal-join { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; height: auto; padding: 10px 14px; margin: 4px 0 10px; text-decoration: none; }
-.cal-join-main { font-size: 15px; font-weight: 600; }
-.cal-join-sub { font-size: 12px; font-weight: 400; opacity: .85; }
+/* 17.102 予定の詳細の参加と共有のボタン。どのアカウントで入るかを下に出す */
+.join-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 10px; }
+.join-note { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 .join-chooser { display: inline-flex; }
-.join-chooser:has(.cal-join) { display: flex; width: 100%; }
 .join-menu { min-width: 240px; }
 .join-item { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 6px 10px; }
 
@@ -1585,7 +1583,7 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .cal-guest-list { display: flex; flex-wrap: wrap; gap: 3px 10px; max-height: 84px; overflow-y: auto; }
 .cal-summary-notes summary { cursor: pointer; color: var(--spk-0-ink); }
 .cal-summary-notes .cal-notes { max-height: 170px; }
-.cal-external .cal-join { margin: 4px 0 0; }
+.cal-external .join-actions { margin: 4px 0 0; }
 .cal-private-hint { margin: 0 0 4px; line-height: 1.55; }
 .event-links { display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
 .event-link-row { align-items: flex-start; }
@@ -1635,9 +1633,7 @@ a.dir-name:hover b, .dir-open:hover b { text-decoration: underline; }
 .cal-panel-split .cal-section-heading { min-height: 36px; }
 .cal-panel-split .cal-detail-pane > .cal-private { flex: 1 0 auto; }
 .cal-panel-split .cal-record { margin-top: auto; }
-.cal-panel-split .cal-join, .cal-panel-split .cal-summary > div > :last-child { min-width: 0; white-space: normal; }
-.cal-panel-split .cal-join { text-align: left; }
-.cal-panel-split .cal-join-sub { max-width: 100%; }
+.cal-panel-split .cal-summary > div > :last-child { min-width: 0; white-space: normal; }
 
 /* 予定と並べた時だけ、議題と前提を上下に広げる。単独表示や会議中の入力欄には適用しない。 */
 .event-prep-split { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 514px; gap: 14px; }
