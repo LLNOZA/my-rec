@@ -350,3 +350,109 @@ async fn live_changes_reach_the_other_mac_quickly() {
     }
     assert!(ended, "end reached B");
 }
+
+async fn cloud_doc(url: &str, token: &str, id: &str) -> (i64, serde_json::Value) {
+    let v: serde_json::Value = reqwest::Client::new().get(format!("{url}/v1/sync/pull?since=0")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+    let d = v["docs"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap().clone();
+    (d["seq"].as_i64().unwrap(), d["data"].clone())
+}
+
+async fn push_doc(url: &str, token: &str, id: &str, base: i64, doc: &serde_json::Value) {
+    let r = reqwest::Client::new().post(format!("{url}/v1/sync/push")).bearer_auth(token).json(&serde_json::json!({"docs":[{"id":id,"baseSeq":base,"deleted":false,"data":doc}]})).send().await.unwrap();
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["results"][0]["ok"], true, "{v}");
+}
+
+/// ブラウザ版で録音中にタブを閉じた会議（回が開いたまま）を、Mac から終える。終わりは最後の字幕の終わり
+#[tokio::test(flavor = "multi_thread")]
+async fn mac_ends_meeting_abandoned_by_another_device() {
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (mac, _) = mac(&d.path().join("M"), &url, &token).await;
+    let make = |id: &str, utterances: serde_json::Value| {
+        serde_json::json!({"v":1,
+            "meeting":{"id":id,"title":"放置された会議","meetingUrl":null,"startedAt":"2026-11-28T03:00:00.000Z","endedAt":null,"status":"active"},
+            "runs":[{"id":format!("{id}-r"),"engine":"openai","startedMs":0,"stoppedMs":null,"status":"degraded","tracks":[{"id":format!("{id}-t"),"kind":"mic","device":null,"status":"running","file":null}]}],
+            "utterances":utterances,"revisions":[],"gaps":[],"bot":null})
+    };
+    let (with, without) = ("01JWEB00000000000000000011", "01JWEB00000000000000000012");
+    let caption = serde_json::json!([{"id":"ab1","speaker":"me","startMs":60000,"endMs":90500,"text":"ここまでです。","engine":"openai","finalizedAt":"2026-11-28T03:01:31Z","revision":0,"hiddenReason":null}]);
+    push_doc(&url, &token, with, 0, &make(with, caption)).await;
+    push_doc(&url, &token, without, 0, &make(without, serde_json::json!([]))).await;
+    sync_ok(&mac).await;
+    for (id, ended_at, stopped_ms) in [(with, "2026-11-28T03:01:30.500Z", 90_500), (without, "2026-11-28T03:00:00.000Z", 0)] {
+        assert_eq!(mac.get_meeting(id).unwrap().meeting.status, MeetingStatus::Active);
+        mac.end_meeting(id).await.unwrap();
+        let g = mac.get_meeting(id).unwrap();
+        assert_eq!(g.meeting.status, MeetingStatus::Ended);
+        assert_eq!(g.meeting.ended_at.as_deref(), Some(ended_at));
+        assert_eq!(g.runs[0].state, RunState::Stopped);
+        assert_eq!(g.runs[0].stopped_ms, Some(stopped_ms));
+        assert_eq!(g.runs[0].tracks[0].state, "stopped");
+        sync_ok(&mac).await;
+        let (_, c) = cloud_doc(&url, &token, id).await;
+        assert_eq!(c["meeting"]["status"], "ended");
+        assert_eq!(c["meeting"]["endedAt"], ended_at);
+        assert_eq!(c["runs"][0]["status"], "stopped");
+    }
+    // 開いた回が無い会議は、今までどおり「今」で終わる
+    let m = mac.create_meeting(Some("回なし"), None).unwrap();
+    mac.db.upsert_utterance(&utt("nr1", &m.id, Speaker::Me, 3_600_000, "先の時刻の字幕"), None).unwrap();
+    mac.end_meeting(&m.id).await.unwrap();
+    let ended = mac.get_meeting(&m.id).unwrap().meeting.ended_at.unwrap();
+    let age = chrono::Utc::now() - chrono::DateTime::parse_from_rfc3339(&ended).unwrap().with_timezone(&chrono::Utc);
+    assert!(age.num_seconds().abs() < 60, "{ended}");
+}
+
+/// ほかの端末が会議を終えたことにして、クラウドの文書を書き換える
+async fn end_elsewhere(url: &str, token: &str, id: &str) {
+    let (seq, mut doc) = cloud_doc(url, token, id).await;
+    doc["meeting"]["status"] = "ended".into();
+    doc["meeting"]["endedAt"] = "2026-11-28T03:00:00.000Z".into();
+    doc["runs"][0]["status"] = "stopped".into();
+    doc["runs"][0]["stoppedMs"] = 0.into();
+    push_doc(url, token, id, seq, &doc).await;
+}
+
+/// 録音中の会議をほかの端末が終えても、録音している Mac では記録中のまま残り、クラウドも記録中に戻る。手元で終えていれば戻さない
+#[tokio::test(flavor = "multi_thread")]
+async fn recording_meeting_survives_end_from_another_device() {
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (mac, _) = mac(&d.path().join("M"), &url, &token).await;
+    let client = myrec_core::bot::BotClient::new(&url, &token);
+    // 録音中かどうかは Syncer の active で渡す（本物の録音は始めない）
+    let syncer = |id: &str| myrec_core::sync::Syncer { db: &mac.db, client: &client, audio: false, active: Some(id.to_string()), skip: Default::default(), meetings_dir: d.path().join("M/app/meetings") };
+    // 手元に送っていない変更があるとき（dirty）も、ないときも残す
+    for dirty in [false, true] {
+        let m = mac.create_meeting(Some("録音中"), None).unwrap();
+        let run = format!("{}-r", m.id);
+        mac.db.insert_run(&run, &m.id, EngineId::Mac, 0).unwrap();
+        mac.db.set_run_state(&run, RunState::Running, None).unwrap();
+        syncer(&m.id).run().await.unwrap();
+        end_elsewhere(&url, &token, &m.id).await;
+        if dirty {
+            mac.db.upsert_utterance(&utt(&format!("{}-u", m.id), &m.id, Speaker::Me, 1000, "まだ話しています。"), None).unwrap();
+        }
+        syncer(&m.id).run().await.unwrap();
+        let g = mac.get_meeting(&m.id).unwrap();
+        assert_eq!(g.meeting.status, MeetingStatus::Active, "dirty={dirty}");
+        assert_eq!(g.meeting.ended_at, None, "dirty={dirty}");
+        assert_eq!(g.runs[0].state, RunState::Running, "dirty={dirty}");
+        assert_eq!(g.runs[0].stopped_ms, None, "dirty={dirty}");
+        let (_, c) = cloud_doc(&url, &token, &m.id).await;
+        assert_eq!(c["meeting"]["status"], "active", "dirty={dirty}");
+        assert!(c["meeting"]["endedAt"].is_null(), "dirty={dirty}");
+        assert_eq!(c["runs"][0]["status"], "running", "dirty={dirty}");
+    }
+
+    // 手元が ended なら、録音中の印が残っていても戻さない
+    let m = mac.create_meeting(Some("終えた会議"), None).unwrap();
+    mac.db.insert_run("done-r", &m.id, EngineId::Mac, 0).unwrap();
+    syncer(&m.id).run().await.unwrap();
+    end_elsewhere(&url, &token, &m.id).await;
+    mac.db.set_meeting_status(&m.id, MeetingStatus::Ended, Some("2026-11-28T04:00:00.000Z")).unwrap();
+    syncer(&m.id).run().await.unwrap();
+    assert_eq!(mac.get_meeting(&m.id).unwrap().meeting.status, MeetingStatus::Ended);
+    assert_eq!(cloud_doc(&url, &token, &m.id).await.1["meeting"]["status"], "ended");
+}

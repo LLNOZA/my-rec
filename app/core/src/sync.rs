@@ -548,8 +548,26 @@ impl Syncer<'_> {
                 }
             };
             let dirty = c.query_row("SELECT 1 FROM sync_dirty WHERE meeting_id=?", [&d.id], |_| Ok(())).optional()?.is_some();
+            // 記録中の会議は、ほかの端末で終わりにされても記録中のまま。手元の内容でクラウドに戻す
+            // （手元がもう終わっていれば戻さない。自分で終えた直後に復活させないため）
+            let keep = active && doc.meeting.status != "active" && local_meeting(c, &d.id)?.is_some_and(|m| m.status == "active");
             quietly(c, |tx| {
+                // 記録中の回も停止済みにされて届くので、手元の状態を残す（一時停止などの操作が消えないように）
+                let open: Vec<(String, String)> = if keep {
+                    tx.prepare("SELECT id, status FROM transcription_runs WHERE meeting_id=? AND status NOT IN ('stopped','failed')")?
+                        .query_map([&d.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?
+                } else {
+                    vec![]
+                };
                 apply_doc(tx, &doc, dirty)?;
+                if keep {
+                    tx.execute("UPDATE meetings SET status='active', ended_utc=NULL WHERE id=?", [&d.id])?;
+                    for (run_id, status) in &open {
+                        tx.execute("UPDATE transcription_runs SET status=?, stopped_ms=NULL WHERE id=?", params![status, run_id])?;
+                    }
+                    tx.execute("INSERT INTO sync_dirty(meeting_id) VALUES(?) ON CONFLICT(meeting_id) DO UPDATE SET n=n+1", [&d.id])?;
+                }
                 set_meta(tx)?;
                 Ok(())
             })?;

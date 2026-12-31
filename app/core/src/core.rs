@@ -844,6 +844,8 @@ impl Core {
     }
 
     pub async fn end_meeting(self: &Arc<Self>, id: &str) -> Result<()> {
+        // この Mac が録音しているか（止める前に見る）
+        let here = self.active_meeting().as_deref() == Some(id);
         let _ = self.stop_transcription(id).await;
         let bot = self.db.bot(id)?;
         if bot.state.is_active() {
@@ -851,7 +853,22 @@ impl Core {
                 crate::alog!("leave bot: {e}");
             }
         }
-        let ended_at = clock::utc_now();
+        // ほかの端末が録音したまま止まった会議は、開いたままの回を閉じ、最後の字幕の終わりを会議の終わりにする。
+        // 回の変化（run_state）は知らせない（まだ録音している端末の画面を、停止済みにしてしまうため）
+        let open = if here { vec![] } else { self.db.open_runs(id)? };
+        let ended_at = if open.is_empty() {
+            clock::utc_now()
+        } else {
+            let m = self.db.meeting(id)?.ok_or_else(|| anyhow!("会議が見つかりません"))?;
+            let max_end = self.db.max_end_ms(id)?.unwrap_or(0);
+            for run_id in &open {
+                self.db.set_run_state(run_id, RunState::Stopped, Some(max_end))?;
+                for k in [TrackKind::Mic, TrackKind::Browser] {
+                    let _ = self.db.set_track_state(run_id, k, "stopped", None);
+                }
+            }
+            utc_after(&m.meeting.started_at, max_end)
+        };
         self.db.set_meeting_status(id, MeetingStatus::Ended, Some(&ended_at))?;
         // 17.32 ボットの録音がもう手元にあれば、字幕の抜けを埋める（まだなら、取り込んだときに）
         self.spawn_backfill(id);
@@ -2796,9 +2813,7 @@ impl Core {
                     }
                 }
             }
-            let ended = chrono::DateTime::parse_from_rfc3339(&m.meeting.started_at)
-                .map(|t| (t + chrono::Duration::milliseconds(max_end)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-                .unwrap_or_else(|_| clock::utc_now());
+            let ended = utc_after(&m.meeting.started_at, max_end);
             self.db.set_meeting_status(&id, MeetingStatus::Ended, Some(&ended))?;
             let count = self.db.utterance_count(&id)?;
             let pending = self.db.pending_count(&id)?;
@@ -3104,6 +3119,13 @@ impl Core {
         }
         n
     }
+}
+
+/// 開始時刻から ms だけ後の時刻（途中で止まった会議の終わり）
+fn utc_after(started_at: &str, ms: i64) -> String {
+    chrono::DateTime::parse_from_rfc3339(started_at)
+        .map(|t| (t + chrono::Duration::milliseconds(ms)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_else(|_| clock::utc_now())
 }
 
 fn chunk_files(dir: &Path, prefix: &str) -> Vec<PathBuf> {

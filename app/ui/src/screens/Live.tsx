@@ -10,6 +10,7 @@ import { Sparkle } from "../components/Sparkle";
 import { toast } from "../components/Toast";
 import { copyConsent, useConsent } from "../components/Consent";
 import { AskClaude } from "../components/AskClaude";
+import { askConfirm } from "../components/askConfirm";
 import { SpeechmaticsSwitch, useSpeechmaticsPartials } from "../components/Speechmatics";
 import { BrowserPicker } from "../components/BrowserPicker";
 import { MemoAI, MemoEditor, NotesState, putIntoMemo, useMeetingNotes } from "../components/MemoNotes";
@@ -296,8 +297,10 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     void act("bot", async () => setBot(await api.callBot(mid, u)), "録音ボットを呼べませんでした");
   };
   const leaveBot = () => act("bot", () => api.leaveBot(mid), "ボットを退出させられませんでした");
-  const endMeeting = () =>
-    act(
+  const endMeeting = async () => {
+    // ほかの端末で記録中の会議：その端末が止まっているときのための終了なので、確かめる
+    if (remote && !(await askConfirm("記録していた端末が止まっているときに使います。まだ録音している端末があれば、録音は止まらず、会議も記録中に戻ります。その場合は、その端末で終了してください。", { title: "この会議を終了しますか？", ok: "終了する" }))) return;
+    await act(
       "end",
       async () => {
         await api.endMeeting(mid);
@@ -305,6 +308,12 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       },
       "会議を終了できませんでした",
     );
+  };
+  const endButton = (
+    <button type="button" className="btn btn-secondary btn-md end" onClick={() => void endMeeting()} disabled={busy === "end"}>
+      {busy === "end" ? "終了しています…" : "会議を終了"}
+    </button>
+  );
 
   const start = new Date(meeting.startedAt);
 
@@ -596,13 +605,14 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
           </details>
         </span>
         {remote ? (
-          <span className="badge badge-on remote-badge" title="録音と文字起こしは、記録している端末が続けています。ここでは、メモ・論点・AI に聞く・印が使えます">
-            ほかの端末で記録中
+          <span className="remote-end">
+            <span className="badge badge-on remote-badge" title="録音と文字起こしは、記録している端末が続けています。ここでは、メモ・論点・AI に聞く・印が使えます">
+              ほかの端末で記録中
+            </span>
+            {endButton}
           </span>
         ) : (
-          <button type="button" className="btn btn-secondary btn-md end" onClick={endMeeting} disabled={busy === "end"}>
-            {busy === "end" ? "終了しています…" : "会議を終了"}
-          </button>
+          endButton
         )}
       </header>
 

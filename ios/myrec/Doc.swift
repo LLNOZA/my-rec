@@ -203,6 +203,28 @@ struct MeetingDoc: Equatable {
         json["meeting"]["endedAt"] = .str(nowIso(at))
     }
 
+    /// この iPhone が録音していない会議を終える。開いたままの回があれば、録音していた端末が止まった会議とみなし、
+    /// 回を停止済みにして、最後の字幕の終わり（なければ開始時刻）を会議の終わりにする。なければ今
+    mutating func endFromElsewhere(now: Date = Date()) {
+        let last = json["utterances"].array.compactMap { $0["endMs"].int }.max() ?? 0
+        var abandoned = false
+        let runs: [JSON] = json["runs"].array.map { r in
+            guard !["stopped", "failed"].contains(r["status"].string ?? "stopped") else { return r }
+            abandoned = true
+            var r = r
+            r["status"] = .str("stopped")
+            r["stoppedMs"] = .num(Double(last))
+            r["tracks"] = .arr(r["tracks"].array.map { t in
+                var t = t
+                t["status"] = .str("stopped")
+                return t
+            })
+            return r
+        }
+        if abandoned { json["runs"] = .arr(runs) }
+        end(at: abandoned ? startedAt.addingTimeInterval(Double(last) / 1000) : now)
+    }
+
     mutating func updateRun(id: String, _ f: (inout JSON) -> Void) {
         var runs = json["runs"].array
         guard let i = runs.firstIndex(where: { $0["id"].string == id }) else { return }
