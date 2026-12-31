@@ -32,7 +32,7 @@ fn chunk(s: &mut Session, track: TrackKind, at: i64, ms: i64, value: i16) {
 }
 
 #[test]
-fn locale_is_frozen_and_prior_speech_is_excluded_until_a_pause() {
+fn locale_is_frozen_and_only_audio_before_begin_is_excluded() {
     let (_dir, mut s, q, sink) = setup();
     let mic = TrackKind::Mic;
     let browser = TrackKind::Browser;
@@ -56,12 +56,51 @@ fn locale_is_frozen_and_prior_speech_is_excluded_until_a_pause() {
         let last = sink.named("utterance").pop().unwrap();
         assert_eq!(last["sourceLocale"], row.asr_locale.as_ref().unwrap().as_str());
         assert_eq!(last["runId"], "r");
-        assert_eq!(last["captionEligible"] == true, other || row.start_ms >= t + 5400);
+        assert_eq!(last["captionEligible"] == true, other || row.start_ms >= t);
         let (_, _, data) = crate::live::to_live("utterance", &last).unwrap();
         for field in ["runId", "captionEligible", "sourceLocale"] {
             assert!(data.get(field).is_none());
         }
     }
+    s.stop();
+}
+
+// 切れ目なく話す相手でも、表示開始の直後から字幕に出す。
+#[test]
+fn continuous_speech_is_captioned_from_begin() {
+    let (_dir, mut s, q, sink) = setup();
+    s.cfg.t0_mono_ns -= 10_000_000_000; // 会議の開始から10秒後に表示を始める
+    let browser = TrackKind::Browser;
+    chunk(&mut s, browser, 9000, 600, 2000);
+    let since = s.caption_boundary(Some("ja-JP".into()));
+    // ヘルパーから遅れて届いた、開始をまたぐ音声から始まる。
+    let t = since - 100;
+    for i in 0..100 {
+        chunk(&mut s, browser, t + i * 100, 100, 2000);
+    }
+    chunk(&mut s, browser, t + 10_000, 450, 0);
+    let rows = q.db.claim_segments(EngineId::Mac, clock::wall_ms(), 10).unwrap();
+    assert_eq!(rows.len(), 4);
+    for (i, row) in rows.iter().enumerate() {
+        q.complete(row, "English speech", "test").unwrap();
+        let last = sink.named("utterance").pop().unwrap();
+        assert_eq!(last["captionEligible"] == true, i > 0, "{}..{}", row.start_ms - since, row.end_ms - since);
+    }
+    s.stop();
+}
+
+// 送信待ちだった、開始までに終わった発話は出さない。
+#[test]
+fn delayed_speech_ending_before_begin_is_excluded() {
+    let (_dir, mut s, q, sink) = setup();
+    s.cfg.t0_mono_ns -= 10_000_000_000;
+    let since = s.caption_boundary(Some("ja-JP".into()));
+    chunk(&mut s, TrackKind::Browser, since - 2000, 600, 2000);
+    chunk(&mut s, TrackKind::Browser, since - 1400, 420, 0);
+    let rows = q.db.claim_segments(EngineId::Mac, clock::wall_ms(), 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    q.complete(&rows[0], "old", "test").unwrap();
+    assert!(sink.named("utterance").pop().unwrap().get("captionEligible").is_none());
     s.stop();
 }
 
