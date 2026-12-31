@@ -5,34 +5,39 @@ import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
 
 const dist = process.env.MYREC_MAC_DIST;
+async function preview(browser, touch = false) {
+  const page = await browser.newPage({ locale: "ja-JP", timezoneId: "Asia/Tokyo", viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 860 }, isMobile: touch, hasTouch: touch });
+  const errors = [];
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", e => errors.push(e.message));
+  const origin = "https://preview.invalid";
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const path = resolve(dist, url.pathname === "/" ? "index.html" : url.pathname.slice(1));
+    assert.ok(path.startsWith(resolve(dist) + sep));
+    return route.fulfill({ path });
+  });
+  await page.addInitScript(() => localStorage.setItem("myrec.audioChecked", "1"));
+  const open = path => page.goto(origin + "/?notices=none&live=off#/" + path);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const nav = name => page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name, exact: true });
+  const resize = async (width, height = 820) => {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const fits = async selector => {
+    const overflow = await page.locator(selector).evaluateAll(els => els.filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 2).map(e => e.className));
+    assert.deepEqual(overflow, []);
+  };
+  return { page, errors, open, button, nav, resize, fits };
+}
+
 test("会議ノートの状態保持、カレンダー、会社・人、狭い画面での記録", { skip: !dist }, async () => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ locale: "ja-JP", timezoneId: "Asia/Tokyo", viewport: { width: 1280, height: 860 } });
-    const errors = [];
-    page.setDefaultTimeout(10000);
-    page.on("pageerror", e => errors.push(e.message));
-    const origin = "https://preview.invalid";
-    await page.route("**/*", route => {
-      const url = new URL(route.request().url());
-      if (url.origin !== origin) return route.abort();
-      const path = resolve(dist, url.pathname === "/" ? "index.html" : url.pathname.slice(1));
-      assert.ok(path.startsWith(resolve(dist) + sep));
-      return route.fulfill({ path });
-    });
-    await page.addInitScript(() => localStorage.setItem("myrec.audioChecked", "1"));
-    const open = path => page.goto(origin + "/?notices=none&live=off#/" + path);
-    const button = name => page.getByRole("button", { name, exact: true });
-    const nav = name => page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name, exact: true });
-    const resize = async width => {
-      await page.setViewportSize({ width, height: 820 });
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    };
-    const fits = async selector => {
-      const overflow = await page.locator(selector).evaluateAll(els => els.filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 2).map(e => e.className));
-      assert.deepEqual(overflow, []);
-    };
+    const { page, errors, open, button, nav, resize, fits } = await preview(browser);
     await open("");
     await page.locator(".meeting-note").waitFor();
     const modes = page.getByRole("group", { name: "ノートの表示" });
@@ -156,6 +161,94 @@ test("会議ノートの状態保持、カレンダー、会社・人、狭い�
       await resize(width);
       await fits(".app-bar, .nav, .live, .live-header, .live-actions");
     }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("スマホの会議ノートは縦でタブ、横で左右。回転しても議題・画像・字幕の編集を保持する", { skip: !dist }, async () => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const { page, errors, open, button, resize, fits } = await preview(browser, true);
+    await open("meeting/m-1127");
+    const modes = page.getByRole("group", { name: "ノートの表示" });
+    const selected = name => modes.getByRole("button", { name, exact: true, pressed: true }).waitFor();
+    const main = page.locator(".meeting-note .detail-main");
+    const caps = page.locator(".meeting-note .detail-tx-scroll");
+    const checkWidth = () => fits(".app-bar, .mh-actions, .meeting-note, .note-header, .note-modes, .detail-body, .detail-main, .detail-caps, .detail-tx-scroll, .tx-tools, .prep-fields, .prep-box .memo-ed, .prep-box .memo-scroll, .prep-file-list");
+    await selected("まとめ・メモ");
+    assert.deepEqual(await modes.getByRole("button").allTextContents(), ["まとめ・メモ", "字幕"]);
+    assert.equal(await caps.isVisible(), false);
+    const prep = main.locator(".prep-box");
+    await prep.locator("summary").tap();
+    const topic = prep.getByRole("textbox", { name: "議題", exact: true });
+    const background = prep.getByRole("textbox", { name: "前提条件", exact: true });
+    await background.fill("縦向きで書いた前提");
+    await topic.fill("画像を確認する");
+    const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+    const chooser = page.waitForEvent("filechooser");
+    await button("議題に画像を挿入").tap();
+    await (await chooser).setFiles({ name: "説明用の画面.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    const image = topic.locator(".prep-image-thumb");
+    await image.waitFor();
+    await checkWidth();
+    await button("字幕").tap();
+    await selected("字幕");
+
+    for (const [width, height] of [[844, 390], [667, 375], [568, 320]]) {
+      await resize(width, height);
+      await selected("横並び");
+      assert.deepEqual(await modes.getByRole("button").allTextContents(), ["横並び", "まとめ・メモ", "字幕"]);
+      assert.equal(await page.locator("#mh-history").isVisible(), false);
+      const left = await main.boundingBox();
+      const right = await caps.boundingBox();
+      assert.ok(left.x + left.width <= right.x && left.height >= 130 && right.height >= 130, JSON.stringify({ left, right }));
+      await checkWidth();
+      await main.evaluate(el => { el.scrollTop = 40; });
+      await caps.evaluate(el => { el.scrollTop = 72; });
+      assert.equal(await main.evaluate(el => el.scrollTop), 40);
+      assert.equal(await caps.evaluate(el => el.scrollTop), 72);
+    }
+
+    await caps.evaluate(el => { el.scrollTop = 0; });
+    await button("字幕の操作").tap();
+    await caps.locator(".cap-strip").waitFor();
+    await button("字幕の操作").tap();
+    await caps.locator(".tx-edit-btn").first().tap();
+    const draft = caps.getByRole("textbox", { name: "発言の本文" });
+    await draft.fill("横向きで編集中の字幕");
+    await background.fill("前提も横向きで変更");
+    await image.scrollIntoViewIfNeeded();
+    await image.tap();
+    assert.equal(await page.locator(".prep-image-preview[open]").count(), 0);
+    await button("画像を拡大").tap();
+    await page.locator(".prep-image-preview[open] button").tap();
+    await checkWidth();
+    await resize(390, 844);
+    await selected("字幕");
+    assert.equal(await draft.inputValue(), "横向きで編集中の字幕");
+    await button("まとめ・メモ").tap();
+    await selected("まとめ・メモ");
+    assert.equal(await background.textContent(), "前提も横向きで変更");
+    assert.ok(await image.isVisible());
+    await resize(844, 390);
+    await selected("横並び");
+    await button("字幕").tap();
+    await resize(390, 844);
+    await selected("まとめ・メモ");
+    await resize(844, 390);
+    await selected("字幕");
+    assert.equal(await main.isVisible(), false);
+    await button("横並び").tap();
+    assert.ok(await image.isVisible());
+    assert.equal(await draft.inputValue(), "横向きで編集中の字幕");
+    await button("一覧を表示").tap();
+    await page.locator("#mh-history").waitFor();
+    await button("一覧を閉じる").tap();
+    assert.equal(await draft.inputValue(), "横向きで編集中の字幕");
+    await checkWidth();
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -16,6 +16,8 @@ final class FlowTests: XCTestCase {
     func testLoginListDetailBotAndRecording() throws {
         let env = ProcessInfo.processInfo.environment
         guard let server = env["MYREC_SERVER"], let password = env["MYREC_PASSWORD"] else { throw XCTSkip("MYREC_SERVER がありません") }
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ja)"]
         app.launchEnvironment["MYREC_TAB"] = "home"  // 17.49 はじめはカレンダーなので、会議の一覧から始める
@@ -38,21 +40,50 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(seeded.waitForExistence(timeout: 15), "同期した会議が一覧に出る")
         shot(app, "2-home")
 
-        // 詳細と手直し
+        // 縦はまとめ・メモから開始し、字幕に切り替える。
         seeded.tap()
-        let line = app.staticTexts["はい。iPhone アプリの土台ができました。"]
+        let tabs = app.segmentedControls.buttons
+        let notes = tabs["まとめ・メモ"]
+        let captions = tabs["字幕"]
+        let split = tabs["横並び"]
+        let title = app.staticTexts["meeting-detail-title"]
+        let line = app.buttons["meeting-caption-seed-weekly-u1"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertTrue(notes.isSelected)
+        XCTAssertFalse(split.exists)
         XCTAssertTrue(app.buttons["要約を作る"].waitForExistence(timeout: 5))
-        for _ in 0..<5 where !(line.exists && line.isHittable) { app.swipeUp(velocity: .slow) }  // 字幕は宿題・メモの下
+        XCTAssertFalse(line.exists && line.isHittable)
+        captions.tap()
         XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.isHittable)
+        XCTAssertFalse(title.exists && title.isHittable)
         shot(app, "3-detail")
+
+        // 横向きの初期表示は先頭の「横並び」。左右が同時に操作できる。
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(split.waitForExistence(timeout: 5))
+        XCTAssertTrue(split.isSelected)
+        XCTAssertLessThan(split.frame.midX, notes.frame.midX)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.isHittable && line.isHittable)
+        XCTAssertLessThan(title.frame.midX, app.frame.midX)
+        XCTAssertGreaterThan(line.frame.midX, app.frame.midX)
+        shot(app, "3a-side-by-side")
+
+        // 字幕を直している間に縦へ戻しても、下書きと縦で選んだタブを保つ。
         line.tap()
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.typeText("（直した）")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue((editor.value as? String ?? "").contains("（直した）"))
         app.buttons["保存"].tap()
-        XCTAssertTrue(app.staticTexts["手直し済み"].waitForExistence(timeout: 5))
+        XCTAssertTrue(captions.waitForExistence(timeout: 5))
+        XCTAssertTrue(captions.isSelected)
+        XCTAssertTrue(line.label.contains("手直し済み") && line.label.contains("（直した）"))
         // 要約（サーバーは OPENAI_MOCK=1 で動かしておく）
-        for _ in 0..<5 where !(app.buttons["要約を作る"].exists && app.buttons["要約を作る"].isHittable) { app.swipeDown(velocity: .slow) }
+        notes.tap()
+        XCTAssertTrue(app.buttons["要約を作る"].waitForExistence(timeout: 5))
         app.buttons["要約を作る"].tap()
         XCTAssertTrue(app.staticTexts["決まったこと"].waitForExistence(timeout: 15), "要約が出る")
         XCTAssertTrue(app.buttons["要約を作り直す"].exists)

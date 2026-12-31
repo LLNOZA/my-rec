@@ -3,7 +3,90 @@ import Foundation
 // Mac アプリ・ブラウザ版と同じ機能を iPhone でも使う（CONTRACTS.md 17.6・17.12・17.14・17.15・17.17・17.18）。
 // どれもサーバーの窓口を呼ぶだけで、AI（Claude）と Google への通信はサーバーが受け持つ。
 
-/// AI に渡すメモ：前提・議題と自分用のメモ（Mac の ai_notes と同じ形）
+/// 本文には署名つき URL やファイル名を含めず、資料 ID で参照する。
+func validPrepFileID(_ id: String) -> Bool {
+    id.range(of: #"\A[A-Za-z0-9_-]{8,40}\z"#, options: .regularExpression) != nil
+}
+
+func stripPrepImages(_ text: String, fileId: String? = nil) -> String {
+    guard text.contains("![画像]") else { return text }
+    if let fileId {
+        guard validPrepFileID(fileId) else { return text }
+        return text.replacingOccurrences(of: "![画像](myrec-prep:\(fileId))", with: "")
+    }
+    return text.replacingOccurrences(of: #"!\[画像\]\(myrec-prep:[A-Za-z0-9_-]{8,40}\)"#, with: "", options: .regularExpression)
+}
+
+/// 画像しかないリスト項目や見出しを議題に数えない。太字、負の金額などは残す。
+func prepTextLines(_ text: String) -> [String] {
+    stripPrepImages(text).split(separator: "\n").compactMap { raw in
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty,
+              line.range(of: #"^(?:#{1,6}|[・•*+\s-]+|\d+[.)]|[-*+] \[[ xX]\]|>+)$"#, options: .regularExpression) == nil else { return nil }
+        return line
+    }
+}
+
+/// 拡張子や写真ライブラリの名前に左右されず、Web と同じ形式でアップロードする。
+func prepImageName(_ name: String, data: Data) throws -> String {
+    guard data.count <= 20 * 1024 * 1024 else { throw AppError(message: "画像は1枚20MBまでです") }
+    let ext: String
+    if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { ext = "png" }
+    else if data.starts(with: [255, 216, 255]) { ext = "jpg" }
+    else if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { ext = "gif" }
+    else if data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8) { ext = "webp" }
+    else { throw AppError(message: "PNG・JPEG・GIF・WebP の画像を選んでください") }
+    var stem = ((name as NSString).lastPathComponent as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+    // サーバーのファイル名上限は拡張子を含めて UTF-16 で120文字。
+    stem = String(stem.prefix(115))
+    while stem.utf16.count > 115 { stem.removeLast() }
+    return (stem.isEmpty ? "画像" : stem) + "." + ext
+}
+
+func prepResourceURL(base: URL, path: String, userId: String, fileId: String) throws -> URL {
+    let pieces = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let parts = pieces[0].components(separatedBy: "/")
+    guard validPrepFileID(fileId), pieces.count == 2, !pieces[1].isEmpty,
+          parts.count == 6, parts.prefix(4) == ["", "v1", "files", "preps"], parts[5] == fileId,
+          parts[4].range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil,
+          userId.isEmpty || userId == parts[4],
+          let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path),
+          url.host == base.host, url.scheme == base.scheme, url.fragment == nil else {
+        throw AppError(message: "資料を開けませんでした")
+    }
+    return url
+}
+
+/// 画面で編集中の本文と資料を、新規会議の prep にそのまま写す。
+func meetingPrep(agenda: String, premises: String, files: [JSON]) -> JSON? {
+    guard !agenda.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+          !premises.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return nil }
+    return .obj(["agenda": .str(agenda), "premises": .str(premises), "files": .arr(files)])
+}
+
+extension MeetingDoc {
+    /// 画像の転送中に別の欄や資料が編集されている場合も、最新の文書の変更箇所だけを更新する。
+    mutating func updatePrep(agenda: String? = nil, premises: String? = nil, adding file: JSON? = nil, removing fileId: String? = nil) {
+        var prep = json["prep"]
+        var a = agenda ?? prep["agenda"].string ?? ""
+        var p = premises ?? prep["premises"].string ?? ""
+        var files = prep["files"].array
+        if var file, let id = file["id"].string, !files.contains(where: { $0["id"].string == id }) {
+            file["meetingUpload"] = .bool(true)
+            files.append(file)
+        }
+        if let fileId {
+            files.removeAll { $0["id"].string == fileId }
+            a = stripPrepImages(a, fileId: fileId)
+            p = stripPrepImages(p, fileId: fileId)
+        }
+        prep["agenda"] = .str(a)
+        prep["premises"] = .str(p)
+        prep["files"] = .arr(files)
+        json["prep"] = prep
+    }
+}
+
 /// 17.37 会議の資料のうち「AI に渡す」もの（サーバーが置き場から読んで AI に添える）
 func aiPrepFiles(_ doc: JSON) -> JSON {
     .arr(doc["prep"]["files"].array.filter { $0["ai"].bool != false && $0["id"].string != nil }.map { .obj(["id": $0["id"], "name": $0["name"]]) })
@@ -11,11 +94,12 @@ func aiPrepFiles(_ doc: JSON) -> JSON {
 
 func aiNotes(_ doc: JSON) -> JSON {
     func t(_ v: JSON) -> String { (v.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-    let agenda = t(doc["prep"]["agenda"]), premises = t(doc["prep"]["premises"]), notes = t(doc["notes"])
+    let agenda = prepTextLines(t(doc["prep"]["agenda"]))
+    let premises = stripPrepImages(t(doc["prep"]["premises"])).trimmingCharacters(in: .whitespacesAndNewlines)
+    let notes = t(doc["notes"])
     var parts: [String] = []
     if !agenda.isEmpty {
-        let items = agenda.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            .map { "- " + $0.trimmingCharacters(in: CharacterSet(charactersIn: "-・* ")) }
+        let items = agenda.map { "- " + $0.replacingOccurrences(of: #"^(?:・|[-*] )\s*"#, with: "", options: .regularExpression) }
         parts.append("【この会議の議題（会議の前に利用者が決めたもの。論点の出発点にする。まだ話していなければ「未着手」として扱う）】\n" + items.joined(separator: "\n"))
     }
     if !premises.isEmpty { parts.append("【前提条件（利用者が myrec に伝えた背景・決まっていること・制約。字幕には出てこないことがある。整理と判断の前提にする）】\n" + premises) }
@@ -170,9 +254,25 @@ extension AppModel {
 
     // ---------------------------------------------------------------- 前提・議題（17.15）
 
-    func setPrep(_ id: String, agenda: String, premises: String) {
-        // 17.37 資料の一覧（files）は残す
-        mutate(id, pushAfter: 1.5) { m in m.json["prep"] = .obj(["agenda": .str(agenda), "premises": .str(premises), "files": m.json["prep"]["files"].isNull ? .arr([]) : m.json["prep"]["files"]]) }
+    func setPrep(_ id: String, agenda: String? = nil, premises: String? = nil) {
+        mutate(id, pushAfter: 1.5) { $0.updatePrep(agenda: agenda, premises: premises) }
+    }
+
+    func addMeetingPrepFile(_ id: String, name: String, data: Data, image: Bool) async throws -> JSON {
+        let key = "m:\(id)"
+        let file = try await addEventPrepFile(key: key, name: name, data: data, image: image)
+        guard doc(id) != nil else { throw AppError(message: "会議が見つかりません") }
+        mutate(id, pushAfter: 0.3) { $0.updatePrep(adding: file) }
+        return file
+    }
+
+    func removeMeetingPrepFile(_ id: String, fileId: String) async throws {
+        let file = doc(id)?.json["prep"]["files"].array.first { $0["id"].string == fileId }
+        // 会議に直接付けたものだけ、この会議の置き場から外す。予定から写した資料は予定側に残す。
+        if file?["meetingUpload"].bool == true {
+            _ = try await removeEventPrepFile(key: "m:\(id)", fileId: fileId)
+        }
+        mutate(id, pushAfter: 0.3) { $0.updatePrep(removing: fileId) }
     }
 
     /// 17.37 会議の資料の「AI に渡す」を切り替える
@@ -201,32 +301,54 @@ extension AppModel {
 
     func saveEventPrep(key: String, agenda: String, premises: String, start: String) async throws -> JSON {
         guard let api else { throw AppError(message: "ログインしてください") }
+        guard agenda.utf16.count <= 8000, premises.utf16.count <= 8000 else { throw AppError(message: "各欄を8,000文字以内にしてください") }
         return try await api.send("PUT", "/v1/event-prep?\(prepQuery([key]))", json: .obj(["agenda": .str(agenda), "premises": .str(premises), "start": .str(start)]))
     }
 
-    func addEventPrepFile(key: String, name: String, data: Data) async throws -> [JSON] {
+    func addEventPrepFile(key: String, name: String, data: Data, image: Bool = false) async throws -> JSON {
         guard let api else { throw AppError(message: "ログインしてください") }
-        let n = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
-        let r = try await api.send("POST", "/v1/event-prep/files?\(prepQuery([key]))&name=\(n)", data: data, contentType: "application/octet-stream", timeout: 180)
-        return r["prep"]["files"].array
+        let filename = image ? try prepImageName(name, data: data) : name
+        let n = filename.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+        let path = "/v1/event-prep/files?\(prepQuery([key]))&name=\(n)" + (image ? "&ai=false" : "")
+        let result = try await api.send("POST", path, data: data, contentType: "application/octet-stream", timeout: 180)
+        var file = result["file"]
+        guard self.api?.token == api.token, let id = file["id"].string, validPrepFileID(id) else {
+            throw AppError(message: "追加した資料を確認できませんでした")
+        }
+        // 古いサーバーでも AI に渡さない設定を確認してから本文に入れる。
+        if image && file["ai"].bool != false {
+            let files = try await setEventPrepFileAi(key: key, fileId: id, ai: false)
+            guard let updated = files.first(where: { $0["id"].string == id }), updated["ai"].bool == false else {
+                throw AppError(message: "資料の「AI に渡す」を確認してください")
+            }
+            file = updated
+        }
+        return file
     }
 
     func setEventPrepFileAi(key: String, fileId: String, ai: Bool) async throws -> [JSON] {
         guard let api else { throw AppError(message: "ログインしてください") }
-        return try await api.send("PATCH", "/v1/event-prep/files/\(fileId)?\(prepQuery([key]))", json: .obj(["ai": .bool(ai)]))["files"].array
+        guard validPrepFileID(fileId) else { throw AppError(message: "資料 ID が正しくありません") }
+        let result = try await api.send("PATCH", "/v1/event-prep/files/\(fileId)?\(prepQuery([key]))", json: .obj(["ai": .bool(ai)]))
+        guard self.api?.token == api.token else { throw CancellationError() }
+        return result["files"].array
     }
 
     func removeEventPrepFile(key: String, fileId: String) async throws -> [JSON] {
         guard let api else { throw AppError(message: "ログインしてください") }
-        return try await api.send("DELETE", "/v1/event-prep/files/\(fileId)?\(prepQuery([key]))")["files"].array
+        guard validPrepFileID(fileId) else { throw AppError(message: "資料 ID が正しくありません") }
+        let result = try await api.send("DELETE", "/v1/event-prep/files/\(fileId)?\(prepQuery([key]))")
+        guard self.api?.token == api.token else { throw CancellationError() }
+        return result["files"].array
     }
 
     /// 17.37 資料を開く URL（期限つき）
     func prepFileURL(_ fileId: String) async throws -> URL {
         guard let api else { throw AppError(message: "ログインしてください") }
+        guard validPrepFileID(fileId) else { throw AppError(message: "資料 ID が正しくありません") }
         let r = try await api.send("POST", "/v1/prep-files/\(fileId)/url")
-        guard let path = r["url"].string, let u = URL(string: serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path) else { throw AppError(message: "資料を開けませんでした") }
-        return u
+        guard self.api?.token == api.token, let path = r["url"].string else { throw AppError(message: "資料を開けませんでした") }
+        return try prepResourceURL(base: api.base, path: path, userId: userId, fileId: fileId)
     }
 
     // ---------------------------------------------------------------- 聞き間違いを AI で直す（17.14）
@@ -342,10 +464,12 @@ extension AppModel {
         return ms[i]
     }
 
-    /// 予定から始めるとき会議に入れるもの：予定との結び付け・参加者
-    func eventExtra(_ e: GEvent) -> [String: JSON] {
+    /// 予定から始める会議には参加者、予定との結び付け、準備済みの議題・前提条件・資料を写す。
+    func eventExtra(_ e: GEvent, prep: JSON? = nil) -> [String: JSON] {
         let people = e.attendees.filter { !$0.isSelf }.map { JSON.obj(["name": .str($0.name.isEmpty ? ($0.email ?? "") : $0.name), "email": .from($0.email)]) }
-        return ["calendarEvent": e.link, "participants": .arr(people)]
+        var extra: [String: JSON] = ["calendarEvent": e.link, "participants": .arr(people)]
+        if let prep { extra["prep"] = prep }
+        return extra
     }
 }
 

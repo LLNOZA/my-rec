@@ -4,7 +4,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tip
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { PrepFile } from "../types";
-import { errorMessage } from "../api";
+import { errorMessage } from "../editorUtils";
 import { toast } from "./Toast";
 
 export interface PrepImages {

@@ -29,6 +29,9 @@ import "./meeting-detail.css";
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
 const NOTE_DATE = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric", weekday: "short" });
+// 幅だけで小さなPCウィンドウまで横並びにしない。履歴の折りたたみにも同じ判定を使う。
+export const LANDSCAPE_PHONE = "(pointer: coarse) and (orientation: landscape) and (max-height: 540px)";
+type NoteView = "main" | "caps" | "split";
 
 /** 録音の再生。src があれば <audio>、なければ（ダミー）時計だけで再生を真似る */
 /** companion：一緒に鳴らす 2 つ目の音（この Mac で録った「自分」と「ブラウザ音声」を重ねる） */
@@ -429,16 +432,22 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   // 履歴の開閉やモーダルによって変わる、会議詳細そのものの幅で判断する。
   const dockRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState<"compact" | "regular" | "wide">("regular");
-  const canSplit = layout === "wide";
+  const [layout, setLayout] = useState<"compact" | "regular" | "wide" | "landscape">("regular");
+  const canSplit = layout === "wide" || layout === "landscape";
   useEffect(() => {
     const el = dockRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(([{ contentRect: { width } }]) => setLayout(width >= 860 ? "wide" : width < 540 ? "compact" : "regular"));
+    const phone = window.matchMedia(LANDSCAPE_PHONE);
+    const ro = new ResizeObserver(([{ contentRect: { width } }]) => setLayout(phone.matches ? "landscape" : width >= 860 ? "wide" : width < 540 ? "compact" : "regular"));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const [view, setView] = useState<"main" | "caps" | "split">("split");
+  // スマホは向きごとに直近の表示を保つ。PC の幅変更は同じ選択を使う。
+  const normalView = useState<NoteView>("split");
+  const landscapeView = useState<NoteView>("split");
+  const [view, setView] = layout === "landscape" ? landscapeView : normalView;
+  const [captionTools, setCaptionTools] = useState(false);
+  const compactCaptions = layout === "landscape" || (layout === "compact" && window.matchMedia("(pointer: coarse)").matches);
   const split = canSplit && view === "split";
   const splitRef = useRef(split);
   splitRef.current = split;
@@ -725,6 +734,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
       ? `文字起こしのときに録った音声です${sideTrack ? "（自分とブラウザ音声を重ねて再生）" : mainTrack?.kind === "mic" ? "（自分のマイクだけ）" : "（ブラウザ音声だけ）"}。`
       : `録音は ${bot.recordingStartedAt ? hm(bot.recordingStartedAt) : "—"} から（ボットが録音を始めた時点）。`;
 
+  const captureStrip = <CaptureStrip meetingId={mid} items={captures} start={start} onGo={() => setFollowPaused(true)} />;
   return (
     <div ref={dockRef} className={`detail-dock meeting-note${split ? " is-split" : ""}`} data-layout={layout}>
       <header className="note-header">
@@ -862,7 +872,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
           </div>
           <div className="note-actions">
             <button ref={askBtn} type="button" className="mm-btn mm-ghost mm-sm" aria-expanded={askOpen} onClick={() => setAskOpen((o) => !o)}>
-              <Icon name="sparkles" />AI に聞く
+              <Icon name="sparkles" /><span>AI に聞く</span>
             </button>
             <div ref={exportRef} style={{ position: "relative" }}>
               <button
@@ -877,7 +887,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
                 }}
                 disabled={visibleCount === 0}
               >
-                <Icon name="download" />書き出す
+                <Icon name="download" /><span>書き出す</span>
               </button>
               {exportOpen && (
                 <Pop className="menu" role="group" aria-label="書き出す形式" style={{ minWidth: "min(300px, 100vw - 16px)" }}>
@@ -955,7 +965,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             <video ref={setVideoEl} src={remoteUrl!} controls playsInline preload="metadata" aria-label="録画" />
           </div>
         )}
-        <CaptureStrip meetingId={mid} items={captures} start={start} onGo={() => setFollowPaused(true)} />
+        {!compactCaptions && captureStrip}
         <div className="detail-tx-scroll" ref={sideRef}>
       <section aria-labelledby="tx-h" className="detail-tx">
         <div className="tx-head">
@@ -997,6 +1007,11 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
                 </>
               )}
             </div>
+            {compactCaptions && (
+              <button type="button" className="btn btn-sm tx-more" aria-label="字幕の操作" aria-expanded={captionTools} onClick={() => setCaptionTools(v => !v)}>
+                <Icon name="more-horizontal" />
+              </button>
+            )}
             <button type="button" className="btn btn-sm" aria-expanded={replacing} onClick={() => setReplacing((v) => !v)}>
               置換
             </button>
@@ -1038,6 +1053,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             )}
           </div>
         </div>
+        {compactCaptions && captionTools && captureStrip}
         {replacing && (
           <form
             className="card tx-replace"

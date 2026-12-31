@@ -255,6 +255,84 @@ final class DocWriterTests: XCTestCase {
 }
 
 final class FeatureTests: XCTestCase {
+    func testPrepImagesDoNotBecomeAgendaItemsOrAiText() {
+        let ref = "![画像](myrec-prep:image_01)"
+        let agenda = "・**見積もり**\n\(ref)\n- [ ] \(ref)\n## \(ref)\n金額\(ref)は-10万円"
+        let files: [JSON] = [
+            .obj(["id": .str("image_01"), "name": .str("社内.png"), "ai": .bool(false)]),
+            .obj(["id": .str("public_1"), "name": .str("見積.pdf"), "ai": .bool(true)])
+        ]
+        let doc: JSON = .obj(["prep": .obj(["agenda": .str(agenda), "premises": .str("詳細\n\(ref)"), "files": .arr(files)])])
+        XCTAssertEqual(prepTextLines(agenda), ["・**見積もり**", "金額は-10万円"])
+        let notes = aiNotes(doc).string ?? ""
+        XCTAssertTrue(notes.contains("- **見積もり**\n- 金額は-10万円"))
+        XCTAssertTrue(notes.contains("詳細"))
+        XCTAssertFalse(notes.contains("myrec-prep"))
+        XCTAssertFalse(notes.contains("社内.png"))
+        XCTAssertEqual(aiPrepFiles(doc).array.map { $0["id"].string }, ["public_1"])
+        XCTAssertEqual(aiNotes(.obj(["prep": .obj(["agenda": .str(ref), "premises": .str(ref)])])), .null)
+        XCTAssertEqual(stripPrepImages("![画像](https://example.test/image)"), "![画像](https://example.test/image)")
+    }
+
+    func testMeetingPrepKeepsNewTextAndRemovesOnlyTheSelectedFile() throws {
+        let initial: JSON = .obj(["id": .str("image_01"), "ai": .bool(false)])
+        let uploaded: JSON = .obj(["id": .str("image_02"), "ai": .bool(false)])
+        let first = "![画像](myrec-prep:image_01)", second = "![画像](myrec-prep:image_02)"
+        var m = MeetingDoc.new(id: "M", title: "会議", meetingUrl: nil, startedAt: Date())
+        XCTAssertNil(meetingPrep(agenda: "  ", premises: "", files: []))
+        let event = try XCTUnwrap(meetingPrep(agenda: "当初\(first)", premises: "", files: [initial]))
+        m.json["prep"] = event
+        m.json["prep"]["extra"] = .str("残す")
+        m.updatePrep(premises: "転送中に入力\(first)")
+        m.updatePrep(adding: uploaded)
+        m.updatePrep(agenda: "見積もり\(first)\(second)")
+        XCTAssertEqual(m.json["prep"]["files"].array.last?["meetingUpload"].bool, true)
+        XCTAssertEqual(m.json["prep"]["premises"].string, "転送中に入力\(first)")
+        m.updatePrep(removing: "image_01")
+        XCTAssertEqual(m.json["prep"]["agenda"].string, "見積もり\(second)")
+        XCTAssertEqual(m.json["prep"]["premises"].string, "転送中に入力")
+        XCTAssertEqual(m.json["prep"]["files"].array.count, 1)
+        XCTAssertEqual(m.json["prep"]["extra"].string, "残す")
+        XCTAssertEqual(event["files"].array, [initial])
+        XCTAssertEqual(event["agenda"].string, "当初\(first)")
+    }
+
+    func testInlineImageNamesAndSignedPath() throws {
+        let name = try prepImageName("撮影.heic", data: Data([255, 216, 255]))
+        XCTAssertEqual(name, "撮影.jpg")
+        XCTAssertEqual(try prepImageName("資料", data: Data("GIF89a".utf8)), "資料.gif")
+        XCTAssertEqual(try prepImageName("写真", data: Data("RIFF1234WEBP".utf8)), "写真.webp")
+        let png = try prepImageName(String(repeating: "😀", count: 100), data: Data([137, 80, 78, 71, 13, 10, 26, 10]))
+        XCTAssertTrue(png.hasSuffix(".png"))
+        XCTAssertLessThanOrEqual(png.utf16.count, 120)
+        XCTAssertThrowsError(try prepImageName("画像.png", data: Data("文書".utf8)))
+        for id in ["../a_bcdef", "short", "abcdefg\n", String(repeating: "a", count: 41)] { XCTAssertFalse(validPrepFileID(id)) }
+        let base = try XCTUnwrap(URL(string: "https://example.test"))
+        let path = "/v1/files/preps/user_1/IMAGE-01?test=1"
+        let url = try prepResourceURL(base: base, path: path, userId: "user_1", fileId: "IMAGE-01")
+        XCTAssertEqual(url.host, base.host)
+        XCTAssertThrowsError(try prepResourceURL(base: base, path: path, userId: "other", fileId: "IMAGE-01"))
+        XCTAssertThrowsError(try prepResourceURL(base: base, path: path, userId: "user_1", fileId: "IMAGE-02"))
+        XCTAssertThrowsError(try prepResourceURL(base: base, path: "//outside.test" + path, userId: "user_1", fileId: "IMAGE-01"))
+    }
+
+    @MainActor
+    func testPrepWritesFinishInOrderBeforeReopening() async {
+        var order: [String] = []
+        let key = UUID().uuidString
+        PrepWrites.enqueue(key) {
+            try await Task.sleep(for: .milliseconds(10))
+            order.append("本文")
+        }
+        PrepWrites.enqueue(key) {
+            order.append("画像")
+            throw AppError(message: "試験")
+        }
+        PrepWrites.enqueue(key) { order.append("追記") }
+        await PrepWrites.wait(for: [key])
+        XCTAssertEqual(order, ["本文", "画像", "追記"])
+    }
+
     func testAiNotesCombinesPrepAndNotes() {
         let doc: JSON = .obj(["prep": .obj(["agenda": .str("見積もり\n・導入時期"), "premises": .str("予算は300万円")]), "notes": .str("自分用")])
         let n = aiNotes(doc).string ?? ""
@@ -463,5 +541,112 @@ final class SpeedTests: XCTestCase {
         XCTAssertEqual(locationURL("Zoom（https://example.zoom.us/j/1?pwd=a）")?.absoluteString, "https://example.zoom.us/j/1?pwd=a")
         XCTAssertEqual(locationURL("javascript:alert(1)")?.host, "www.google.com")
         XCTAssertNil(locationURL("  "))
+    }
+}
+
+import SwiftUI
+import UIKit
+import WebKit
+
+extension CoreTests {
+    /// 同梱したエディタの入力欄から実際の Coordinator を通し、保存した本文と画像を開き直す。
+    @MainActor
+    func testBundledPrepEditorRoundTrip() async throws {
+        _ = try XCTUnwrap(Bundle.main.url(forResource: "PrepEditor", withExtension: "html"))
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let source = try XCTUnwrap(URL(string: "data:image/png;base64," + png.base64EncodedString()))
+        let imageID = "test_img_01"
+        let reference = "![画像](myrec-prep:\(imageID))"
+        let file: JSON = .obj(["id": .str(imageID), "name": .str("test.png"), "type": .str("image/png")])
+        final class Draft {
+            var text = "検討"
+            var uploads = 0
+            var sources: [String] = []
+        }
+        let draft = Draft()
+        let text = Binding<String>(get: { draft.text }, set: { draft.text = $0 })
+        func field(_ files: [JSON]) -> PrepRichEditor {
+            PrepRichEditor(text: text, label: "議題", files: files, maxLength: 8000, addImage: { name, bytes in
+                XCTAssertEqual(name, "test.png")
+                XCTAssertEqual(bytes, png)
+                draft.uploads += 1
+                return file
+            }, imageURL: { id in
+                XCTAssertEqual(id, imageID)
+                draft.sources.append(id)
+                return source
+            })
+        }
+
+        let coordinator = field([]).makeCoordinator()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addScriptMessageHandler(coordinator, contentWorld: .page, name: "prep")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 360, height: 248), configuration: config)
+        web.navigationDelegate = coordinator
+        defer { PrepRichEditor.dismantleUIView(web, coordinator: coordinator) }
+
+        // WebKit は別プロセスで描画する。固定の待ち時間を置かず、条件が整ったら次へ進む。
+        func waitFor(_ step: String, until ready: () async throws -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+            repeat {
+                if try await ready() { return }
+                try await Task.sleep(for: .milliseconds(40))
+            } while ContinuousClock.now < deadline
+            throw NSError(domain: "PrepEditor", code: 1, userInfo: [NSLocalizedDescriptionKey: step + "が完了しませんでした"])
+        }
+        coordinator.load(web)
+        try await waitFor("初期本文の表示") {
+            guard !web.isLoading, web.url?.absoluteString == "about:blank" else { return false }
+            return try await web.evaluateJavaScript("""
+                document.querySelector('[role="textbox"][aria-label="議題"] p')?.textContent === '検討'
+                """) as? Bool == true
+        }
+        _ = try await web.evaluateJavaScript("""
+            const line = document.querySelector('[role="textbox"] p');
+            line.firstChild.appendData('事項');
+            line.textContent;
+            """)
+        try await waitFor("本文の保存") { draft.text == "検討事項" }
+
+        _ = try await web.callAsyncJavaScript("""
+            const data = new DataTransfer();
+            const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+            data.items.add(new File([bytes], 'test.png', {type:'image/png'}));
+            const input = document.querySelector('input[type=file]');
+            input.files = data.files;
+            return input.dispatchEvent(new Event('change', {bubbles:true}));
+            """, arguments: ["encoded": png.base64EncodedString()], in: nil, in: .page)
+        try await waitFor("画像参照の保存") { draft.text.contains(reference) }
+        let saved = draft.text
+        XCTAssertEqual(saved.replacingOccurrences(of: reference, with: ""), "検討事項")
+        XCTAssertEqual(saved.components(separatedBy: reference).count, 2)
+
+        // SwiftUI が資料一覧の変更を通知したときと同じ経路で反映する。
+        coordinator.field = field([file])
+        coordinator.update(web)
+        func imageVisible() async throws -> Bool {
+            try await web.evaluateJavaScript("""
+                (() => {
+                    const body = document.querySelector('[role="textbox"]');
+                    const img = body?.querySelector('[data-prep-image="test_img_01"] img');
+                    return !!img && img.complete && img.naturalWidth > 0 && img.alt === 'test.png'
+                        && body.textContent.includes('検討事項') && !body.textContent.includes('myrec-prep:');
+                })()
+                """) as? Bool == true
+        }
+        try await waitFor("挿入した画像の表示", until: imageVisible)
+        XCTAssertEqual(draft.sources, [imageID])
+        coordinator.load(web)
+        try await waitFor("保存した本文と画像の再表示") {
+            guard draft.sources.count >= 2, !web.isLoading else { return false }
+            return try await imageVisible()
+        }
+        XCTAssertEqual(draft.text, saved)
+        XCTAssertEqual(draft.sources, [imageID, imageID])
+        XCTAssertEqual(draft.uploads, 1)
     }
 }

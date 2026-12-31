@@ -76,6 +76,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.13"
+      - name: Install editor dependencies
+        run: npm ci --prefix app/ui
       - name: Start a local server (mock AI, bot and transcription)
         working-directory: server
         env:

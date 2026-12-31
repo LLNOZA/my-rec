@@ -1,0 +1,9 @@
+html,body,#root { height: 100%; margin: 0; overflow: hidden; background: transparent; }
+#root { display: flex; flex-direction: column; }
+#root .memo-ed { min-height: 0; }
+#root .memo-body { font-size: 16px; padding: 10px 12px 18px; -webkit-user-select: text; user-select: text; }
+#root .memo-body > :first-child { padding-inline-end: 68px; }
+#root .memo-body > :first-child:has(.prep-image) { padding-top: 30px; padding-inline-end: 0; }
+#root .prep-format-toggle { background: var(--mm-surface); }
+#root .toast { white-space: normal; max-width: 96vw; bottom: 4px; font-size: 13px; }
+#root progress { width: 100%; height: 3px; position: absolute; bottom: 0; }

@@ -1,4 +1,5 @@
 // 画面 ⇄ コア（CONTRACTS.md 3）。Tauri の中では invoke / listen、外ではダミー実装を使う。
+import { errorMessage } from "./editorUtils";
 import type { AskAllAnswer, StorageStatus, BookingLink, BookingSettings, DirCompany, DirEventLinks, DirEventRef, DirLogEntry, DirMeetingHead, DirMeetingLinks, DirOverview, DirPerson, CallPrompt, EventPrepData, GoogleAccount, MacCalendar, MacEvent, MeetingPrep, PrepFile, RepeatScope, SendUpdates,
   BotSession,
   CalendarItem,
@@ -398,15 +399,7 @@ export function audioSrc(path: string | null): string | null {
   return backend ? backend.audioSrc(path) : null;
 }
 
-export function errorMessage(e: unknown): string {
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
-}
+export { errorMessage };
 
 /** 先に通知を購読してから保留分を取得し、マウントとの隙間も同じ consume に通す。 */
 export function onCaptureFailure(meetingId: string, handler: (message: string) => void): Unlisten {
