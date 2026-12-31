@@ -124,14 +124,14 @@ export function prepFileType(name: string): string | null {
   return TYPES[ext] ?? null;
 }
 
-export async function addPrepFile(db: SqlDb, files: FileStore, userId: string, key: string, name: string, bytes: Uint8Array, nowIso: string): Promise<{ prep: EventPrep; file: PrepFile }> {
+export async function addPrepFile(db: SqlDb, files: FileStore, userId: string, key: string, name: string, bytes: Uint8Array, nowIso: string, ai = true): Promise<{ prep: EventPrep; file: PrepFile }> {
   const clean = name.replace(/[\u0000-\u001f/\\]/g, "").trim().slice(0, 120) || "資料";
   const type = prepFileType(clean);
   if (!type) throw new HttpError(415, "unsupported_type", "PDF・画像（PNG・JPEG・GIF・WebP）・Word・Excel・PowerPoint・テキスト（txt・md・csv）を付けられます");
   if (bytes.length === 0) throw new HttpError(400, "empty", "空のファイルです");
   if (bytes.length > PREP_MAX_FILE_BYTES) throw new HttpError(413, "too_large", "1 つの資料は 20MB までです");
-  const cur = getPrep(db, userId, key);
-  if (cur.files.length >= PREP_MAX_FILES) throw new HttpError(400, "too_many", `資料は 1 つの予定に ${PREP_MAX_FILES} 個までです`);
+  const tooMany = () => new HttpError(400, "too_many", `資料は 1 つの予定に ${PREP_MAX_FILES} 個までです`);
+  if (getPrep(db, userId, key).files.length >= PREP_MAX_FILES) throw tooMany();
   const id = randomBytes(12).toString("base64url");
   // 文字を取り出しておく（Word・Excel・PowerPoint・テキスト）。AI にはこの文字を渡す
   let text: string | null = null;
@@ -145,8 +145,15 @@ export async function addPrepFile(db: SqlDb, files: FileStore, userId: string, k
     const t = new TextEncoder().encode(text.slice(0, TEXT_MAX_CHARS));
     await files.put(prepFileKey(userId, `${id}.txt`), t, t.length, "text/plain; charset=utf-8");
   }
-  const file: PrepFile = { id, name: clean, type, size: bytes.length, ai: true, text: !!(text && text.trim()), addedAt: nowIso };
-  const prep = save(db, userId, { ...cur, files: [...cur.files, file] }, nowIso);
+  // 画像の転送中に自動保存された本文や、別の画像の追加を上書きしない。
+  const cur = getPrep(db, userId, key);
+  if (cur.files.length >= PREP_MAX_FILES) {
+    await files.delete(prepFileKey(userId, id));
+    if (text?.trim()) await files.delete(prepFileKey(userId, `${id}.txt`));
+    throw tooMany();
+  }
+  const file: PrepFile = { id, name: clean, type, size: bytes.length, ai, text: !!(text && text.trim()), addedAt: nowIso };
+  const prep = save(db, userId, { ...cur, files: [...cur.files, file] }, cur.updatedAt && cur.updatedAt > nowIso ? cur.updatedAt : nowIso);
   return { prep, file };
 }
 
@@ -160,7 +167,12 @@ export async function removePrepFile(db: SqlDb, files: FileStore | null, userId:
   const cur = getPrep(db, userId, key);
   if (!cur.files.some((f) => f.id === fileId)) throw new HttpError(404, "not_found", "資料がありません");
   // 会議に写した資料（会議の prep.files）から同じ資料を参照していることがあるので、置き場の中身は消さない
-  return save(db, userId, { ...cur, files: cur.files.filter((f) => f.id !== fileId) }, nowIso);
+  // 一覧の変更と同時に、この予定の本文からだけ該当する画像を外す。
+  const removeImage = (text: string) => text.replaceAll(`![画像](myrec-prep:${fileId})`, "");
+  return save(db, userId, {
+    ...cur, agenda: removeImage(cur.agenda), premises: removeImage(cur.premises),
+    files: cur.files.filter((f) => f.id !== fileId),
+  }, nowIso);
 }
 
 // ------------------------------------------------------------ AI に添える

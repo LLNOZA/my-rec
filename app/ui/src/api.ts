@@ -331,7 +331,12 @@ export const api = {
   // 17.37 予定の議題・前提と資料（keys は探す順。prepKeys で作る）
   eventPrep: (keys: string[], eventId: string) => call<EventPrepData>("event_prep", { keys, eventId }),
   setEventPrep: (key: string, eventId: string, prep: MeetingPrep, start?: string) => call<EventPrepData>("set_event_prep", { key, eventId, prep, start }),
-  addPrepFile: (key: string, name: string, data: string) => call<{ prep: EventPrepData; file: PrepFile }>("prep_file_add", { key, name, data }),
+  addPrepFile: (key: string, name: string, data: string, ai?: boolean) => call<{ prep: EventPrepData; file: PrepFile }>("prep_file_add", { key, name, data, ai }),
+  /** 表示の直前にだけ取得する。本文や資料の情報に保存するのは ID のみ。 */
+  prepImageSrc: async (fileId: string): Promise<string> => {
+    if (typeof fileId !== "string" || !/^[A-Za-z0-9_-]{8,40}$/.test(fileId)) throw new Error("資料 ID が正しくありません");
+    return call<string>("prep_file_url", { fileId });
+  },
   setPrepFileAi: (key: string, fileId: string, ai: boolean) => call<EventPrepData>("prep_file_ai", { key, fileId, ai }),
   removePrepFile: (key: string, fileId: string) => call<EventPrepData>("prep_file_remove", { key, fileId }),
   openPrepFile: (fileId: string) => call<void>("prep_file_open", { fileId }),

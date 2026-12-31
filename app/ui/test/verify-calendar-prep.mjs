@@ -31,6 +31,24 @@ const agenda = "導入スケジュールと本番開始日の確認\n先行導�
 const premises = "先方は 4 月 1 日の全社導入を希望。\n2 月に営業部の 10 名で先行利用する案が出ている。\nデータ移行には最低 2 週間を見込んでおく。";
 const file = { id: "proposal", name: "導入スケジュール案.pdf", type: "application/pdf", size: 143360, ai: true };
 
+function prepEditor(prep, name) {
+  return prep.locator(`.prep-field .memo-body[role="textbox"][contenteditable="true"][aria-label="${name}"]`);
+}
+
+// TipTap では 1 行が 1 段落。innerText の段落間の余白や空行用の <br> を改行に数えない。
+const editorText = field => field.evaluate(el => Array.from(el.children, row => row.textContent).join("\n"));
+
+async function replaceText(field, value) {
+  // contenteditable の fill はブラウザー依存の改行を作るので、編集時と同じ Enter で段落を区切る。
+  await field.press("ControlOrMeta+a");
+  await field.press("Backspace");
+  const lines = value.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (index) await field.press("Enter");
+    if (line) await field.page().keyboard.insertText(line);
+  }
+}
+
 async function openCalendar(context, native, dist, writes, timetable = events) {
   const origin = native ? "https://mac.invalid" : "https://web.invalid";
   const preps = new Map([
@@ -43,6 +61,21 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     writes.push({ key, agenda, premises });
     preps.set(key, { ...preps.get(key), agenda, premises });
     return preps.get(key);
+  };
+  const pictures = new Map();
+  const url = id => "/v1/files/preps/demo/" + id + "?tid=fixture&exp=123&sig=fixture";
+  const upload = (key, name, data, ai) => {
+    const id = "picture0" + pictures.size;
+    const file = { id, name, size: data.length, type: "image/png", ai };
+    pictures.set(id, data);
+    const prep = preps.get(key);
+    prep.files = [...prep.files, file];
+    return { prep, file };
+  };
+  const remove = (key, id) => {
+    const prep = preps.get(key);
+    prep.files = prep.files.filter(f => f.id !== id);
+    return prep;
   };
   const range = (start, end) => timetable.filter(e => Date.parse(start) <= Date.parse(e.start) && Date.parse(e.start) < Date.parse(end));
   const changeEvent = payload => {
@@ -58,6 +91,14 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     if (!pathname.startsWith("/v1/")) return route.fulfill({ path: resolve(dist, pathname.slice(1) || "index.html") });
     if (pathname === "/v1/event-prep" && req.method() === "PUT")
       return route.fulfill({ json: save(query.get("key"), req.postDataJSON()) });
+    if (pathname === "/v1/event-prep/files" && req.method() === "POST")
+      return route.fulfill({ json: upload(query.get("key"), query.get("name"), req.postDataBuffer(), query.get("ai") !== "false") });
+    if (pathname.startsWith("/v1/event-prep/files/") && req.method() === "DELETE")
+      return route.fulfill({ json: remove(query.get("key"), pathname.split("/").at(-1)) });
+    if (pathname.startsWith("/v1/prep-files/") && req.method() === "POST")
+      return route.fulfill({ json: { url: url(pathname.split("/").at(-2)) } });
+    if (pathname.startsWith("/v1/files/preps/demo/") && query.get("sig") === "fixture")
+      return route.fulfill({ contentType: "image/png", body: pictures.get(pathname.split("/").at(-1)) });
     if (pathname === "/v1/google/events" && req.method() === "POST")
       return route.fulfill({ json: { event: changeEvent(req.postDataJSON()) } });
     if (pathname.startsWith("/v1/google/") && req.method() !== "GET") writes.push(pathname);
@@ -86,6 +127,9 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
     if (cmd === "list_calendars") return { calendars: [calendar], hidden: [], primary: calendar.id, accountOrder: [], colors: {}, google, macReason: null };
     if (cmd === "save_event") return changeEvent(args);
     if (cmd === "list_events_range") return range(args.start, args.end);
+    if (cmd === "prep_file_url") return origin + url(args.fileId);
+    if (cmd === "prep_file_add") return upload(args.key, args.name, Buffer.from(args.data, "base64"), args.ai !== false);
+    if (cmd === "prep_file_remove") return remove(args.key, args.fileId);
     if (cmd === "event_prep") return read(args.keys);
     if (cmd === "set_event_prep") return save(args.key, args.prep);
     if (cmd === "get_vocabulary" || cmd.startsWith("list_")) return [];
@@ -113,6 +157,83 @@ async function openCalendar(context, native, dist, writes, timetable = events) {
 }
 
 for (const [platform, dist] of [["web", web], ["mac", mac]]) {
+  test(platform + " の議題・前提に画像を挿入し、再表示・拡大・共有・削除できる", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1340, height: 865 }, locale: "ja-JP",
+        timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const errors = [], writes = [];
+      context.on("weberror", e => errors.push(e.error().message));
+      const p = await openCalendar(context, platform === "mac", dist, writes);
+      const dialog = p.getByRole("dialog", { name: "予定の詳細" });
+      const topics = prepEditor(dialog, "議題"), notes = prepEditor(dialog, "前提条件");
+      const open = async () => {
+        await p.locator(".cal-ev").filter({ hasText: selected.title }).press("Enter");
+        await topics.waitFor();
+      };
+      const close = async () => {
+        await dialog.locator(".cal-panel-head").getByRole("button", { name: "閉じる" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      };
+      const checkImage = async field => {
+        const thumb = field.locator("img.prep-image-thumb");
+        await thumb.waitFor();
+        assert.ok(await thumb.evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
+      };
+      await open();
+      const buffer = await dialog.locator(".cal-event-title").screenshot();
+      await replaceText(topics, "資料の確認\n");
+      await topics.press("/");
+      const chooser = p.waitForEvent("filechooser");
+      await p.getByRole("menuitem", { name: "画像" }).click();
+      await (await chooser).setFiles({ name: "図表.png", mimeType: "image/png", buffer });
+      await checkImage(topics);
+      await topics.locator("img.prep-image-thumb").hover();
+      await topics.getByRole("button", { name: "画像を拡大" }).click();
+      await p.locator(".prep-image-preview[open] img").waitFor();
+      await p.locator(".prep-image-preview[open]").getByRole("button", { name: "閉じる" }).click();
+      await replaceText(notes, "非公開の前提\n");
+      await notes.evaluate((el, bytes) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([Uint8Array.from(bytes)], "非公開.png", { type: "image/png" }));
+        const r = el.lastElementChild.getBoundingClientRect();
+        el.dispatchEvent(new DragEvent("drop", { dataTransfer, clientX: r.x + 3, clientY: r.y + 3, bubbles: true, cancelable: true }));
+      }, [...buffer]);
+      await checkImage(notes);
+      for (const label of ["図表.png", "非公開.png"]) {
+        const entry = dialog.locator(".prep-file").filter({ hasText: label });
+        assert.equal(await entry.getByRole("checkbox").isChecked(), false);
+      }
+      await dialog.getByRole("button", { name: "議題をコピー" }).click();
+      const copied = await p.evaluate(() => window.copied);
+      assert.match(copied, /資料の確認/);
+      assert.doesNotMatch(copied, /非公開|画像|図表|myrec-prep|picture0|sig=|data:image/);
+      await close();
+      await open();
+      await checkImage(topics);
+      await checkImage(notes);
+      assert.match(writes.at(-1).agenda, /!\[画像\]\(myrec-prep:picture00\)/);
+      assert.match(writes.at(-1).premises, /!\[画像\]\(myrec-prep:picture01\)/);
+      assert.doesNotMatch(JSON.stringify(writes), /sig=|data:image|図表.png|非公開.png/);
+      await topics.locator(".prep-image-thumb").hover();
+      await topics.getByRole("button", { name: "本文から画像を外す" }).click();
+      await topics.locator(".prep-image").waitFor({ state: "detached" });
+      assert.equal(await dialog.locator(".prep-file").count(), 3);
+      await dialog.getByRole("button", { name: "「非公開.png」を外す" }).click();
+      await p.locator(".confirm").getByText(/一覧と本文/).waitFor();
+      await p.locator(".confirm").getByRole("button", { name: "外す", exact: true }).click();
+      await notes.locator(".prep-image").waitFor({ state: "detached" });
+      await close();
+      await open();
+      assert.equal(await dialog.locator(".prep-file").count(), 2);
+      assert.doesNotMatch(JSON.stringify(writes.at(-1)), /myrec-prep:/);
+      assert.match(await topics.textContent(), /資料の確認/);
+      assert.match(await notes.textContent(), /非公開の前提/);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
   test(platform + " の予定詳細で議題・前提を編集して画面幅を切り替える", { skip: !dist }, async () => {
     const { chromium } = createRequire(import.meta.url)("playwright");
     const browser = await chromium.launch({ headless: true });
@@ -129,7 +250,7 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       };
       const button = name => dialog.getByRole("button", { name, exact: true });
       const prep = dialog.locator(".event-prep");
-      const topics = prep.locator("textarea").nth(0), notes = prep.locator("textarea").nth(1);
+      const topics = prepEditor(prep, "議題"), notes = prepEditor(prep, "前提条件");
       const resize = (width, height = 780) => p.setViewportSize({ width, height });
       const close = async () => {
         await dialog.locator(".cal-panel-head").getByRole("button", { name: "閉じる" }).click();
@@ -141,14 +262,15 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
         const overflow = await dialog.evaluate(panel => {
           const r = panel.getBoundingClientRect();
           if (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) return ["画面外", r.toJSON()];
-          return [document.documentElement, panel, ...panel.querySelectorAll(".cal-panel-body, .cal-detail-pane, .cal-prep-pane, .event-prep, .prep-field textarea, .prep-file")]
+          return [document.documentElement, panel, ...panel.querySelectorAll(".cal-panel-body, .cal-detail-pane, .cal-prep-pane, .event-prep, .prep-field .memo-scroll, .prep-field .memo-body, .prep-file")]
             .filter(x => x.scrollWidth > x.clientWidth + 1).map(x => x.className || x.tagName);
         });
         assert.deepEqual(overflow, [], "予定詳細に横スクロールが発生");
       };
       const checkSplit = async () => {
         const left = dialog.locator(".cal-external"), right = dialog.locator(".cal-prep-pane .event-prep-split");
-        await right.locator("textarea").first().waitFor();
+        await prepEditor(right, "議題").waitFor();
+        await prepEditor(right, "前提条件").waitFor();
         await left.waitFor();
         const [a, b] = await Promise.all([left.boundingBox(), right.boundingBox()]);
         assert.ok(a.x + a.width < b.x && b.y < a.y + a.height, "左に予定詳細、右に議題・前提");
@@ -170,8 +292,8 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await prep.getByText(file.name).waitFor();
       assert.ok(await prep.locator(".prep-file-ai input").isChecked());
       assert.ok(await button("議題をメールで送る").isEnabled());
-      assert.equal(await topics.inputValue(), agenda);
-      assert.equal(await notes.inputValue(), premises);
+      assert.equal(await editorText(topics), agenda);
+      assert.equal(await editorText(notes), premises);
       await shot("wide");
 
       // 高さが足りない時も右だけをスクロールして最下部の操作に届く。
@@ -197,17 +319,22 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       assert.equal(await dialog.locator(".cal-external").isVisible(), false);
       await checkFits();
       await shot("narrow-prep");
-      const longAgenda = agenda + "\n" + "利用条件の再確認".repeat(40);
+      const longAgenda = agenda + "\n\n" + "利用条件の再確認".repeat(40);
       const longPremises = premises + "\n" + "Confidential".repeat(30);
-      await topics.fill(longAgenda);
+      await replaceText(topics, longAgenda);
       await resize(1120);
       await checkSplit();
-      assert.equal(await topics.inputValue(), longAgenda);
-      await notes.fill(longPremises);
-      for (const field of [topics, notes]) assert.ok(await field.evaluate(x => x.scrollHeight > x.clientHeight));
+      assert.equal(await editorText(topics), longAgenda);
+      await replaceText(notes, longPremises);
+      for (const field of [topics, notes]) {
+        assert.ok(await field.evaluate(el => {
+          const scroll = el.closest(".memo-scroll");
+          return scroll && scroll.scrollHeight > scroll.clientHeight;
+        }), "長文を入力した欄の中でスクロールできる");
+      }
       await resize(1119);
       await button("‹ 予定の詳細に戻る").waitFor();
-      assert.equal(await notes.inputValue(), longPremises);
+      assert.equal(await editorText(notes), longPremises);
       await resize(390);
       await notes.waitFor();
       await checkFits();
@@ -219,23 +346,23 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await resize(1340);
       await checkSplit();
       await prep.getByText("保存済み", { exact: true }).waitFor();
-      assert.equal(await topics.inputValue(), longAgenda);
-      assert.equal(await notes.inputValue(), longPremises);
+      assert.equal(await editorText(topics), longAgenda);
+      assert.equal(await editorText(notes), longPremises);
       assert.deepEqual(writes.at(-1), { key: selected.uid, agenda: longAgenda, premises: longPremises });
 
       // 保存待ちのまま閉じて別の予定へ。前の予定の入力や保存先を引き継がない。
-      await topics.fill("追加の議題");
+      await replaceText(topics, "追加の議題");
       await close();
       await openEvent(other);
       await checkSplit();
-      assert.equal(await topics.inputValue(), "企画案の確認");
-      assert.equal(await notes.inputValue(), "");
+      assert.equal(await editorText(topics), "企画案の確認");
+      assert.equal(await editorText(notes), "");
       assert.ok(await prep.locator(".prep-file-name").evaluate(x => x.clientHeight > parseFloat(getComputedStyle(x).lineHeight) * 1.5));
       await close();
       await openEvent(selected);
       await checkSplit();
-      assert.equal(await topics.inputValue(), "追加の議題");
-      assert.equal(await notes.inputValue(), longPremises);
+      assert.equal(await editorText(topics), "追加の議題");
+      assert.equal(await editorText(notes), longPremises);
       await close();
 
       // 新規作成では題名が空の下書きに議題・前提を付けない。
@@ -248,6 +375,144 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       await draft.waitFor({ state: "hidden" });
       assert.ok(writes.every(w => w.key === selected.uid), "予定本体や別の予定を更新した");
       assert.deepEqual(writes.at(-1), { key: selected.uid, agenda: "追加の議題", premises: longPremises });
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
+  test(platform + " の議題の書式メニューは予定を閉じずに操作でき、選択した文字に書式が付く", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1400, height: 880 }, locale: "ja-JP",
+        timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const errors = [], writes = [];
+      context.on("weberror", e => errors.push(e.error().message));
+      const page = await openCalendar(context, platform === "mac", dist, writes);
+      const dialog = page.getByRole("dialog", { name: "予定の詳細" });
+      const topics = prepEditor(dialog, "議題"), notes = prepEditor(dialog, "前提条件");
+      const menu = page.getByRole("menu").filter({ hasText: "箇条書き" });
+      const shot = async name => {
+        if (reports) await page.screenshot({ path: resolve(reports, name + "-" + platform + ".png"), animations: "disabled" });
+      };
+      // 既存の空の予定にカーソルを入れ、書式を選ばずに閉じても入力や保存をしない。
+      await page.locator(".cal-ev").filter({ hasText: "週次ミーティング" }).first().click();
+      await topics.waitFor();
+      await topics.press("/");
+      await menu.waitFor();
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      assert.ok(await dialog.isVisible());
+      assert.equal(await editorText(topics), "");
+      assert.deepEqual(writes, []);
+      await topics.press("/");
+      await menu.waitFor();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("4 月の導入計画");
+      await topics.locator("h1").waitFor();
+      await topics.press("Enter");
+      await topics.press("/");
+      await menu.waitFor();
+      await menu.getByRole("menuitem", { name: /チェックリスト/ }).click();
+      await page.keyboard.insertText("先行導入する部署を決める");
+      await topics.press("Enter");
+      await page.keyboard.insertText("次回の打ち合わせ日を決める");
+      await topics.getByRole("checkbox").first().check();
+      await replaceText(notes, "予算は社内で確認済み");
+      await notes.press("ControlOrMeta+a");
+      const toolbar = page.getByRole("toolbar").filter({ has: page.getByRole("button", { name: "太字", exact: true }) });
+      await toolbar.getByRole("button", { name: "太字", exact: true }).click();
+      await notes.locator("strong").waitFor();
+      await shot("selection");
+      await notes.press("ArrowRight");
+      await notes.press("Enter");
+      await page.keyboard.insertText("営業部で 2 週間のトライアルを予定");
+      await dialog.getByText("保存済み", { exact: true }).waitFor();
+      assert.ok(writes.length > 0 && writes.every(w => w.key === "team"));
+      assert.equal(writes.at(-1).agenda, "# 4 月の導入計画\n- [x] 先行導入する部署を決める\n- [ ] 次回の打ち合わせ日を決める");
+      assert.match(writes.at(-1).premises, /^\*\*予算は社内で確認済み\*\*/);
+      await notes.press("Enter");
+      await notes.press("/");
+      await menu.waitFor();
+      await shot("blocks");
+      await page.keyboard.press("Escape");
+      await page.setViewportSize({ width: 390, height: 700 });
+      const toggle = page.getByRole("button", { name: "前提条件の書式", exact: true });
+      await toggle.click();
+      await menu.waitFor();
+      const bounds = await menu.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y >= 0 && bounds.y + bounds.height <= 700);
+      await shot("touch-menu");
+      await page.keyboard.press("Escape");
+      assert.ok(await dialog.isVisible());
+      // URL の / は入力として扱う。超過する変更は途中で切らず、直前の内容を残す。
+      await replaceText(notes, "導入計画書");
+      await notes.press("ControlOrMeta+a");
+      await page.getByRole("toolbar", { name: "前提条件の文字装飾" }).getByRole("button", { name: "リンク", exact: true }).click();
+      const url = page.getByRole("textbox", { name: "リンク先の URL" });
+      await url.pressSequentially("https://example.org/plan");
+      await url.press("Enter");
+      await notes.locator('a[href="https://example.org/plan"]').waitFor();
+      const longText = "あ".repeat(7998);
+      await replaceText(notes, longText);
+      await notes.press("ControlOrMeta+a");
+      await notes.press("ControlOrMeta+b");
+      await dialog.getByRole("alert").filter({ hasText: "8,000" }).waitFor();
+      assert.equal(await editorText(notes), longText);
+      assert.equal(await notes.locator("strong").count(), 0);
+      await replaceText(notes, "収まる長さに戻す");
+      await dialog.getByRole("alert").filter({ hasText: "8,000" }).waitFor({ state: "hidden" });
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
+  test(platform + " の議題・前提は書式ごと自動保存し、コピーには議題の本文だけを含める", { skip: !dist }, async () => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1340, height: 780 }, locale: "ja-JP",
+        timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+      const errors = [], writes = [];
+      context.on("weberror", e => errors.push(e.error().message));
+      const page = await openCalendar(context, platform === "mac", dist, writes);
+      const dialog = page.getByRole("dialog", { name: "予定の詳細" });
+      const prep = dialog.locator(".event-prep-split");
+      const topics = prepEditor(prep, "議題"), notes = prepEditor(prep, "前提条件");
+      const open = async () => {
+        // 前の2本ではクリック、ここではキーボードで予定を開いて再読込後も同じ項目に戻る。
+        await page.locator(".cal-ev").filter({ hasText: selected.title }).press("Enter");
+        await dialog.waitFor();
+        await topics.waitFor();
+        await notes.waitFor();
+      };
+      await open();
+      const items = ["開始日を決める", "導入責任者を選ぶ"];
+      const secret = "社内限りの予算は五百万円";
+      await replaceText(topics, items.join("\n\n"));
+      await topics.press("ControlOrMeta+a");
+      await topics.press("ControlOrMeta+b");
+      await replaceText(notes, secret);
+      await notes.press("ControlOrMeta+a");
+      await notes.press("ControlOrMeta+i");
+      await prep.getByText("保存済み", { exact: true }).waitFor();
+      assert.deepEqual(writes.at(-1), {
+        key: selected.uid, agenda: items.map(text => `**${text}**`).join("\n\n"), premises: `*${secret}*`,
+      });
+      assert.ok(writes.every(w => w.key === selected.uid), "予定の本体や他の予定は更新しない");
+
+      // 編集中の DOM やメモリー上の状態を使わず、保存先から読み直す。
+      await dialog.locator(".cal-panel-head").getByRole("button", { name: "閉じる" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await page.reload();
+      await open();
+      assert.equal(await editorText(topics), items.join("\n\n"));
+      assert.deepEqual(await topics.locator("strong").allTextContents(), items);
+      assert.equal(await notes.locator("em").textContent(), secret);
+      await prep.getByRole("button", { name: "議題をコピー", exact: true }).click();
+      const copied = await page.evaluate(() => window.copied);
+      assert.ok(copied.includes(items.map((text, i) => `${i + 1}. ${text}`).join("\n")));
+      assert.doesNotMatch(copied, /\*|<\/?(?:strong|em)>/);
+      for (const hidden of [secret, file.name]) assert.ok(!copied.includes(hidden));
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

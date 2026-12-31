@@ -750,8 +750,17 @@ async fn set_event_prep(core: State<'_, Arc<Core>>, key: String, event_id: Strin
 }
 /// 17.37 資料を付ける（data は base64）
 #[tauri::command]
-async fn prep_file_add(core: State<'_, Arc<Core>>, key: String, name: String, data: String) -> R<Value> {
-    core.inner().add_prep_file_b64(&key, &name, &data).await.map_err(e)
+async fn prep_file_add(core: State<'_, Arc<Core>>, key: String, name: String, data: String, ai: Option<bool>) -> R<Value> {
+    core.inner().add_prep_file_b64_with_ai(&key, &name, &data, ai.unwrap_or(true)).await.map_err(e)
+}
+/// 本文内の画像用。外部ブラウザは開かず、期限つき URL だけを画面に渡す。
+#[tauri::command]
+async fn prep_file_url(core: State<'_, Arc<Core>>, file_id: String) -> R<String> {
+    let url = core.inner().prep_file_url(&file_id).await.map_err(|_| "画像の URL を取得できませんでした".to_string())?;
+    if !url.starts_with("https://") {
+        return Err("画像の表示には HTTPS が必要です".into());
+    }
+    Ok(url)
 }
 #[tauri::command]
 async fn prep_file_ai(core: State<'_, Arc<Core>>, key: String, file_id: String, ai: bool) -> R<Value> {
@@ -1274,6 +1283,7 @@ fn main() {
             google_disconnect,
             set_event_prep,
             prep_file_add,
+            prep_file_url,
             prep_file_ai,
             prep_file_remove,
             prep_file_open,

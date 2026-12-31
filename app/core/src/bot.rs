@@ -92,9 +92,14 @@ impl BotClient {
     }
 
     pub async fn add_prep_file(&self, key: &str, name: &str, bytes: Vec<u8>) -> Result<serde_json::Value> {
+        self.add_prep_file_with_ai(key, name, bytes, true).await
+    }
+
+    pub async fn add_prep_file_with_ai(&self, key: &str, name: &str, bytes: Vec<u8>, ai: bool) -> Result<serde_json::Value> {
+        let flag = if ai { "" } else { "&ai=false" };
         let r = self
             .http
-            .post(format!("{}/v1/event-prep/files?key={}&name={}", self.base, pct(key), pct(name)))
+            .post(format!("{}/v1/event-prep/files?key={}&name={}{flag}", self.base, pct(key), pct(name)))
             .bearer_auth(&self.token)
             .header("Content-Type", "application/octet-stream")
             .body(bytes)
@@ -116,9 +121,16 @@ impl BotClient {
 
     /// 資料を開く URL（期限つき）
     pub async fn prep_file_url(&self, file_id: &str) -> Result<String> {
+        if !(8..=40).contains(&file_id.len()) || !file_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+            bail!("資料 ID が正しくありません");
+        }
         let r = self.http.post(format!("{}/v1/prep-files/{}/url", self.base, pct(file_id))).bearer_auth(&self.token).send().await?;
         let v = Self::check_msg(r).await?;
         let u = v.get("url").and_then(|u| u.as_str()).context("url がない")?;
+        let path = u.split_once('?').and_then(|(p, _)| p.strip_prefix("/v1/files/preps/"));
+        if path.and_then(|p| p.split_once('/')).is_none_or(|(_, id)| id != file_id) || u.chars().any(char::is_control) {
+            bail!("資料の URL が正しくありません");
+        }
         Ok(format!("{}{}", self.base, u))
     }
 

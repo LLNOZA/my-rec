@@ -396,6 +396,8 @@ export function createMockBackend(): Backend {
   let vocabulary: string[] = ["myrec", "ミライ工房"];
   const mockEventLinks = new Map<string, Set<string>>();
   const mockPreps: Record<string, import("./types").EventPrepData> = {};
+  // 本文の画像はこの模擬セッションで付けた分だけ。資料や会議のデータに URL は入れない。
+  const mockPrepImages = new Map<string, string>();
   const mockCals: MacCalendar[] = [
     { id: "c1", title: "you@example-a.jp", color: "#7c5cff", account: "you@example-a.jp", accountId: "a", kind: "caldav", writable: true, default: true },
     { id: "c2", title: "日本の祝日", color: "#34a853", account: "you@example-a.jp", accountId: "a", kind: "caldav", writable: false, default: false },
@@ -1174,7 +1176,7 @@ export function createMockBackend(): Backend {
       mockHidden = new Set(ids as string[]);
       return [...mockHidden];
     },
-    // 17.37 模擬：鍵の最初で探し、資料は名前だけ覚える
+    // 17.37 模擬：先に見つかった鍵の資料を返す
     event_prep: ({ keys }) => {
       const k = (keys as string[]).find((x) => mockPreps[x]) ?? (keys as string[])[0];
       return mockPreps[k] ?? { key: k, agenda: "", premises: "", files: [], updatedAt: null };
@@ -1184,12 +1186,21 @@ export function createMockBackend(): Backend {
       mockPreps[String(key)] = { ...cur, ...(prep as { agenda: string; premises: string }), updatedAt: new Date().toISOString() };
       return mockPreps[String(key)];
     },
-    prep_file_add: async ({ key, name, data }) => {
+    prep_file_add: async ({ key, name, data, ai }) => {
       await sleep(500);
       const cur = mockPreps[String(key)] ?? { key: String(key), agenda: "", premises: "", files: [], updatedAt: null };
-      const file = { id: `f${Math.random().toString(36).slice(2, 12)}`, name: String(name), type: String(name).toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream", size: Math.round((String(data).length * 3) / 4), ai: true, text: /\.(docx|xlsx|pptx|txt|md|csv)$/i.test(String(name)), addedAt: new Date().toISOString() };
+      const ext = /\.(png|jpe?g|gif|webp)$/i.exec(String(name))?.[1].toLowerCase();
+      const type = ext ? `image/${ext === "jpg" ? "jpeg" : ext}` : /\.pdf$/i.test(String(name)) ? "application/pdf" : "application/octet-stream";
+      const file = { id: newId("prep-file"), name: String(name), type, size: atob(String(data)).length,
+        ai: ai !== false, text: /\.(docx|xlsx|pptx|txt|md|csv)$/i.test(String(name)), addedAt: new Date().toISOString() };
+      if (ext) mockPrepImages.set(file.id, `data:${type};base64,${data}`);
       mockPreps[String(key)] = { ...cur, files: [...cur.files, file], updatedAt: new Date().toISOString() };
       return { prep: mockPreps[String(key)], file };
+    },
+    prep_file_url: ({ fileId }) => {
+      const src = mockPrepImages.get(String(fileId));
+      if (!src) throw new Error("画像がありません");
+      return src;
     },
     prep_file_ai: ({ key, fileId, ai }) => {
       const cur = mockPreps[String(key)];

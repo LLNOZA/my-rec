@@ -176,20 +176,42 @@ pub fn event_link(ev: &CalendarEvent) -> Value {
     json!({"id": ev.id, "uid": ev.uid, "calendarId": ev.calendar_id, "title": ev.title, "start": ev.start, "end": ev.end})
 }
 
+/// 準備欄の画像は資料として別に扱う。本文には内部参照を渡さない（notesMarkdown.ts と同じ書式）。
+fn strip_prep_images(md: &str) -> String {
+    const PREFIX: &str = "![画像](myrec-prep:";
+    let mut parts = md.split(PREFIX);
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some((_, rest)) = part.split_once(')').filter(|(id, _)| {
+            (8..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) {
+            text.push_str(rest);
+        } else {
+            text.push_str(PREFIX);
+            text.push_str(part);
+        }
+    }
+    text
+}
+
 /// AI に渡すメモ：前提・議題（17.15。利用者が myrec に伝えたこと）と、自分用のメモを合わせる。
 /// 論点整理・議事メモ・要約・会議への質問のどれもが、これを「利用者のメモ」として読む
 pub fn ai_notes(extra: &Value) -> Value {
-    let get = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let prep_text = |v: &Value| v.as_str().map(strip_prep_images).filter(|s| !s.trim().is_empty());
     let prep = &extra["prep"];
-    let agenda = get(&prep["agenda"]);
-    let premises = get(&prep["premises"]);
-    let notes = get(&extra["notes"]);
+    let agenda = prep_text(&prep["agenda"]);
+    let premises = prep_text(&prep["premises"]);
+    let notes = extra["notes"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut parts: Vec<String> = vec![];
     if let Some(a) = agenda {
-        let items: Vec<String> = a.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("- {}", l.trim_start_matches(['-', '・', '*', ' ']))).collect();
+        // web.ts と同じく、箇条書きの記号だけを外す。行頭の太字や金額の符号は残す。
+        let items: Vec<String> = a.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+            let text = l.strip_prefix('・').or_else(|| l.strip_prefix("- ")).or_else(|| l.strip_prefix("* ")).unwrap_or(l);
+            format!("- {}", text.trim_start())
+        }).collect();
         parts.push(format!("【この会議の議題（会議の前に利用者が決めたもの。論点の出発点にする。まだ話していなければ「未着手」として扱う）】\n{}", items.join("\n")));
     }
-    if let Some(p) = premises {
+    if let Some(p) = premises.as_deref().map(str::trim) {
         parts.push(format!("【前提条件（利用者が myrec に伝えた背景・決まっていること・制約。字幕には出てこないことがある。整理と判断の前提にする）】\n{p}"));
     }
     if let Some(n) = notes {

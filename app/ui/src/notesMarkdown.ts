@@ -247,7 +247,7 @@ const FENCE = /^```([\w+-]*)[ \t]*$/;
 const width = (s: string) => s.replace(/\t/g, "    ").length;
 const block = (type: string, content: NNode[], attrs?: Record<string, unknown>): NNode => ({ type, ...(attrs ? { attrs } : {}), ...(content.length ? { content } : {}) });
 
-function parseBlocks(lines: string[]): NNode[] {
+function parseBlocks(lines: string[], inline: (s: string) => NNode[] = parseInline): NNode[] {
   const out: NNode[] = [];
   let stack: { indent: number; list: NNode; into: NNode[] }[] = [];
   const itemOf = (l: NNode) => l.content![l.content!.length - 1];
@@ -270,7 +270,7 @@ function parseBlocks(lines: string[]): NNode[] {
       continue;
     }
     if ((m = HEADING.exec(line))) {
-      out.push(block("heading", parseInline(m[2]), { level: m[1].length }));
+      out.push(block("heading", inline(m[2]), { level: m[1].length }));
       stack = [];
       continue;
     }
@@ -278,7 +278,7 @@ function parseBlocks(lines: string[]): NNode[] {
       const inner: string[] = [];
       while (i < lines.length && lines[i].startsWith(">")) inner.push(lines[i++].replace(/^> ?/, ""));
       i--;
-      out.push(block("blockquote", parseBlocks(inner)));
+      out.push(block("blockquote", parseBlocks(inner, inline)));
       stack = [];
       continue;
     }
@@ -296,18 +296,18 @@ function parseBlocks(lines: string[]): NNode[] {
         top.list = { type, ...(m[2] ? { attrs: { start: Number(m[2]) } } : {}), content: [] };
         top.into.push(top.list);
       }
-      const p = block("paragraph", parseInline(m[4]));
+      const p = block("paragraph", inline(m[4]));
       top.list.content!.push(type === "taskList" ? { type: "taskItem", attrs: { checked: m[3].trim() !== "" }, content: [p] } : { type: "listItem", content: [p] });
       continue;
     }
     // 箇条書きの続きの行（字下げした、記号のない行）
     if (stack.length && (m = /^(?: {2,}|\t)[ \t]*(.*)$/.exec(line))) {
       const p = itemOf(stack[stack.length - 1].list).content![0];
-      (p.content ??= []).push({ type: "hardBreak" }, ...parseInline(m[1]));
+      (p.content ??= []).push({ type: "hardBreak" }, ...inline(m[1]));
       continue;
     }
     stack = [];
-    out.push(block("paragraph", parseInline(line)));
+    out.push(block("paragraph", inline(line)));
   }
   return out;
 }
@@ -315,6 +315,25 @@ function parseBlocks(lines: string[]): NNode[] {
 /** 保存してある文 → 編集に使う形 */
 export function notesToDoc(md: string): NNode {
   return { type: "doc", content: parseBlocks((md ?? "").replace(/\r\n?/g, "\n").split("\n")) };
+}
+
+// 予定・会議の準備欄だけで使う。参照にはファイル名や URL を含めない。
+const PREP_IMAGE = /!\[画像\]\(myrec-prep:([A-Za-z0-9_-]{8,40})\)/g;
+
+export function stripPrepImages(md: string, id?: string): string {
+  return md.replace(PREP_IMAGE, (ref, found) => id === undefined || id === found ? "" : ref);
+}
+
+function prepInline(s: string): NNode[] {
+  if (!s.includes("![画像]")) return parseInline(s);
+  // 画像の前後は別々に読む。直前の URL に画像の記法が取り込まれないようにする。
+  return s.split(PREP_IMAGE).flatMap((part, i): NNode[] =>
+    i % 2 ? [{ type: "prepImage", attrs: { id: part } }] : parseInline(part)
+  );
+}
+
+export function prepNotesToDoc(md: string): NNode {
+  return { type: "doc", content: parseBlocks((md ?? "").replace(/\r\n?/g, "\n").split("\n"), prepInline) };
 }
 
 /** ただの段落が、見出しや箇条書きに化けないようにする */
@@ -326,16 +345,29 @@ function guardLine(s: string): string {
 }
 
 /** 段落の中身を行に分ける（改行は別の行） */
-function linesOf(n: NNode): string[] {
-  const rows: NNode[][] = [[]];
+function linesOf(n: NNode, prep = false): string[] {
+  const rows: string[] = [];
+  let current = "";
+  let run: NNode[] = [];
   for (const c of n.content ?? []) {
-    if (c.type === "hardBreak") rows.push([]);
-    else if (c.type === "text") rows[rows.length - 1].push(c);
+    if (c.type === "text") run.push(c);
+    else if (c.type === "hardBreak") {
+      rows.push(current + serializeInline(run));
+      current = "";
+      run = [];
+    } else if (prep && c.type === "prepImage") {
+      const id = c.attrs?.id;
+      if (typeof id !== "string" || !/^[A-Za-z0-9_-]{8,40}$/.test(id)) continue;
+      current += serializeInline(run) + "![画像](myrec-prep:" + id + ")";
+      run = [];
+    }
   }
-  return rows.map(serializeInline);
+  rows.push(current + serializeInline(run));
+  return rows;
 }
 
-function writeList(list: NNode, indent: string): string[] {
+type LineWriter = (n: NNode) => string[];
+function writeList(list: NNode, indent: string, lines: LineWriter): string[] {
   const out: string[] = [];
   const start = list.type === "orderedList" ? Number(list.attrs?.start ?? 1) || 1 : 0;
   (list.content ?? []).forEach((item, k) => {
@@ -345,9 +377,9 @@ function writeList(list: NNode, indent: string): string[] {
     for (const c of item.content ?? []) {
       if (/List$/.test(c.type)) {
         if (first) out.push(indent + mark);
-        out.push(...writeList(c, pad));
+        out.push(...writeList(c, pad, lines));
       } else
-        for (const l of c.type === "codeBlock" ? (c.content?.[0]?.text ?? "").split("\n") : c.type === "blockquote" ? (c.content ?? []).flatMap(linesOf) : linesOf(c)) {
+        for (const l of c.type === "codeBlock" ? (c.content?.[0]?.text ?? "").split("\n") : c.type === "blockquote" ? (c.content ?? []).flatMap(lines) : lines(c)) {
           out.push(first ? indent + mark + (mark === "- " ? l.replace(/^\[(?=[ xX]\](?:[ \t]|$))/, "\\[") : l) : pad + guardLine(l));
           first = false;
         }
@@ -358,20 +390,24 @@ function writeList(list: NNode, indent: string): string[] {
   return out;
 }
 
-function writeBlocks(nodes: NNode[]): string[] {
+function writeBlocks(nodes: NNode[], lines: LineWriter): string[] {
   return nodes.flatMap((n) => {
-    if (/List$/.test(n.type)) return writeList(n, "");
-    if (n.type === "heading") return [`${"#".repeat(Number(n.attrs?.level ?? 1))} ${linesOf(n).join(" ")}`];
+    if (/List$/.test(n.type)) return writeList(n, "", lines);
+    if (n.type === "heading") return [`${"#".repeat(Number(n.attrs?.level ?? 1))} ${lines(n).join(" ")}`];
     if (n.type === "horizontalRule") return ["---"];
-    if (n.type === "blockquote") return writeBlocks(n.content ?? []).map((l) => `> ${l}`);
+    if (n.type === "blockquote") return writeBlocks(n.content ?? [], lines).map((l) => `> ${l}`);
     if (n.type === "codeBlock") return [`\`\`\`${n.attrs?.language ?? ""}`, ...(n.content?.[0]?.text ?? "").split("\n").map((l) => (/^```/.test(l) ? ` ${l}` : l)), "```"];
-    return linesOf(n).map(guardLine);
+    return lines(n).map(guardLine);
   });
 }
 
 /** 編集した形 → 保存する文 */
 export function docToNotes(doc: NNode): string {
-  return writeBlocks(doc.content ?? []).join("\n");
+  return writeBlocks(doc.content ?? [], (n) => linesOf(n)).join("\n");
+}
+
+export function prepDocToNotes(doc: NNode): string {
+  return writeBlocks(doc.content ?? [], (n) => linesOf(n, true)).join("\n");
 }
 
 /** 1 行の Markdown を、貼り付け先に合わせた文にする（Slack の太字は *、メールは記号なし） */

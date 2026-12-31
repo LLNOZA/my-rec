@@ -254,7 +254,7 @@
 .cal-mint .cal-section-heading > svg, .cal-mint .cal-summary-notes summary { color: var(--mm-muted); }
 .cal-mint .cal-private .cal-section-heading > svg, .cal-mint .prep-private { color: var(--mm-mint-ink); }
 .cal-mint .cal-readonly { background: var(--mm-sunken); color: var(--mm-muted); }
-.cal-mint .prep-field textarea.input:focus-visible { border-color: var(--mm-mint-ink); outline-color: var(--mm-mint-ink); }
+.cal-mint .prep-field .memo-ed:focus-within { border-color: var(--mm-mint-ink); }
 .cal-mint .prep-file .prep-file-ai input { accent-color: var(--mm-mint-ink); }
 .cal-mint .cal-panel :is(.cal-select, .cal-join-sub, .cal-join-main, .cal-bare) { min-width: 0; max-width: 100%; }
 .cal-mint .cal-panel .cal-join { white-space: normal; overflow-wrap: anywhere; text-align: left; }

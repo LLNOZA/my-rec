@@ -1156,6 +1156,10 @@ export function EventPanel({
   const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));
   /** 閉じたら true */
   const closeNow = async (): Promise<boolean> => {
+    if (box.current?.querySelector(".prep-image-pending")) {
+      toast("画像を追加しています。完了してから閉じてください");
+      return false;
+    }
     const shut = () => (onClose(), true);
     // 変換中の文字・ゲスト欄に打ちかけた宛先を確定させる
     const focused = document.activeElement;

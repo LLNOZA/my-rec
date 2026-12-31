@@ -265,6 +265,29 @@ async fn paste_capture_image() {
     c.delete_capture(&m.id, "ない").await.unwrap();
 }
 
+#[test]
+fn ai_notes_omits_inline_prep_images_only() {
+    use myrec_core::core::ai_notes;
+    let a = "![画像](myrec-prep:a0_Bc-12)";
+    let b = "![画像](myrec-prep:0123456789012345678901234567890123456789)";
+    let mixed = ai_notes(&serde_json::json!({
+        "prep": {
+            "agenda": format!("- 見積{a}{b}確認\n{a}\n- [x] 納期"),
+            "premises": format!("{b} 予算{a}上限 {b}"),
+        }
+    }));
+    let expected = ai_notes(&serde_json::json!({
+        "prep": {"agenda": "- 見積確認\n- [x] 納期", "premises": "予算上限"}
+    }));
+    assert_eq!(mixed, expected);
+    assert!(ai_notes(&serde_json::json!({"prep": {"agenda": a, "premises": b}})).is_null());
+    // 通常のメモ、外部リンク、不正な ID は文字のまま。
+    let plain = "![画像](https://example.org/a) ![画像](myrec-prep:1234567) ![画像](myrec-prep:1234567!)";
+    let kept = ai_notes(&serde_json::json!({"prep": {"agenda": plain}, "notes": a}));
+    assert!(kept.as_str().unwrap().contains(plain));
+    assert!(kept.as_str().unwrap().ends_with(a));
+}
+
 /// 17.15：予定に書いた議題・前提を、その予定から始めた会議に写し、AI に渡すメモに入れる
 #[tokio::test(flavor = "multi_thread")]
 async fn event_prep_flows_into_meeting_and_ai_notes() {
@@ -283,6 +306,10 @@ async fn event_prep_flows_into_meeting_and_ai_notes() {
     assert!(n.contains("【この会議の議題"), "{n}");
     assert!(n.contains("- 見積もりの確認\n- 導入時期"), "{n}");
     assert!(n.contains("予算は 300 万円まで"), "{n}");
+    let rich = myrec_core::core::ai_notes(&serde_json::json!({
+        "prep": {"agenda": "**見積もり**の確認\n- [x] 契約更新\n-5% の条件\n* 納期"}
+    }));
+    assert!(rich.as_str().unwrap().contains("- **見積もり**の確認\n- [x] 契約更新\n- -5% の条件\n- 納期"));
     // 会議の中で書き足す（画面の set_meeting_extra）
     c.set_meeting_extra(&m.id, "prep", serde_json::json!({"agenda": "", "premises": "決裁者は部長"})).unwrap();
     c.set_meeting_extra(&m.id, "notes", serde_json::json!("自分用")).unwrap();

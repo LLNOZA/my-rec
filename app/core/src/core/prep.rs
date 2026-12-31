@@ -112,9 +112,13 @@ impl Core {
     }
 
     pub async fn add_prep_file_b64(self: &Arc<Self>, key: &str, name: &str, data: &str) -> Result<Value> {
+        self.add_prep_file_b64_with_ai(key, name, data, true).await
+    }
+
+    pub async fn add_prep_file_b64_with_ai(self: &Arc<Self>, key: &str, name: &str, data: &str, ai: bool) -> Result<Value> {
         use base64::Engine as _;
         let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| anyhow!("ファイルを読めませんでした"))?;
-        self.add_prep_file(key, name, bytes).await
+        self.prep_client()?.add_prep_file_with_ai(key, name, bytes, ai).await
     }
 
     pub async fn set_prep_file_ai(self: &Arc<Self>, key: &str, file_id: &str, ai: bool) -> Result<Value> {

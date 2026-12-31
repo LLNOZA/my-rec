@@ -369,6 +369,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   useEffect(() => {
     if (!canPaste) return;
     const f = (e: ClipboardEvent) => {
+      if (e.target instanceof Element && e.target.closest(".prep-field")) return;
       const img = imageFromTransfer(e.clipboardData);
       if (!img) return;
       e.preventDefault();
