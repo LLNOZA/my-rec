@@ -438,7 +438,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const [view, setView] = useState<"main" | "caps" | "split">("main");
+  const [view, setView] = useState<"main" | "caps" | "split">("split");
   const split = canSplit && view === "split";
   const splitRef = useRef(split);
   splitRef.current = split;
@@ -852,13 +852,13 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
         </div>
         <div className="note-modes">
           <div className="mm-tabs" role="group" aria-label="ノートの表示">
-            <button type="button" aria-pressed={!showCaps} onClick={() => { setView("main"); setAskOpen(false); }}>まとめ・メモ</button>
-            <button type="button" aria-pressed={view === "caps"} onClick={() => { setView("caps"); setAskOpen(false); }}>字幕</button>
             {canSplit && (
               <button type="button" aria-pressed={split} onClick={() => { setView("split"); setAskOpen(false); }}>
                 <Icon name="columns" />横並び
               </button>
             )}
+            <button type="button" aria-pressed={!showCaps} onClick={() => { setView("main"); setAskOpen(false); }}>まとめ・メモ</button>
+            <button type="button" aria-pressed={view === "caps"} onClick={() => { setView("caps"); setAskOpen(false); }}>字幕</button>
           </div>
           <div className="note-actions">
             <button ref={askBtn} type="button" className="mm-btn mm-ghost mm-sm" aria-expanded={askOpen} onClick={() => setAskOpen((o) => !o)}>
