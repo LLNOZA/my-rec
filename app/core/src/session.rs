@@ -54,7 +54,7 @@ struct Track {
     /// 次に来るはずの塊の時刻
     expected_ns: i64,
     level: f32,
-    // 切り替え時に進行中だった発話は、強制分割後も無音になるまで共有しない。
+    // ミュートした時に進行中だったマイクの発話は、強制分割後も無音になるまで共有しない。
     wait_for_pause: bool,
     reanchor: bool,
 }
@@ -112,7 +112,8 @@ impl Session {
     fn caption_boundary(&mut self, mic_locale: Option<String>) -> i64 {
         let mut pending = vec![];
         for (&k, t) in &mut self.tracks {
-            t.wait_for_pause = mic_locale.is_some() && (t.wait_for_pause || t.seg.speech_pending());
+            // 話の途中でも、表示開始の直後から出す（切れ目のない音声で字幕が出なくなるため）。
+            t.wait_for_pause = false;
             pending.extend(t.seg.flush().into_iter().map(|e| (k, anchored(e, t.anchor_ms))));
         }
         // 旧区間の録音と文字は残し、待っている発言と古い音の余白は共有対象から外す。
@@ -276,10 +277,9 @@ impl Session {
                     last_error: None,
                 };
                 if let Some(since) = self.caption_since_ms {
-                    let t = self.tracks.get_mut(&track).unwrap();
-                    // ヘルパーの送信待ちだった音声と、切り替え前から続いている発話を除く。
-                    if start_ms < since { t.wait_for_pause = true; }
-                    if !t.wait_for_pause && !(self.mic_muted && track == TrackKind::Mic) {
+                    let t = &self.tracks[&track];
+                    // 表示開始より前に終わった区間だけを除く。開始をまたぐ発話は出す。
+                    if end_ms > since && !t.wait_for_pause && !(self.mic_muted && track == TrackKind::Mic) {
                         if let Some(q) = &self.recognition { q.allow_caption(&row.id, track); }
                     }
                 }

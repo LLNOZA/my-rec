@@ -209,7 +209,7 @@ export function CaptionControls({ meetingId, engine }: { meetingId: string; engi
           {state === "ended" && <p>会議アプリで共有を停止し、字幕の別窓を閉じてください。</p>}
           {open && !live && <p className="caption-instruction">{state === "ready"
             ? "参加者に翻訳を伝え、会議アプリで「myrec 字幕」の窓だけを共有してから表示を始めてください。"
-            : "ここから再開すると、新しく話した内容だけが表示されます。"}</p>}
+            : "ここから再開すると、話の途中でもすぐに表示されます。"}</p>}
           {live && <p>「今すぐ隠す」で字幕をすべて消し、翻訳を止めます。録音と文字起こしは続きます。</p>}
           {!live && <button type="button" className="btn btn-md btn-primary caption-start" disabled={!!busy}
             onClick={() => run(open ? "begin" : "open", meetingId, options)}>

@@ -106,9 +106,14 @@ impl Board {
         if p["_remote"] == true || p["runId"] != self.run || p["captionEligible"] != true || p["hidden"] != false {
             return false;
         }
-        let Some(start) = p["startMs"].as_i64().filter(|t| *t >= self.start) else {
+        let Some(start) = p["startMs"].as_i64() else {
             return false;
         };
+        // 表示開始をまたぐ発話は出し、開始までに終わった発話は除く。
+        let end = p["endMs"].as_i64().unwrap_or(start);
+        if end <= self.start {
+            return false;
+        }
         let lane = match p["speaker"].as_str() {
             Some("me") => 0,
             Some("browser") => 1,
@@ -137,7 +142,7 @@ impl Board {
             Row {
                 id: id.into(),
                 start,
-                end: p["endMs"].as_i64().unwrap_or(start),
+                end,
                 joined: None,
                 lane,
                 from,
@@ -668,7 +673,8 @@ mod tests {
         for (k, v) in [
             ("meetingId", json!("other")),
             ("runId", json!("old")),
-            ("startMs", json!(99)),
+            ("startMs", Value::Null),
+            ("endMs", json!(100)),
             ("hidden", json!(true)),
             ("revision", json!(1)),
             ("_remote", json!(true)),
@@ -682,6 +688,7 @@ mod tests {
         }
         assert!(b.receive(&p));
         assert!(!b.receive(&p));
+        assert!(board().receive(&speech("straddle", 50, "途中から", true)));
         let (_, body) = b.take_request(0).unwrap();
         for output in [body, b.frame()] {
             let s = output.to_string();
