@@ -20,8 +20,10 @@ struct MyrecApp: App {
         .onChange(of: phase) { _, p in
             if p == .active {
                 model.resumeIfInterrupted()
+                model.pauseTalk(false)
                 model.startLoop()
             } else if p == .background {
+                model.pauseTalk(true)
                 model.flushWrites()
                 // 録音中は、字幕を送り続けるために止めない
                 if model.live == nil { model.stopLoop() }

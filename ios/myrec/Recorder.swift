@@ -1,5 +1,43 @@
 import AVFoundation
 
+/// 同時翻訳中の区間に付ける印。epoch は訳す区間だけにある（TalkSession の番号）
+struct TalkTag: Equatable {
+    var language: String
+    var epoch: Int?
+}
+
+/// 発言の区切りと、その区間の印。印を変えたら、そこまでの区間は前の印で閉じる
+struct SegmentCutter {
+    enum Event {
+        case speaking(Bool)
+        case segment(Recorder.Segment)
+    }
+    private var seg = Segmenter()
+    private var tag: TalkTag?
+    /// 中断していた分
+    var shiftMs = 0.0
+    var positionMs: Double { seg.positionMs + shiftMs }
+
+    mutating func push(_ samples: [Int16]) -> [Event] { events(seg.push(samples)) }
+    mutating func flush() -> [Event] { events(seg.flush()) }
+    mutating func change(to next: TalkTag?) -> [Event] {
+        let out = events(seg.cut(next == nil ? VadConfig() : .talk))
+        tag = next
+        return out
+    }
+
+    private func events(_ evs: [VadEvent]) -> [Event] {
+        evs.map { e in
+            switch e {
+            case .start: return .speaking(true)
+            case .end: return .speaking(false)
+            case .segment(let a, let b, let s):
+                return .segment(Recorder.Segment(startMs: a + Int(shiftMs), endMs: b + Int(shiftMs), samples: s, language: tag?.language, talkEpoch: tag?.epoch))
+            }
+        }
+    }
+}
+
 /// マイクを 16kHz モノラルで取り込み、発言ごとに区切る。同時に、全体を m4a（AAC）で残す。
 /// 画面を閉じても続く（Info.plist の UIBackgroundModes: audio）。電話などで止まった間は「中断」として知らせる
 final class Recorder {
@@ -7,6 +45,10 @@ final class Recorder {
         let startMs: Int
         let endMs: Int
         let samples: [Int16]
+        /// 認識する言語（nil は設定の言語）
+        var language: String?
+        /// 同時翻訳で訳す区間（TalkSession の番号）
+        var talkEpoch: Int?
     }
 
     var onSegment: ((Segment) -> Void)?
@@ -21,9 +63,8 @@ final class Recorder {
     private var converter: AVAudioConverter?
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(vadSampleRate), channels: 1, interleaved: true)!
     private var file: AVAudioFile?
-    private var seg = Segmenter()
+    private var cutter = SegmentCutter()
     private let q = DispatchQueue(label: "jp.myrec.recorder")
-    private var shiftMs = 0.0
     private var interruptedAt: Date?
     private var observers: [NSObjectProtocol] = []
     private var running = false
@@ -93,17 +134,21 @@ final class Recorder {
     private func process(_ samples: [Int16], _ buf: AVAudioPCMBuffer) {
         try? file?.write(from: buf)
         onLevel?(Float(rms(samples[...])))
-        handle(seg.push(samples))
+        handle(cutter.push(samples))
     }
 
-    private func handle(_ evs: [VadEvent]) {
+    private func handle(_ evs: [SegmentCutter.Event]) {
         for e in evs {
             switch e {
-            case .start: onSpeaking?(true)
-            case .end: onSpeaking?(false)
-            case .segment(let a, let b, let s): onSegment?(Segment(startMs: a + Int(shiftMs), endMs: b + Int(shiftMs), samples: s))
+            case .speaking(let on): onSpeaking?(on)
+            case .segment(let s): onSegment?(s)
             }
         }
+    }
+
+    /// 同時翻訳の言語を変える・終える（nil）。取り込みと同じ列で、そこまでの区間を閉じてから変える
+    func setTalk(_ tag: TalkTag?) {
+        q.async { self.handle(self.cutter.change(to: tag)) }
     }
 
     private func handleInterruption(_ n: Notification) {
@@ -111,7 +156,7 @@ final class Recorder {
         if type == .began {
             guard interruptedAt == nil else { return }
             interruptedAt = Date()
-            q.async { self.handle(self.seg.flush()) }
+            q.async { self.handle(self.cutter.flush()) }
             onInterrupted?(true)
         } else {
             resumeAfterInterruption()
@@ -131,8 +176,8 @@ final class Recorder {
         let elapsed = Date().timeIntervalSince(since) * 1000
         interruptedAt = nil
         q.async {
-            let at = self.seg.positionMs + self.shiftMs
-            self.shiftMs += elapsed
+            let at = self.cutter.positionMs
+            self.cutter.shiftMs += elapsed
             self.onGap?(Int(at), Int(at + elapsed))
         }
         onInterrupted?(false)
@@ -148,7 +193,7 @@ final class Recorder {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         q.sync {
-            self.handle(self.seg.flush())
+            self.handle(self.cutter.flush())
             self.file = nil
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

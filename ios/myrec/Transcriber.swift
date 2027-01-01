@@ -34,6 +34,11 @@ enum Transcriber {
         await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) } }
     }
 
+    /// この言語を端末の中だけで認識できるか
+    static func supportsOnDevice(_ locale: String) -> Bool {
+        SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition ?? false
+    }
+
     /// iPhone 内蔵（音声を外に送らない）。この言語が端末内で使えなければ、送らずに断る
     static func onDevice(wav: URL, locale: String, hints: [String] = []) async throws -> String {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: locale)), rec.isAvailable else {

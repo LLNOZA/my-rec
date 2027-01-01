@@ -6,6 +6,8 @@ struct LiveView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var marked = 0
     @State private var memo = false
+    @State private var talkStarting = false
+    @State private var talkError: String?
 
     var body: some View {
         if let live = model.live {
@@ -88,18 +90,34 @@ struct LiveView: View {
                 }
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    model.addHighlight()
-                    marked += 1
-                } label: {
-                    Label(marks > 0 ? "印をつける（\(marks)）" : "印をつける", systemImage: "star")
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+            // 1 列に入らなければ段を分ける（文字を切らない）
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    markButton(marks)
+                    talkButton
+                    memoButton
                 }
-                .sensoryFeedback(.success, trigger: marked)
-                Button { memo = true } label: { Label("メモ", systemImage: "square.and.pencil").frame(maxWidth: .infinity).padding(.vertical, 10) }
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        markButton(marks)
+                        memoButton
+                    }
+                    talkButton
+                }
+                VStack(spacing: 10) {
+                    markButton(marks)
+                    memoButton
+                    talkButton
+                }
             }
             .buttonStyle(.bordered)
+            .sensoryFeedback(.success, trigger: marked)
+            .alert("同時翻訳を始められません", isPresented: Binding(get: { talkError != nil }, set: { if !$0 { talkError = nil } })) {
+                Button("閉じる", role: .cancel) {}
+            } message: { Text((talkError ?? "") + "\n録音は続いています。") }
+            .fullScreenCover(isPresented: Binding(get: { model.talk != nil }, set: { if !$0 { model.endTalk() } })) {
+                if let talk = model.talk { TalkView(talk: talk, live: live) }
+            }
             .sheet(isPresented: $memo) { MemoSheet(id: live.meetingId, live: true) }
             .disabled(live.stopping)
             .padding(.horizontal, 16).padding(.top, 10)
@@ -118,6 +136,34 @@ struct LiveView: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
         }
         .interactiveDismissDisabled()
+    }
+
+    private func markButton(_ marks: Int) -> some View {
+        Button {
+            model.addHighlight()
+            marked += 1
+        } label: { actionLabel(marks > 0 ? "印をつける（\(marks)）" : "印をつける", "star") }
+    }
+    private var memoButton: some View {
+        Button { memo = true } label: { actionLabel("メモ", "square.and.pencil") }
+    }
+    private var talkButton: some View {
+        Button {
+            talkStarting = true
+            Task {
+                do { try await model.startTalk() } catch { talkError = error.localizedDescription }
+                talkStarting = false
+            }
+        } label: { actionLabel("同時翻訳", "character.bubble") }
+        .disabled(talkStarting)
+    }
+    private func actionLabel(_ text: String, _ icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+            Text(text).font(.subheadline).lineLimit(1).fixedSize()
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 4)
+        .accessibilityElement(children: .ignore).accessibilityLabel(text)
     }
 }
 

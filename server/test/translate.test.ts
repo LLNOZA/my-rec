@@ -26,7 +26,7 @@ async function ready(translation: TranslationOptions & { fetch: typeof fetch }) 
 const modelInfo = () => Response.json({ type: "model", id: "test-model-id" });
 const badKey = { available: false, reason: "anthropic_not_configured", detail: "authentication_failed" };
 
-test("翻訳は有効な端末だけ。未認証・キー未設定時の照会は外部に接続せず、キーやモデルを返さない", async t => {
+test("翻訳は有効な device と web だけ。未認証・キー未設定時の照会は外部に接続せず、キーやモデルを返さない", async t => {
   const calls: string[] = [];
   const c = await setup({ translation: { fetch: async (url, opts) => {
     calls.push(String(opts?.method) + " " + new URL(String(url)).pathname);
@@ -36,21 +36,37 @@ test("翻訳は有効な端末だけ。未認証・キー未設定時の照会�
   const web = issueToken(c.app.db, "web", "web").token;
   const mcp = issueToken(c.app.db, "mcp", "mcp").token;
   const revoked = issueToken(c.app.db, "old");
-  c.app.db.prepare("UPDATE tokens SET revoked_at = '2026-11-10' WHERE id = ?").run(revoked.id);
-  for (const [tok, expected] of [[null, 401], [web, 403], [mcp, 403], [revoked.token, 401]] as const) {
+  const oldWeb = issueToken(c.app.db, "old-web", "web");
+  for (const { id } of [revoked, oldWeb]) c.app.db.prepare("UPDATE tokens SET revoked_at = '2026-11-10' WHERE id = ?").run(id);
+  for (const [tok, expected] of [[null, 401], [mcp, 403], [revoked.token, 401], [oldWeb.token, 401]] as const) {
     for (const r of [await c.req("GET", path + "/status", undefined, tok), await c.req("POST", path, input, tok)]) {
       assert.equal(r.status, expected);
       assert.equal(r.res.headers.get("cache-control"), "no-store");
     }
   }
-  assert.deepEqual((await c.req("GET", path + "/status")).json, { available: false, reason: "anthropic_not_configured" });
-  assert.equal((await c.req("POST", path, input)).status, 503);
+  for (const tok of [undefined, web]) {
+    assert.deepEqual((await c.req("GET", path + "/status", undefined, tok)).json, { available: false, reason: "anthropic_not_configured" });
+    assert.equal((await c.req("POST", path, input, tok)).status, 503);
+  }
   await c.req("PUT", "/v1/config", { anthropicApiKey: key });
   assert.equal(calls.length, 0);
   const status = await c.req("GET", path + "/status", undefined, c.otherUserToken());
   assert.deepEqual(calls, ["GET /v1/models/" + TRANSLATE_MODEL]);
   assert.equal(status.res.headers.get("cache-control"), "no-store");
   assert.deepEqual(status.json, { available: true });
+  assert.deepEqual((await c.req("GET", path + "/status", undefined, web)).json, { available: true });
+});
+
+test("web のトークン（iPhone）でも訳せる。件数は同じ利用者の端末と合わせて数える", async t => {
+  const c = await ready({ fetch: async () => reply() });
+  t.after(() => c.close());
+  const web = issueToken(c.app.db, "iPhone", "web").token;
+  const r = await c.req("POST", path, input, web);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, { requestId: input.requestId, ...ok });
+  assert.equal(r.res.headers.get("cache-control"), "no-store");
+  for (let i = 1; i < 40; i++) assert.equal((await c.req("POST", path, input, i % 2 ? web : undefined)).status, 200);
+  assert.equal((await c.req("POST", path, input, web)).status, 429);
 });
 
 test("翻訳依頼は ja↔en のみ、表示対象の原文500字と文脈2件合計300字まで、本文は8KiBまで", async t => {
