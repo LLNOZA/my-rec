@@ -12,6 +12,9 @@ struct VadConfig {
     var minSegmentMs = 300.0
     var startFrames = 3
     var padMs = 150.0
+
+    /// 同時翻訳中。訳を早く出すため短く区切る（Mac の app/core/src/session.rs の current_vad と同じ値）
+    static let talk = VadConfig(endSilenceMs: 420, maxSegmentMs: 4500)
 }
 
 enum VadEvent: Equatable {
@@ -142,6 +145,17 @@ struct Segmenter {
             out.append(.end)
         }
         pending = []
+        return out
+    }
+
+    /// 話の途中でも区間を閉じ、決まりを変えて数え続ける。前の音は次の区間の余白にも入れない
+    mutating func cut(_ next: VadConfig) -> [VadEvent] {
+        let rest = pending // 1 こまに満たない分。捨てると録音の時刻がずれる
+        let out = flush()
+        pending = rest
+        pre = []
+        voicedRun = 0
+        cfg = next
         return out
     }
 }

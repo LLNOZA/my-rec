@@ -1,4 +1,4 @@
-// Mac の共有字幕専用。会議・参加者・メモ・添付・用語集を参照しない。
+// Mac の共有字幕と iPhone の対面翻訳で使う。会議・参加者・メモ・添付・用語集を参照しない。
 import Anthropic from "@anthropic-ai/sdk";
 import type { SqlDb } from "./sql.ts";
 import { HttpError } from "./service.ts";

@@ -5,6 +5,8 @@ struct APIError: LocalizedError {
     var status: Int
     var code: String
     var message: String
+    /// サーバーが待つように言った秒数（なければ 0）
+    var retryAfter = 0
     var errorDescription: String? { message }
     static let offline = APIError(status: 0, code: "offline", message: "サーバーにつながりません")
 }
@@ -41,7 +43,8 @@ struct API {
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let parsed = (try? JSON.parse(d)) ?? .null
         guard (200..<300).contains(status) else {
-            throw APIError(status: status, code: parsed["error"].string ?? "http_\(status)", message: parsed["message"].string ?? "サーバーがエラーを返しました（\(status)）")
+            throw APIError(status: status, code: parsed["error"].string ?? "http_\(status)", message: parsed["message"].string ?? "サーバーがエラーを返しました（\(status)）",
+                           retryAfter: (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) } ?? 0)
         }
         return parsed
     }

@@ -473,10 +473,10 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
     return json(200, await d.speechmatics.request(uid, tokenId, body, forDevice), headers);
   }
 
-  // 翻訳字幕は有効な端末トークンだけ。会議データも同期用の経路も使わない。
+  // 翻訳は有効な device（Mac）と web（iPhone・ブラウザ）のトークンだけ。会議データも同期用の経路も使わない。
   if ((path === "/v1/translate/status" && method === "GET") || (path === "/v1/translate" && method === "POST")) {
-    if (!d.db.prepare("SELECT 1 FROM tokens WHERE id = ? AND kind = 'device' AND revoked_at IS NULL").get(tokenId)) {
-      throw new HttpError(403, "device_only", "Macアプリからログインしてください");
+    if (!d.db.prepare("SELECT 1 FROM tokens WHERE id = ? AND kind IN ('device', 'web') AND revoked_at IS NULL").get(tokenId)) {
+      throw new HttpError(403, "forbidden", "同時翻訳を使うには、アプリからログインしてください");
     }
     const headers = { "Cache-Control": "no-store" };
     if (method === "GET") return json(200, await d.translator.status(getAnthropicKey(d.db)), headers);

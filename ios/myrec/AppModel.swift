@@ -110,6 +110,10 @@ final class AppModel {
     var uploadNote: String?
     var lastSyncedAt: Date?
     var live: LiveState?
+    /// 対面の同時翻訳（17.104）。画面を出している間だけあり、その間だけ画面を消さない
+    private(set) var talk: TalkSession? {
+        didSet { UIApplication.shared.isIdleTimerDisabled = talk != nil }
+    }
     var toast: String?
 
     var engine: EngineKind
@@ -603,22 +607,31 @@ final class AppModel {
         saveMeta()
     }
 
-    private func onSegment(_ seg: Recorder.Segment, _ state: LiveState) {
+    private func onSegment(_ raw: Recorder.Segment, _ state: LiveState) {
         state.pending += 1
         let kind = state.engine
-        let lang = language
+        let lang = raw.language ?? language
         let hints = vocabulary
         let api = self.api
-        let work: @MainActor () async -> Void = { [weak self] in
+        let id = ulid()
+        // やり直しでも同じ言語で認識する。やり直した区間は訳さない
+        var seg = raw
+        seg.language = lang
+        seg.talkEpoch = nil
+        let talk = talk.flatMap { $0.accepts(raw.talkEpoch) ? $0 : nil }
+        if let l = TalkLang.allCases.first(where: { $0.locale == lang }) { talk?.begin(id: id, lang: l, startMs: seg.startMs, endMs: seg.endMs) }
+        let work: @MainActor () async -> Void = { [weak self, seg] in
             defer { state.pending -= 1 }
             do {
                 let text = try await Transcriber.text(seg.samples, kind: kind, api: api, language: lang, hints: hints)
                 let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                talk?.heard(id: id, text: t)
                 guard !t.isEmpty else { return }
                 self?.mutate(state.meetingId, pushAfter: 4) { d in
-                    d.appendUtterance(id: ulid(), startMs: seg.startMs, endMs: seg.endMs, text: t, engine: kind.rawValue)
+                    d.appendUtterance(id: id, startMs: seg.startMs, endMs: seg.endMs, text: t, engine: kind.rawValue)
                 }
             } catch {
+                talk?.unheard(id: id)
                 state.failed.append(seg)
                 state.failedCount = state.failed.count
                 state.error = error.localizedDescription
@@ -647,6 +660,68 @@ final class AppModel {
         for s in segs { onSegment(s, state) }
     }
 
+    /// 同時翻訳を始める。使えなければ理由を投げ、録音には触らない
+    func startTalk() async throws {
+        guard let state = live, !state.stopping, talk == nil else { return }
+        var send: TalkSession.Send?
+        #if DEBUG
+        if TalkDemo.mode != nil { send = TalkDemo.send }
+        #endif
+        if send == nil {
+            // 内蔵の認識が使えないとき、勝手に OpenAI へ切り替えて音声を外に送らない
+            if state.engine == .device, !TalkLang.allCases.allSatisfy({ Transcriber.supportsOnDevice($0.locale) }) {
+                throw AppError(message: "この iPhone の内蔵の音声認識は、日本語と英語の両方には対応していません。設定で OpenAI を選んでください。")
+            }
+            guard let api else { throw AppError(message: "ログインしてください") }
+            if let problem = await TalkServer.problem(api) { throw AppError(message: problem) }
+            send = TalkServer.send(api)
+        }
+        // 確かめている間に録音が終わった
+        guard let send, live === state, !state.stopping, talk == nil else { return }
+        talk = TalkSession(send: send)
+        if UIApplication.shared.applicationState == .background { talk?.pause() }
+        applyTalk()
+    }
+
+    /// 話す言語を変える（もう片方が押されるまで続く）
+    func switchTalk(_ lang: TalkLang) {
+        guard let talk, talk.lang != lang else { return }
+        talk.choose(lang)
+        applyTalk()
+    }
+
+    /// 翻訳だけ終える。録音と文字起こしは設定の言語で続く
+    func endTalk() {
+        guard let talk else { return }
+        talk.close()
+        self.talk = nil
+        recorder?.setTalk(nil)
+    }
+
+    /// アプリが裏にいる間は訳さない。戻ったら、その後の発言から訳す
+    func pauseTalk(_ on: Bool) {
+        guard let talk, talk.paused != on else { return }
+        if on { talk.pause() } else { talk.resume() }
+        recorder?.setTalk(talk.tag)
+    }
+
+    private func applyTalk() {
+        guard let talk else { return }
+        var tag = talk.tag
+        #if DEBUG
+        if TalkDemo.mode != nil, let state = live {
+            tag.epoch = nil // マイクの音は訳さない
+            let lang = talk.lang, id = ulid(), ms = Int(Date().timeIntervalSince(state.startedAt) * 1000)
+            Task {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                talk.begin(id: id, lang: lang, startMs: ms, endMs: ms + 500)
+                talk.heard(id: id, text: TalkDemo.line(lang).text)
+            }
+        }
+        #endif
+        recorder?.setTalk(tag)
+    }
+
     /// 録音中の「今」に印を付ける
     func addHighlight() {
         guard let state = live else { return }
@@ -662,6 +737,7 @@ final class AppModel {
     func stopRecording() async {
         guard let state = live, !state.stopping else { return }
         state.stopping = true
+        endTalk()
         let stoppedMs = Int(Date().timeIntervalSince(state.startedAt) * 1000)
         recorder?.stop()
         recorder = nil
