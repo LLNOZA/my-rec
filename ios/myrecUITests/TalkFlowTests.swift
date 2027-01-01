@@ -51,6 +51,18 @@ final class TalkFlowTests: XCTestCase {
         finish()
     }
 
+    func testBusyAsksToWait() throws {
+        try record("busy")
+        app.buttons["同時翻訳"].tap()
+        expect("talk-ja-note", "混み合っています。少し待ってください。")
+        expect("talk-en-note", "Translation is busy. Please wait a moment.")
+        expect("talk-ja-current", ja)
+        turn("反転")
+        shot("talk-11-busy")
+        app.buttons["録音画面に戻る"].tap()
+        finish()
+    }
+
     func testFailureKeepsOriginal() throws {
         try record("fail")
         app.buttons["同時翻訳"].tap()

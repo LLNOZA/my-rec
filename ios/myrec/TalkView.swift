@@ -150,6 +150,7 @@ private struct TalkHalf: View {
     }
 
     private func note(_ r: TalkRow) -> String {
+        if r.busy { return side == .ja ? "混み合っています。少し待ってください。" : "Translation is busy. Please wait a moment." }
         if r.state == .failed { return side == .ja ? "翻訳できませんでした。もう一度話してください。" : "Translation unavailable. Please say it again." }
         return side == .ja ? "翻訳しています…" : "Translating…"
     }

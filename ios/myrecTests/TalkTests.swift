@@ -125,6 +125,7 @@ final class TalkBoardTests: XCTestCase {
             say(&b, "b", .ja, 1000, "二。", 1)
             XCTAssertNil(b.next(now: at(1)))
             XCTAssertEqual(row(b, "b")?.state, .failed, "待つ間の文は、あとからも送らない")
+            XCTAssertEqual([row(b, "a")?.busy, row(b, "b")?.busy], [status == 429, status == 429], "混み合っていると出すのは利用の上限だけ")
             say(&b, "c", .ja, 2000, "三。", open + 0.1)
             XCTAssertEqual(b.next(now: at(open + 0.1))?.id, "c")
         }

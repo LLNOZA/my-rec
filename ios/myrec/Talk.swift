@@ -21,6 +21,8 @@ struct TalkRow: Identifiable, Equatable {
     var state = State.hearing
     /// 続きの区間と一度つないだか
     var joined = false
+    /// 利用の上限（429）で訳せなかった。待てば使える
+    var busy = false
     /// 文字になった時刻（待ちすぎを見る）
     var at: Date
 
@@ -60,6 +62,7 @@ struct TalkBoard: Equatable {
     private var sending: [TalkLang: String] = [:]
     /// 429・503 などのあと、ここまでは送らない
     private(set) var blockedUntil: Date?
+    private var limited = false
 
     /// 区間ができた。文字になる前に、録音の順で場所を取る
     mutating func begin(id: String, lang: TalkLang, startMs: Int, endMs: Int, now: Date) {
@@ -103,7 +106,10 @@ struct TalkBoard: Equatable {
             var n = 0
             for i in rows.indices.reversed() where rows[i].lang == lang && rows[i].state == .pending {
                 n += 1
-                if blocked || n > 3 || now.timeIntervalSince(rows[i].at) > 8 { rows[i].state = .failed }
+                if blocked || n > 3 || now.timeIntervalSince(rows[i].at) > 8 {
+                    rows[i].state = .failed
+                    rows[i].busy = blocked && limited
+                }
             }
             // 続きを待っている文があるうちは、同じ言語の後の文を先に送らない
             guard sending[lang] == nil, !rows.contains(where: { $0.lang == lang && $0.state == .waiting }),
@@ -125,6 +131,7 @@ struct TalkBoard: Equatable {
         guard let lang = sending.first(where: { $0.value == id })?.key else { return }
         sending[lang] = nil
         if case .failed(let status, let retry) = reply {
+            if [401, 403, 429, 503].contains(status) { limited = status == 429 }
             switch status {
             case 401, 403: blockedUntil = .distantFuture
             case 429: blockedUntil = now.addingTimeInterval(Double(min(max(retry, 1), 86_400)))
@@ -139,7 +146,9 @@ struct TalkBoard: Equatable {
             rows[i].translated = text
             rows[i].state = text.isEmpty ? .failed : .ok
         case .needMore: rows[i].state = rows[i].joined ? .failed : .waiting
-        case .failed: rows[i].state = .failed
+        case .failed(let status, _):
+            rows[i].state = .failed
+            rows[i].busy = status == 429
         }
     }
 
@@ -324,7 +333,7 @@ enum TalkServer {
 }
 
 #if DEBUG
-/// 自動試験・画面の確認用（MYREC_DEMO_TRANSLATE=1・long・fail）。マイクもサーバーの翻訳も使わず、決まった発言と訳を出す
+/// 自動試験・画面の確認用（MYREC_DEMO_TRANSLATE=1・long・fail・busy）。マイクもサーバーの翻訳も使わず、決まった発言と訳を出す
 enum TalkDemo {
     static var mode: String? { ProcessInfo.processInfo.environment["MYREC_DEMO_TRANSLATE"] }
 
@@ -339,6 +348,7 @@ enum TalkDemo {
 
     static let send: TalkSession.Send = { q in
         try? await Task.sleep(nanoseconds: 700_000_000)
+        if mode == "busy" { return .failed(status: 429, retryAfter: 30) }
         return mode == "fail" ? .failed(status: 502, retryAfter: 0) : .ok(line(q.from).translated)
     }
 }
