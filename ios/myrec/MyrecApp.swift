@@ -16,6 +16,10 @@ struct MyrecApp: App {
             RootView()
                 .environment(model)
                 .tint(Color("AccentColor"))
+                #if DEBUG
+                // 画面の試験用。シミュレータの表示の切り替えは、端末によって効かない
+                .preferredColorScheme(ProcessInfo.processInfo.environment["MYREC_DEMO_DARK"] == "1" ? .dark : nil)
+                #endif
         }
         .onChange(of: phase) { _, p in
             if p == .active {

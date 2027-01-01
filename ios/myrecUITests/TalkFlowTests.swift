@@ -6,10 +6,6 @@ final class TalkFlowTests: XCTestCase {
     private let en = "Yes, the first Monday works for us.", enInJa = "はい、最初の月曜日で大丈夫です。"
     private var app: XCUIApplication!
 
-    override func tearDown() {
-        XCUIDevice.shared.appearance = .light
-    }
-
     func testTalkFlow() throws {
         try record("1")
         shot("talk-1-live")
@@ -76,8 +72,7 @@ final class TalkFlowTests: XCTestCase {
     }
 
     func testDark() throws {
-        try record("1")
-        XCUIDevice.shared.appearance = .dark
+        try record("1", dark: true)
         app.buttons["同時翻訳"].tap()
         expect("talk-en-current", jaInEn)
         turn("反転")
@@ -116,7 +111,7 @@ final class TalkFlowTests: XCTestCase {
     // ----------------------------------------------------------------
 
     /// 録音中の画面まで進む
-    private func record(_ mode: String, size: String? = nil) throws {
+    private func record(_ mode: String, size: String? = nil, dark: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         guard env["MYREC_SERVER"] != nil else { throw XCTSkip("MYREC_SERVER がありません") }
         continueAfterFailure = false
@@ -125,6 +120,7 @@ final class TalkFlowTests: XCTestCase {
         for k in ["MYREC_SERVER", "MYREC_PASSWORD"] { app.launchEnvironment[k] = env[k] }
         app.launchEnvironment["MYREC_TAB"] = "home"
         app.launchEnvironment["MYREC_DEMO_TRANSLATE"] = mode
+        if dark { app.launchEnvironment["MYREC_DEMO_DARK"] = "1" }
         app.launch()
         let start = app.buttons["録音を始める"]
         XCTAssertTrue(start.waitForExistence(timeout: 20))
