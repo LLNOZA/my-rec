@@ -692,7 +692,6 @@ const toLocalInput = (iso: string) => {
 };
 const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "00:00"}:00`).toISOString();
 
-/** 保存で送る中身。新しい予定（id が空）はすべて送り、説明・予定あり・リマインダー・色は直したときだけ送る */
 /** 保存で送る中身。直した項目だけを送る（送らない項目は今のまま。開いているあいだに外で動いた日時などを、古い中身で戻さない）。all：すべて送る（別のアカウントに作り直すとき） */
 const saveBody = (e: MacEvent, base: MacEvent, all = false): Partial<MacEvent> => {
   const isNew = !e.id || all;
@@ -858,8 +857,8 @@ export function EventPanel({
   recording?: ReactNode;
   /** 閉じる操作をせずに画面が替わったとき、直した所を保存する。予定を消したときは current を false にする */
   keepEdits?: MutableRefObject<boolean>;
-  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false。null は外で消えた知らせで、書きかけがあれば false */
-  rebase?: MutableRefObject<((fresh: MacEvent | null) => boolean) | null>;
+  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false */
+  rebase?: MutableRefObject<((fresh: MacEvent) => boolean) | null>;
 }) {
   const isNew = !event.id;
   const inMeeting = where !== "window";
@@ -1077,7 +1076,6 @@ export function EventPanel({
     rebase.current = (fresh) => {
       const L = latest.current;
       if (L.busy || inflight.current) return false;
-      if (!fresh) return !L.dirty;
       const was = L.base, now: MacEvent = { ...fresh, notes: notesToHtml(fresh.notes) };
       const same = (k: keyof MacEvent) => JSON.stringify(L.e[k]) === JSON.stringify(was[k]);
       const out: MacEvent = { ...now };
@@ -1187,6 +1185,18 @@ export function EventPanel({
       }
       if (!isGoogle && (colorChanged || (isNew && e.color))) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
       const shown: MacEvent = { ...e, ...saved, id, color: e.color ?? null, addMeet: undefined };
+      // 繰り返しをまとめて直すと、返ってくるのは最初の回。会議の予定は、この回の日時のまま
+      const series = inMeeting && event.recurring && scope !== "this";
+      if (series) Object.assign(shown, { start: e.start, end: e.end });
+      const shownId = series ? e.id : id; // 続けて直したとき、繰り返しの元の予定に書かない
+      // 送らなかった項目は、保存で返ってきた今の中身にする（日時は 1 組）
+      const outside: Partial<MacEvent> = {};
+      if (!isNew && !series && saved) {
+        const same = (...ks: (keyof MacEvent)[]) => ks.every((k) => JSON.stringify(snap[k]) === JSON.stringify(base[k]));
+        const moved = Date.parse(saved.start) !== Date.parse(snap.start) || Date.parse(saved.end) !== Date.parse(snap.end) || saved.allDay !== snap.allDay;
+        if (moved && same("start", "end", "allDay")) Object.assign(outside, { start: saved.start, end: saved.end, allDay: saved.allDay });
+        for (const k of ["title", "location"] as const) if (same(k) && saved[k] !== undefined) outside[k] = saved[k];
+      }
       adopted.current.add(shown);
       lastSaved.current = shown;
       // 表・選んでいる予定・この画面を、ひとまとめに新しい中身にする（途中の描画で、もう一度作る・初めに戻すことがないように）
@@ -1197,12 +1207,15 @@ export function EventPanel({
         if (!quiet && !inline) return;
         // 開いたまま。保存した中身を次に比べる元にし、保存しているあいだに直した所は画面に残す
         setE((cur) => {
-          const next = mergeSaved(cur, snap, { ...saved, id });
+          const next = mergeSaved(cur, snap, { ...saved, id: shownId });
           // Mac のURLは編集中の文字を保存応答で上書きしない。
           if (!isGoogle && cur.url !== snap.url) next.url = cur.url;
+          // 保存しているあいだに直した項目は、画面のまま
+          if (outside.start && cur.start === snap.start && cur.end === snap.end && cur.allDay === snap.allDay) Object.assign(next, { start: outside.start, end: outside.end, allDay: outside.allDay });
+          for (const k of ["title", "location"] as const) if (outside[k] !== undefined && cur[k] === snap[k]) next[k] = outside[k]!;
           return next;
         });
-        setBase(mergeSaved(snap, snap, { ...saved, id }));
+        setBase({ ...mergeSaved(snap, snap, { ...saved, id: shownId }), ...outside });
         setAutoSaved(isNew ? "made" : "saved");
       });
       if (quiet) return true;
@@ -1260,14 +1273,12 @@ export function EventPanel({
     const saving = dirty && !validationError && writable ? runSave(quietOK) : null;
     // ブラウザ版は告知の確認が続くので、招待を送るかの確認と重ねない。そのまま保存できるときは待たない（タブの共有は、押してから数秒しか許されない）
     if (isWeb && saving && !quietOK && !(await saving)) return toast("予定の変更を保存しなかったので、記録は始めていません");
-    const now = saving ? (lastSaved.current ?? e) : base;
+    // 確認が要る保存を待たずに始めるとき（Mac）は、取りやめることもあるので、いまカレンダーにある中身で始める
+    const now = saving ? (lastSaved.current ?? (quietOK ? e : base)) : base;
     const m = await onStart(now, bot, openedUrl);
     if (!saving || !m) return;
     // 始めたあとで保存の結果が決まった（取りやめた・別のカレンダーへ移した）：会議の結び付けを、実際の予定に合わせる
-    const ok = await saving;
-    const real = ok ? (lastSaved.current ?? now) : base;
-    if (!ok && now.title !== base.title) await api.renameMeeting(m.id, base.title || "無題の会議").catch(() => {});
-    if (!ok && now.attendees !== base.attendees) await api.setMeetingExtra(m.id, "participants", base.attendees.filter((a) => !a.self).map((a) => ({ name: a.name || a.email || "", email: a.email }))).catch(() => {});
+    const real = (await saving) ? (lastSaved.current ?? now) : base;
     if (JSON.stringify(eventLink(real)) !== JSON.stringify(eventLink(now))) await api.setMeetingExtra(m.id, "calendarEvent", eventLink(real)).catch((err) => toast(`会議との結び付きを更新できませんでした：${errorMessage(err)}`));
   };
   const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));

@@ -69,7 +69,7 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
   const readAt = useRef(0);
   const reading = useRef(false);
   const again = useRef(false);
-  const rebase = useRef<((fresh: MacEvent | null) => boolean) | null>(null);
+  const rebase = useRef<((fresh: MacEvent) => boolean) | null>(null);
   const savedRef = useRef((_e: MacEvent) => {});
   const refresh = async () => {
     const now = current.current;
@@ -86,17 +86,16 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
         fresh = (await api.listEventsRange(new Date(t - days * DAY).toISOString(), new Date(t + days * DAY).toISOString())).find((e) => e.id === now.id);
         if (fresh) break;
       }
-      if (current.current !== now || JSON.stringify(fresh) === JSON.stringify(now)) return;
-      if (!rebase.current?.(fresh ?? null)) again.current = !!fresh; // 保存中：終わってから取り込む
-      else if (fresh) savedRef.current(fresh);
-      else setEvent(null); // ほかで消された
+      // 見つからないだけでは消えたとは限らない（一部のカレンダーだけ読めないことがある）ので、そのまま。保存中なら、保存のあとに読み直す
+      if (!fresh || current.current !== now || JSON.stringify(fresh) === JSON.stringify(now)) return;
+      if (rebase.current?.(fresh)) savedRef.current(fresh);
     } catch {
       // 読めなければ、いまの表示のまま
     } finally {
       reading.current = false;
       if (again.current) {
         again.current = false;
-        window.setTimeout(() => void refreshRef.current(), 1000);
+        void refreshRef.current();
       }
     }
   };
@@ -196,7 +195,20 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
       onStart={noStart}
       rebase={rebase}
       onPatched={(_id, next) => setEvent({ ...event, ...next })}
-      onSaved={saved}
+      onSaved={(e) => {
+        const series = e.recurring && event.recurring && e.id !== event.id;
+        if (!series) {
+          saved(e);
+          return void window.setTimeout(() => void refreshRef.current(), 500);
+        }
+        // 繰り返しをまとめて直した：ID が変わることがあるので、この回を探し直して結び付ける
+        setEvent({ ...e, id: event.id });
+        const t = Date.parse(e.start);
+        api.listEventsRange(new Date(t - DAY).toISOString(), new Date(t + DAY).toISOString()).then((list) => {
+          const now = list.find((x) => x.uid && x.uid === e.uid && Date.parse(x.start) === t) ?? list.find((x) => x.id === event.id);
+          if (now) saved(now);
+        }, nothing);
+      }}
       onDuplicate={duplicate}
       onDelete={() => void remove()}
     />

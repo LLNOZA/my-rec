@@ -1223,9 +1223,7 @@ export function createWebBackend(): Backend {
           const u = v.data as Utterance & { speakerName?: string | null };
           const du: DocUtterance = { id: u.id, speaker: u.speaker, startMs: u.startMs, endMs: u.endMs, text: u.text, engine: u.engine, finalizedAt: u.finalizedAt, revision: u.revision, hiddenReason: u.hidden ? "echo" : null, speakerName: u.speakerName ?? null };
           const i = d.utterances.findIndex((x) => x.id === du.id);
-          // 遅れて届いた、直す前・隠す前の字幕（隠しても revision は上がらない）
-          const old = d.utterances[i];
-          if (old && (old.revision > du.revision || (old.revision === du.revision && old.hiddenReason && !du.hiddenReason))) return;
+          if (i >= 0 && d.utterances[i].revision > du.revision) return; // 遅れて届いた、直す前の字幕
           if (i >= 0) d.utterances[i] = { ...d.utterances[i], ...du };
           else d.utterances.push(du);
           emit("utterance", remote(toUtterance(id, du)));

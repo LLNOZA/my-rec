@@ -404,3 +404,25 @@ test("予定の日時を直してすぐ記録しても、会議は直したあ�
   assert.equal(active()[0].data.meeting.title, "直した題名");
   assert.equal(active()[0].data.calendarEvent.title, "直した題名");
 }));
+
+test("会議のあと：取り込みの前に保存しても、外で動いた日時を残して画面も新しくする。読み直しを繰り返さない", { skip: !web }, () => openWeb(async ({ page, go, ev, saves, calls }) => {
+  await go("meeting/done1");
+  await page.getByRole("button", { name: "予定を開く" }).first().click();
+  const g = page.getByRole("group", { name: "予定の詳細" });
+  const title = g.getByRole("textbox", { name: "題名" });
+  await title.waitFor();
+  const at = +new Date(ev.start) + 7200_000;
+  Object.assign(ev, { start: new Date(at).toISOString(), end: new Date(at + 3600_000).toISOString(), location: "会議室Y" });
+  await title.fill("先に保存した");
+  await g.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "送らない" }).click();
+  await page.waitForFunction(() => document.querySelector('.event-edit [placeholder*="場所"]')?.value === "会議室Y");
+  assert.equal(saves.length, 1);
+  assert.equal("start" in saves[0], false);
+  assert.equal(Date.parse(ev.start), at);
+  await page.waitForTimeout(1500);
+  const n = calls.length;
+  await page.waitForTimeout(3000);
+  assert.ok(calls.length - n <= 2, "読み直しを繰り返さない");
+  assert.equal(await g.getByRole("button", { name: "保存", exact: true }).count(), 0, "保存済み");
+}, { docs: [linked] }));
