@@ -68,27 +68,36 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
   // 開いているあいだに、ほかの画面・Google で予定が変わった：取り込んでから直せるようにする（古い日時などで上書きしない）
   const readAt = useRef(0);
   const reading = useRef(false);
-  const rebase = useRef<((fresh: MacEvent) => boolean) | null>(null);
+  const again = useRef(false);
+  const rebase = useRef<((fresh: MacEvent | null) => boolean) | null>(null);
   const savedRef = useRef((_e: MacEvent) => {});
   const refresh = async () => {
     const now = current.current;
     if (now === null) return setTick((n) => n + 1); // 見つからなかった予定が、あとから読めるようになった
-    if (!now || reading.current) return;
+    if (!now) return;
+    if (reading.current) return void (again.current = true); // 読んでいる途中の知らせ：終わったらもう一度読む
     reading.current = true;
     readAt.current = Date.now();
     try {
       const t = Date.parse(now.start);
       let fresh: MacEvent | undefined;
-      for (const days of [1, 60]) {
+      // 2 回目の幅は、サーバーが 1 回に返す 100 日までに収める
+      for (const days of [1, 49]) {
         fresh = (await api.listEventsRange(new Date(t - days * DAY).toISOString(), new Date(t + days * DAY).toISOString())).find((e) => e.id === now.id);
         if (fresh) break;
       }
-      if (!fresh || current.current !== now || JSON.stringify(fresh) === JSON.stringify(now)) return;
-      if (rebase.current?.(fresh)) savedRef.current(fresh);
+      if (current.current !== now || JSON.stringify(fresh) === JSON.stringify(now)) return;
+      if (!rebase.current?.(fresh ?? null)) again.current = !!fresh; // 保存中：終わってから取り込む
+      else if (fresh) savedRef.current(fresh);
+      else setEvent(null); // ほかで消された
     } catch {
       // 読めなければ、いまの表示のまま
     } finally {
       reading.current = false;
+      if (again.current) {
+        again.current = false;
+        window.setTimeout(() => void refreshRef.current(), 1000);
+      }
     }
   };
   const refreshRef = useRef(refresh);

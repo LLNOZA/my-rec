@@ -693,25 +693,26 @@ const toLocalInput = (iso: string) => {
 const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "00:00"}:00`).toISOString();
 
 /** 保存で送る中身。新しい予定（id が空）はすべて送り、説明・予定あり・リマインダー・色は直したときだけ送る */
-const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
-  const isNew = !e.id;
+/** 保存で送る中身。直した項目だけを送る（送らない項目は今のまま。開いているあいだに外で動いた日時などを、古い中身で戻さない）。all：すべて送る（別のアカウントに作り直すとき） */
+const saveBody = (e: MacEvent, base: MacEvent, all = false): Partial<MacEvent> => {
+  const isNew = !e.id || all;
+  const changed = (...keys: (keyof MacEvent)[]) => isNew || keys.some((k) => JSON.stringify(e[k]) !== JSON.stringify(base[k]));
   const google = e.calendarId.startsWith("g:");
   // Google の終日は日付（この Mac の日付）で送る。時刻つきの UTC だと、日本では前の日になる
   const day = (iso: string) => dayKey(new Date(iso));
   return {
     id: e.id || undefined,
     calendarId: e.calendarId,
-    title: e.title,
-    ...(google && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end }),
-    allDay: e.allDay,
-    location: e.location,
+    ...(changed("title") ? { title: e.title } : {}),
+    ...(changed("start", "end", "allDay") ? { ...(google && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end }), allDay: e.allDay } : {}),
+    ...(changed("location") ? { location: e.location } : {}),
     ...(isNew || e.notes !== base.notes ? { notes: notesOut(e.notes, google) } : {}),
     // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）。新しい予定は、写しで入っている分も送る
     ...((isNew || e.busy !== base.busy) && e.busy !== undefined ? { busy: e.busy } : {}),
     ...((isNew || e.reminder !== base.reminder) && e.reminder !== undefined ? { reminder: e.reminder } : {}),
     // 17.53 Google の予定の色は一緒に送る（Mac の予定は保存のあとにこの Mac に置く）
     ...(google && ((e.color ?? null) !== (base.color ?? null) || (isNew && e.color)) ? { color: e.color ?? null } : {}),
-    ...(google ? { attendees: e.attendees, addMeet: e.addMeet } : { url: e.url ?? "" }),
+    ...(google ? { ...(changed("attendees") ? { attendees: e.attendees } : {}), addMeet: e.addMeet } : changed("url") ? { url: e.url ?? "" } : {}),
   };
 };
 
@@ -857,8 +858,8 @@ export function EventPanel({
   recording?: ReactNode;
   /** 閉じる操作をせずに画面が替わったとき、直した所を保存する。予定を消したときは current を false にする */
   keepEdits?: MutableRefObject<boolean>;
-  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false */
-  rebase?: MutableRefObject<((fresh: MacEvent) => boolean) | null>;
+  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false。null は外で消えた知らせで、書きかけがあれば false */
+  rebase?: MutableRefObject<((fresh: MacEvent | null) => boolean) | null>;
 }) {
   const isNew = !event.id;
   const inMeeting = where !== "window";
@@ -1075,7 +1076,8 @@ export function EventPanel({
     if (!rebase) return;
     rebase.current = (fresh) => {
       const L = latest.current;
-      if (L.busy) return false;
+      if (L.busy || inflight.current) return false;
+      if (!fresh) return !L.dirty;
       const was = L.base, now: MacEvent = { ...fresh, notes: notesToHtml(fresh.notes) };
       const same = (k: keyof MacEvent) => JSON.stringify(L.e[k]) === JSON.stringify(was[k]);
       const out: MacEvent = { ...now };
@@ -1148,7 +1150,7 @@ export function EventPanel({
     } else if (!isNew && others && movedNow && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return false;
     setBusy(true);
     try {
-      const body = saveBody(e, base);
+      const body = saveBody(e, base, crossAccount);
       if (crossAccount) {
         // 新しいアカウントに作り直す（中身はすべて写す）→ 元の予定を消す
         const copy: Partial<MacEvent> = {
@@ -1246,7 +1248,7 @@ export function EventPanel({
   }, [eKey, canAuto]); // eslint-disable-line react-hooks/exhaustive-deps
   // 閉じるとき：直した所があれば保存してから閉じる（聞くことがあれば、ここで聞く）。保存しなかったら、捨ててよいか聞く
   const latest = useRef({ e, base, busy, isNew, dirty: false, quiet: false, runSave });
-  latest.current = { e, base, busy: busy || !!inflight.current, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
+  latest.current = { e, base, busy, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
   const closing = useRef<Promise<boolean> | null>(null);
   useEffect(() => () => {
     const L = latest.current;
@@ -1254,6 +1256,7 @@ export function EventPanel({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** 予定から記録を始める。画面が会議へ移るので、直した所はここで保存する（録音の開始は待たせない） */
   const begin = async (bot: boolean, openedUrl = false) => {
+    lastSaved.current = null;
     const saving = dirty && !validationError && writable ? runSave(quietOK) : null;
     // ブラウザ版は告知の確認が続くので、招待を送るかの確認と重ねない。そのまま保存できるときは待たない（タブの共有は、押してから数秒しか許されない）
     if (isWeb && saving && !quietOK && !(await saving)) return toast("予定の変更を保存しなかったので、記録は始めていません");
@@ -1261,7 +1264,10 @@ export function EventPanel({
     const m = await onStart(now, bot, openedUrl);
     if (!saving || !m) return;
     // 始めたあとで保存の結果が決まった（取りやめた・別のカレンダーへ移した）：会議の結び付けを、実際の予定に合わせる
-    const real = (await saving) ? (lastSaved.current ?? now) : base;
+    const ok = await saving;
+    const real = ok ? (lastSaved.current ?? now) : base;
+    if (!ok && now.title !== base.title) await api.renameMeeting(m.id, base.title || "無題の会議").catch(() => {});
+    if (!ok && now.attendees !== base.attendees) await api.setMeetingExtra(m.id, "participants", base.attendees.filter((a) => !a.self).map((a) => ({ name: a.name || a.email || "", email: a.email }))).catch(() => {});
     if (JSON.stringify(eventLink(real)) !== JSON.stringify(eventLink(now))) await api.setMeetingExtra(m.id, "calendarEvent", eventLink(real)).catch((err) => toast(`会議との結び付きを更新できませんでした：${errorMessage(err)}`));
   };
   const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));

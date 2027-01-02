@@ -1223,7 +1223,9 @@ export function createWebBackend(): Backend {
           const u = v.data as Utterance & { speakerName?: string | null };
           const du: DocUtterance = { id: u.id, speaker: u.speaker, startMs: u.startMs, endMs: u.endMs, text: u.text, engine: u.engine, finalizedAt: u.finalizedAt, revision: u.revision, hiddenReason: u.hidden ? "echo" : null, speakerName: u.speakerName ?? null };
           const i = d.utterances.findIndex((x) => x.id === du.id);
-          if (i >= 0 && d.utterances[i].revision > du.revision) return; // 遅れて届いた、直す前の字幕
+          // 遅れて届いた、直す前・隠す前の字幕（隠しても revision は上がらない）
+          const old = d.utterances[i];
+          if (old && (old.revision > du.revision || (old.revision === du.revision && old.hiddenReason && !du.hiddenReason))) return;
           if (i >= 0) d.utterances[i] = { ...d.utterances[i], ...du };
           else d.utterances.push(du);
           emit("utterance", remote(toUtterance(id, du)));
@@ -1405,10 +1407,12 @@ export function createWebBackend(): Backend {
       startTimers();
       const doc = getDoc(String(id));
       const m = doc.meeting;
+      // 録音は始まったが、まだクラウドに保存できていない回も出す（止める操作ができるように）
+      const runs = live?.meetingId === m.id && !doc.runs.some((r) => r.id === live!.runId) ? [...doc.runs, live.run] : doc.runs;
       return {
         meeting: { id: m.id, title: m.title, meetingUrl: m.meetingUrl, startedAt: m.startedAt, endedAt: m.endedAt, status: (m.status as Meeting["status"]) ?? "ended" },
         utterances: allUtts(m.id).map((u) => toUtterance(m.id, u)),
-        runs: await withTrackAudio(doc, doc.runs.map((r) => (live && live.meetingId === m.id && r.id === live.runId ? toRun(live.run) : toRun(r)))),
+        runs: await withTrackAudio(doc, runs.map((r) => (live && live.meetingId === m.id && r.id === live.runId ? toRun(live.run) : toRun(r)))),
         bot: toBot(doc.bot, await botAudio(doc)),
         gaps: doc.gaps,
         extra: docExtra(doc),
@@ -1536,7 +1540,7 @@ export function createWebBackend(): Backend {
           await startLive(m.id);
         } catch (err) {
           // 共有するタブの選択をやめた・マイクを使えなかった：ここで作った空の会議を「会議中」のまま残さない
-          if (!live) {
+          if (live?.meetingId !== m.id) {
             if (!found) await mutate(m.id, (d) => d, { deleted: true }).catch(() => {});
             throw err;
           }

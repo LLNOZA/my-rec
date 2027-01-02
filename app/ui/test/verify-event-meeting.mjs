@@ -367,8 +367,8 @@ test("会議のあと：開いているあいだに Google で動いた予定を
   await page.waitForTimeout(0);
   await page.clock.runFor(500);
   assert.equal(saves.length, 1);
-  assert.equal(Date.parse(saves[0].start), Date.parse(moved.start));
-  assert.equal(saves[0].location, "会議室Z");
+  assert.deepEqual(Object.keys(saves[0]).sort(), ["calendarId", "id", "title"], "直した項目だけを送る");
+  assert.equal(Date.parse(ev.start), Date.parse(moved.start));
   assert.equal(saves[0].title, "題名だけ直した");
 }, { docs: [linked] }));
 
@@ -388,6 +388,7 @@ test("ブラウザ版：ボットを呼べなくても会議を開いて知ら�
     await panel(page).locator(".join-actions").getByRole("button", { name: "記録する" }).click();
     await page.getByRole("button", { name: /伝えたので/ }).click();
     await page.locator("main.live").waitFor();
+    await page.getByRole("button", { name: "一時停止" }).waitFor();
   }, { failPushAfter: 1 });
 });
 

@@ -1822,8 +1822,10 @@ impl Core {
                 }
                 if let Ok(u) = serde_json::from_value::<Utterance>(data.clone()) {
                     if u.meeting_id != mid { return; }
+                    // 遅れて届いた、隠す前の字幕（隠しても revision は上がらない）
+                    if !u.hidden && self.db.utterance(&u.id).ok().flatten().is_some_and(|h| h.hidden && h.revision >= u.revision) { return; }
                     let name = data["speakerName"].as_str().filter(|s| s.chars().count() <= 60);
-                    if let Ok(saved) = self.db.upsert_utterance_with_speaker(&u, None, name) {
+                    if let Ok(saved) = self.db.upsert_utterance_with_speaker(&u, u.hidden.then_some("echo"), name) {
                         let mut payload = serde_json::to_value(&saved).unwrap_or_default();
                         if let Ok(Some(n)) = self.db.utterance_speaker_name(&saved.id) {
                             payload["speakerName"] = json!(n);
