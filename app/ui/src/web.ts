@@ -11,11 +11,15 @@ import { isEcho, MARGIN_MS } from "./capture/echo";
 import type {
   BotSession,
   BotState,
+  CalendarEvent,
+  CalendarLink,
+  EventPrepData,
   EventMap,
   EventName,
   ExportFormat,
   Meeting,
   MediaRef,
+  MeetingPrep,
   MeetingDetail,
   MeetingExtra,
   MeetingSummary,
@@ -34,6 +38,10 @@ import { closeMeeting, keepRecording } from "./endMeeting";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 import { norm, terms } from "./searchText";
 import { stripPrepImages } from "./notesMarkdown";
+import { mergePrep, prepKeys } from "./eventPrepSave";
+
+/** api.startFromEvent が渡す予定 */
+type StartEvent = Pick<CalendarEvent, "id" | "title" | "start" | "end" | "url" | "uid" | "calendarId" | "attendees">;
 
 /** 17.17 ブラウザ版で隠したカレンダー（この端末だけ） */
 function webHiddenCalendars(): string[] {
@@ -352,7 +360,16 @@ export function createWebBackend(): Backend {
   const sendLive = (meetingId: string, kind: string, data: unknown) => {
     const t = token();
     if (!t) return;
-    void fetch(`/v1/live/${encodeURIComponent(meetingId)}`, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ kind, data, device: deviceId }) }).catch(() => {});
+    const post = () =>
+      fetch(`/v1/live/${encodeURIComponent(meetingId)}`, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ kind, data, device: deviceId }) }).then((r) => r.ok || r.status < 500, () => false);
+    void (async () => {
+      if ((await post()) || kind !== "utterance") return;
+      // 字幕は id ごとに置き換わるので、遅れて届いてもよい。ほかの欄は新しい中身を戻してしまうので送り直さない
+      for (const wait of [2000, 5000, 15000]) {
+        await new Promise((r) => setTimeout(r, wait));
+        if (await post()) return;
+      }
+    })();
   };
   const LIVE_EVENTS: Record<string, (p: any) => [string, unknown] | null> = {
     utterance: (p) => ["utterance", p],
@@ -1168,11 +1185,26 @@ export function createWebBackend(): Backend {
 
   // 定期的に：15 秒ごとに同期、5 秒ごとにボット
   let timers: number[] = [];
+  let unknownAt = 0;
+  /** 17.105 ほかの端末で記録中の会議の字幕のうち、ここに届かなかったものを取り込む */
+  async function refreshLive(id: string) {
+    if (!token() || live?.meetingId === id || !docs.has(id)) return;
+    const { utterances } = await http<{ utterances: Utterance[] }>("GET", `/v1/live/${encodeURIComponent(id)}`);
+    const have = new Map((docs.get(id)?.doc.utterances ?? []).map((u) => [u.id, u.revision]));
+    for (const u of utterances) if ((have.get(u.id) ?? -1) < u.revision) applyLive({ meetingId: id, kind: "utterance", data: u });
+  }
   /** ほかの端末から届いた変化を、手元の会議に取り込む（サーバーへは送らない。同期で追いつく） */
   function applyLive(v: { meetingId: string; kind: string; data: any; device?: string }) {
     if (v.device === deviceId) return;
     const c = docs.get(v.meetingId);
-    if (!c) return;
+    if (!c) {
+      // ほかの端末で始まったばかりの会議：次の同期を待たずに取りに行く
+      if (v.data?.status !== "ended" && Date.now() - unknownAt > 5000) {
+        unknownAt = Date.now();
+        void sync(true).catch(() => {});
+      }
+      return;
+    }
     const id = v.meetingId;
     const d = c.doc;
     const remote = <T extends object>(p: T) => ({ ...p, _remote: true }) as T;
@@ -1238,6 +1270,7 @@ export function createWebBackend(): Backend {
   // ほかの端末からの知らせ（WebSocket）。ブラウザはヘッダーを付けられないので、サブプロトコルでトークンを渡す
   let ws: WebSocket | null = null;
   let wsRetry = 1000;
+  let wsOpened = false;
   function connectEvents() {
     const t = token();
     if (!t || ws) return;
@@ -1249,7 +1282,12 @@ export function createWebBackend(): Backend {
       return;
     }
     ws = sock;
-    sock.onopen = () => (wsRetry = 1000);
+    sock.onopen = () => {
+      // つなぎ直したとき：切れていたあいだの変化を取り込む
+      if (wsOpened) void sync(true).catch(() => {});
+      wsOpened = true;
+      wsRetry = 1000;
+    };
     sock.onmessage = (m) => {
       try {
         const v = JSON.parse(String(m.data));
@@ -1289,6 +1327,13 @@ export function createWebBackend(): Backend {
     return url;
   };
   const localSettings = () => handlers.__local_settings({}) as Settings;
+  /** 予定に書いておいた議題・前提・資料を会議に足す。会議の側に書いた分は消さない */
+  async function copyEventPrep(id: string, e: StartEvent) {
+    const p = await http<EventPrepData>("GET", `/v1/event-prep?${prepQuery(prepKeys({ id: e.id, uid: e.uid, start: e.start }).read)}`);
+    if (!p.agenda?.trim() && !p.premises?.trim() && !p.files?.length) return;
+    const doc = await mutate(id, (d) => ({ ...d, prep: mergePrep(d.prep as MeetingPrep | undefined, p) }));
+    if (doc) emit("extra_changed", { meetingId: id, key: "prep", value: doc.prep, fromEvent: true });
+  }
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     // 17.37 予定の議題・前提と資料（サーバー）
     event_prep: ({ keys }) => http("GET", `/v1/event-prep?${prepQuery(keys)}`),
@@ -1447,6 +1492,51 @@ export function createWebBackend(): Backend {
     start_transcription: ({ meetingId }) => startLive(String(meetingId)),
     stop_transcription: ({ meetingId }) => stopLive(String(meetingId)),
     web_live_meeting: () => liveMeeting(),
+    refresh_live: ({ meetingId }) => refreshLive(String(meetingId)),
+    // 17.105 予定から記録を始める（Mac の core.rs の start_from_event と同じ）
+    start_from_event: async ({ eventId, transcribe, bot, event }): Promise<Meeting> => {
+      await ensureLoaded();
+      const e = event as StartEvent | null;
+      if (!e || e.id !== eventId) throw new Error("予定が見つかりません。カレンダーを読み直してください");
+      if (bot && !e.url) throw new Error("この予定には会議URLがありません");
+      // 同じ予定（同じ回）の会議が進行中なら、作り直さずにそれを使う
+      const same = (d: MeetingDoc) => {
+        const l = d.calendarEvent as CalendarLink | undefined;
+        return d.meeting.status === "active" && !!l && !l.detached && (l.id === e.id || (!!e.uid && l.uid === e.uid)) && Date.parse(l.start ?? "") === Date.parse(e.start);
+      };
+      const found = [...docs.values()].find((c) => same(c.doc))?.doc;
+      if (transcribe && live && live.meetingId !== found?.meeting.id) throw new Error("ほかの会議で文字起こし中です。先に止めてください");
+      let doc = found;
+      if (!doc) {
+        const id = ulid();
+        const people = (e.attendees ?? []).map((a) => ({ name: a.name, email: a.email ?? null }));
+        const link: CalendarLink = { id: e.id, uid: e.uid ?? null, calendarId: e.calendarId ?? null, title: e.title, start: e.start, end: e.end };
+        doc = {
+          v: 1,
+          meeting: { id, title: e.title.trim() || "無題の会議", meetingUrl: e.url ?? null, startedAt: nowIso(), endedAt: null, status: "active" },
+          runs: [], utterances: [], revisions: [], gaps: [], bot: null,
+          calendarEvent: link,
+          ...(people.length ? { participants: people } : {}),
+        };
+        await mutate(id, (x) => x, { create: doc });
+      }
+      const m = doc.meeting;
+      const last = doc.runs[doc.runs.length - 1];
+      const elsewhere = live?.meetingId !== m.id && !!last && ["starting", "running", "degraded", "reconnecting", "stopping"].includes(last.status);
+      if (transcribe && live?.meetingId !== m.id && !elsewhere) {
+        try {
+          await startLive(m.id);
+        } catch (err) {
+          // 共有するタブの選択をやめた・マイクを使えなかった：ここで作った空の会議を「会議中」のまま残さない
+          if (!found && !live) await mutate(m.id, (d) => d, { deleted: true }).catch(() => {});
+          throw err;
+        }
+      }
+      if (bot && (!doc.bot || TERMINAL.includes(doc.bot.status as BotState))) await handlers.call_bot({ meetingId: m.id, meetingUrl: e.url });
+      // 議題・前提の写しは録音を始めたあと（通信を待って出だしを取りこぼさないように）
+      void copyEventPrep(m.id, e).catch((err) => raise(`prep_copy:${m.id}`, "upload", m.id, "予定の議題・前提を会議に入れられませんでした", (err as Error).message, [["dismiss", "閉じる"]]));
+      return { id: m.id, title: m.title, meetingUrl: m.meetingUrl, startedAt: m.startedAt, endedAt: null, status: "active" };
+    },
     list_inputs: async () => {
       try {
         const devs = await navigator.mediaDevices.enumerateDevices();

@@ -138,3 +138,31 @@ test("予定の両欄だけを8,000文字に制限し、上限の案内と横並
   const folded = renderToStaticMarkup(React.createElement(view.PrepBox, { meetingId: "m", initial: loaded, defaultOpen: false }));
   assert.doesNotMatch(folded, /role="textbox"/);
 });
+
+test("記録を始める前に、入力待ちと送信中の保存を待つ。通信が遅いときは待ち切らずに返る", async () => {
+  const sent = [];
+  let finish;
+  const save = createPrepSave(() => {}, assert.fail);
+  save.push("settle", () => new Promise((done) => { sent.push("入力待ち"); finish = done; }));
+  let settled = false;
+  const wait = exports.settlePreps(5000).then(() => { settled = true; });
+  await turn();
+  assert.deepEqual(sent, ["入力待ち"]);
+  assert.equal(settled, false);
+  finish();
+  await wait;
+  save.push("slow", () => new Promise((done) => { finish = done; }));
+  await exports.settlePreps(10);
+  finish();
+  await exports.settlePreps(10);
+});
+
+test("予定の議題を会議へ足しても、会議に書いた分を消さず、二重にもしない", () => {
+  const f = (id) => ({ id, name: id, size: 1, type: "text/plain", ai: true });
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  const copied = { agenda: "- 宿題", premises: "前回の続き", files: [f("a")] };
+  assert.deepEqual(plain(exports.mergePrep(null, copied)), copied);
+  const once = plain(exports.mergePrep({ agenda: "- 会議で書いた", premises: "", files: [f("b")] }, copied));
+  assert.deepEqual(once, { agenda: "- 宿題\n- 会議で書いた", premises: "前回の続き", files: [f("b"), f("a")] });
+  assert.deepEqual(plain(exports.mergePrep(once, copied)), once);
+});

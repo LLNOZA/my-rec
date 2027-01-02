@@ -23,6 +23,7 @@ import type {
   Usage,
   Utterance, MeetingExtra, SummaryData, UpdateState, QaItem, IssuesState, MinutesData, MinutesDoc, CaptureItem, CaptureTarget, AssistMode, AssistDoc, AssistComment } from "./types";
 import { clock, hm, speakerLabel, srtTime, vttTime, fmtDateTime, summarySnippet } from "./format";
+import { mergePrep, prepKeys } from "./eventPrepSave";
 import { norm, terms } from "./searchText";
 
 type Handler = (p: unknown) => void;
@@ -391,6 +392,13 @@ export function createMockBackend(): Backend {
     },
   };
   if (params.get("video")) mockExtra["m-1127"] = { ...mockExtra["m-1127"], video: { url: params.get("video"), status: "ready" } };
+  // 予定と結び付いた会議（17.105）：会議中の「予定」と、会議後の「参加者・予定」
+  for (const [mid, d, h, id, uid, title] of [["m-live", 3, 11, "g:g1|primary|ge1", null, "Google 直結の打ち合わせ"], ["m-1127", 1, 13, "e2", "uid-e2", "定例MTG"]] as const) {
+    const b = new Date();
+    const s = new Date(b.getFullYear(), b.getMonth(), b.getDate() - ((b.getDay() + 6) % 7) + d, h);
+    mockExtra[mid] = { ...(mockExtra[mid] ?? {}), calendarEvent: { id, uid, title, start: iso(s), end: iso(new Date(s.getTime() + 3600_000)) } };
+  }
+  mockExtra["m-live"].prep = { agenda: "- 先週の宿題の確認\n- リリース日の決定\n- 問い合わせ対応の分担", premises: "" };
   // 発言 ID → 話者名（話者名を直したもの）
   const mockNames: Record<string, string> = {};
   let vocabulary: string[] = ["myrec", "ミライ工房"];
@@ -874,8 +882,8 @@ export function createMockBackend(): Backend {
   ];
 
   /** start_from_event と通知 upcoming の共通処理。会議を作って開始し、navigate を出す */
-  function startFromEvent(eventId: string, transcribe: boolean, bot: boolean): Meeting {
-    const e = events.find((x) => x.id === eventId);
+  function startFromEvent(eventId: string, transcribe: boolean, bot: boolean, given?: CalendarEvent): Meeting {
+    const e = given ?? events.find((x) => x.id === eventId);
     if (!e) throw new Error(`予定が見つかりません（${eventId}）`);
     if (bot && !e.url) throw new Error("この予定には会議URLがありません");
     const m = handlers.create_meeting({ title: e.title, meetingUrl: e.url ?? undefined }) as Meeting;
@@ -884,6 +892,16 @@ export function createMockBackend(): Backend {
     if (transcribe) startRun(r, settings.defaultEngine);
     if (bot && e.url) callBot(r, e.url);
     dropNotice((n) => n.id === `upcoming:${e.id}`);
+    mockExtra[m.id] = { ...(mockExtra[m.id] ?? {}), calendarEvent: { id: e.id, uid: e.uid ?? null, calendarId: e.calendarId ?? null, title: e.title, start: e.start, end: e.end }, participants: (e.attendees ?? []).map((a) => ({ name: a.name, email: a.email ?? null })) };
+    localMeeting = m.id;
+    // 議題・前提は、録音を始めたあとに遅れて入る
+    window.setTimeout(() => {
+      const k = prepKeys(e).read.find((x) => mockPreps[x]);
+      if (!k) return;
+      const value = mergePrep(mockExtra[m.id]?.prep, mockPreps[k]);
+      mockExtra[m.id] = { ...mockExtra[m.id], prep: value };
+      emit("extra_changed", { meetingId: m.id, key: "prep", value, fromEvent: true });
+    }, 1200);
     return structuredClone(r.meeting);
   }
 
@@ -1015,6 +1033,7 @@ export function createMockBackend(): Backend {
     },
     export_meeting: ({ meetingId, format }) => exportText(get(String(meetingId)), format as ExportFormat),
     get_settings: () => ({ ...settings }),
+    refresh_live: () => undefined,
     web_live_meeting: () => localMeeting,
     speechmatics_status: () => ({ meetingId: localMeeting, active: !!speechSession, configured: speechConfigured, hasExisting: true,
       scope: "local", hasLocal: speechConfigured, verified: speechVerified, updatedAt: null, syncError: null }),
@@ -1307,7 +1326,7 @@ export function createMockBackend(): Backend {
       }
       return { url: "https://meet.google.com/abc-defg-hij", title: "Meet - デザインレビュー" };
     },
-    start_from_event: ({ eventId, transcribe, bot }) => startFromEvent(String(eventId), !!transcribe, !!bot),
+    start_from_event: ({ eventId, transcribe, bot, event }) => startFromEvent(String(eventId), !!transcribe, !!bot, (event as CalendarEvent | null) ?? undefined),
     get_usage: (): Usage | null =>
       settings.serverUrl && settings.serverTokenSet
         ? { month: iso(new Date()).slice(0, 7), botMinutes: params.get("usage") === "high" ? 571 : 12, limitMinutes: params.get("usage") === "nolimit" ? null : 600 }
@@ -1338,6 +1357,7 @@ export function createMockBackend(): Backend {
     set_meeting_extra: ({ meetingId, key, value }) => {
       const id = String(meetingId);
       mockExtra[id] = { ...(mockExtra[id] ?? {}), [String(key)]: value };
+      if (key === "calendarEvent") emit("meeting_changed", { meetingId: id });
     },
     name_meeting: async ({ meetingId }) => {
       const id = String(meetingId);

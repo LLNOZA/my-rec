@@ -259,6 +259,16 @@ impl BotClient {
         Ok(())
     }
 
+    /// 会議中の字幕のうち、サーバーが短時間覚えている分（届かなかったものを取り直す）。古いサーバーなら空
+    pub async fn live_recent(&self, meeting_id: &str) -> Result<Vec<serde_json::Value>> {
+        let r = self.http.get(format!("{}/v1/live/{meeting_id}", self.base)).bearer_auth(&self.token).timeout(Duration::from_secs(10)).send().await?;
+        if r.status().as_u16() == 404 {
+            return Ok(vec![]);
+        }
+        let v: serde_json::Value = Self::check(r).await?.json().await?;
+        Ok(v["utterances"].as_array().cloned().unwrap_or_default())
+    }
+
     /// 議事メモの共有リンク（17.10）：op は get / create / revoke
     pub async fn share_link(&self, meeting_id: &str, op: &str) -> Result<Option<String>> {
         let u = format!("{}/v1/shares/{meeting_id}", self.base);

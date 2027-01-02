@@ -141,11 +141,35 @@ impl Core {
         if p["agenda"].as_str().unwrap_or("").trim().is_empty() && p["premises"].as_str().unwrap_or("").trim().is_empty() && files.is_empty() {
             return;
         }
-        let v = json!({"agenda": p["agenda"].as_str().unwrap_or(""), "premises": p["premises"].as_str().unwrap_or(""), "files": files});
-        if let Err(e) = self.put_extra(meeting_id, "prep", v) {
-            crate::alog!("prep copy: {e:#}");
+        // 取り寄せているあいだに会議の側へ書いた議題は消さない。fromEvent で、開いている画面にも取り込ませる
+        let own = self.db.meeting_extra(meeting_id).ok().and_then(|(x, _)| x).and_then(|x| x.get("prep").cloned()).unwrap_or(Value::Null);
+        let v = merge_prep(&own, &p);
+        match self.db.set_meeting_extra(meeting_id, "prep", v.clone()) {
+            Ok(()) => self.sink.emit("extra_changed", json!({"meetingId": meeting_id, "key": "prep", "value": v, "fromEvent": true})),
+            Err(e) => crate::alog!("prep copy: {e:#}"),
         }
     }
+}
+
+/// 予定の議題・前提・資料（copied）を、会議に書いてある分（own）を消さずに足す（ui/eventPrepSave.ts の mergePrep と同じ）
+fn merge_prep(own: &Value, copied: &Value) -> Value {
+    let text = |k: &str| {
+        let (a, b) = (own[k].as_str().unwrap_or(""), copied[k].as_str().unwrap_or(""));
+        if a.trim().is_empty() {
+            b.to_string()
+        } else if b.trim().is_empty() || a.contains(b) {
+            a.to_string()
+        } else {
+            format!("{b}\n{a}")
+        }
+    };
+    let mut files = own["files"].as_array().cloned().unwrap_or_default();
+    for f in copied["files"].as_array().into_iter().flatten() {
+        if !files.iter().any(|x| x["id"] == f["id"]) {
+            files.push(f.clone());
+        }
+    }
+    json!({"agenda": text("agenda"), "premises": text("premises"), "files": files})
 }
 
 /// 17.37 予定の議題・前提の鍵（探す順）。繰り返しの回 → 予定全体 → 予定の ID（共通 ID がないとき）
@@ -201,5 +225,19 @@ mod tests {
         assert_eq!(utc_minute("2026-12-05"), "2026-12-05T00:00");
         let files = json!({"prep": {"files": [{"id": "a1b2c3d4e5", "name": "見積.pdf", "ai": true}, {"id": "zzzzzzzzzz", "name": "x", "ai": false}]}});
         assert_eq!(ai_prep_files(&files), json!([{"id": "a1b2c3d4e5", "name": "見積.pdf"}]));
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn event_prep_never_erases_what_was_written_in_the_meeting() {
+        let copied = json!({"agenda": "- 宿題", "premises": "前回の続き", "files": [{"id": "a"}]});
+        assert_eq!(merge_prep(&Value::Null, &copied), copied);
+        let once = merge_prep(&json!({"agenda": "- 会議で書いた", "premises": "", "files": [{"id": "b"}]}), &copied);
+        assert_eq!(once, json!({"agenda": "- 宿題\n- 会議で書いた", "premises": "前回の続き", "files": [{"id": "b"}, {"id": "a"}]}));
+        assert_eq!(merge_prep(&once, &copied), once);
     }
 }

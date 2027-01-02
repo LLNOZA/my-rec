@@ -17,7 +17,7 @@ import { SyncStore } from "./sync.ts";
 import { changeOwnPassword, checkLogin, checkLoginById, createUser, ensureAdmin, getUser, listUsers, updateUser, userOfToken, type User } from "./users.ts";
 import { getAnthropicKey, getGoogleCreds, getOpenaiKey, testOpenaiKey, transcribeWithOpenai, type ConfigInput, type ConfigView } from "./appconfig.ts";
 import { verifyWebhook, webhookHeadersFromWeb } from "./webhook.ts";
-import { cacheLive } from "./liveCache.ts";
+import { cacheLive, liveRows } from "./liveCache.ts";
 import { handleMcp, mcpPreflight } from "./mcp.ts";
 import { listWrites, type WriteCtx } from "./mcpwrite.ts";
 import { askAllWithClaude, loadDetails, loadIndex, parseAskAllInput, type AskAllFn } from "./askall.ts";
@@ -669,6 +669,15 @@ async function handle(req: Request, d: RouterDeps): Promise<Response> {
 
   // ---- 会議中の同期（17.11）：変化（字幕・メモ・論点など）を、同じユーザーのほかの端末にすぐ流す ----
   const lv = /^\/v1\/live\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  // 17.105 つながりが切れていた・開くのが遅れた端末が、届かなかった字幕を取り直す（隠した字幕は本文がないので返さない）
+  if (lv && method === "GET") {
+    const utterances = liveRows(d.db, uid, lv[1], d.service.now()).filter((u) => !u.hiddenReason).map((u) => ({
+      id: u.id, meetingId: lv[1], speaker: u.speaker === "mic" ? "me" : u.speaker, speakerName: u.speakerName ?? null,
+      startMs: u.startMs, endMs: u.endMs, text: u.text, engine: u.engine ?? "", finalizedAt: u.finalizedAt ?? u.receivedAt,
+      revision: u.revision, hidden: false,
+    }));
+    return json(200, { utterances });
+  }
   if (lv && method === "POST") {
     const len = Number(req.headers.get("content-length") ?? "0");
     if (len > LIVE_MAX) throw new HttpError(413, "too_large", "大きすぎます");

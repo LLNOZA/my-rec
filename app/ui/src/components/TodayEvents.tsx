@@ -1,5 +1,6 @@
 import { matchEventMeetings } from "../eventMeetingMatch";
 import { meetingStart } from "../meetingStart";
+import { settlePreps } from "../eventPrepSave";
 import { JoinChooser } from "./JoinChooser";
 import { copyEventShare } from "./copyEventShare";
 import { useEffect, useState } from "react";
@@ -79,7 +80,10 @@ export function TodayEvents({ enabled }: { enabled: boolean | null }) {
     setError(null);
     try {
       // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-      await meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, undefined, openedUrl));
+      await meetingStart.run(async () => {
+        await settlePreps();
+        return api.startFromEvent(e.id, !bot, bot, undefined, openedUrl);
+      });
     } catch (err) {
       setError(`${bot ? "録音ボットを呼べませんでした" : "文字起こしを開始できませんでした"}：${errorMessage(err)}`);
     } finally {

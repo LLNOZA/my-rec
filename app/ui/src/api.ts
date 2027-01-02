@@ -178,7 +178,7 @@ export const api = {
             title: event.title,
             start: event.start,
             end: event.end,
-            url: event.url,
+            url: event.url ?? event.meet ?? null,
             calendar: null,
             calendarId: event.calendarId,
             uid: event.uid ?? null,
@@ -186,6 +186,8 @@ export const api = {
           }
         : null,
     }),
+  /** ほかの端末で記録中の会議：届かなかった字幕を取り直す */
+  refreshLive: (meetingId: string) => call<void>("refresh_live", { meetingId }),
   getUsage: () => call<Usage | null>("get_usage"),
   // 6.4
   testServer: () => call<{ ok: boolean; message: string }>("test_server"),

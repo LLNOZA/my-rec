@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { MeetingScreen } from "../screens/MeetingScreen";
+import { inEvent } from "../eventPlace";
 import { closeMeetingModal, expandMeetingModal, switchMeetingInModal } from "../router";
 
 /** 入力中（字幕の手直し・題名・検索など）は、キーを横取りしない */
@@ -21,7 +22,7 @@ export function MeetingModal({ id, ids }: { id: string; ids: string[] }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || typing(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || typing(e.target) || inEvent(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       // 開いているメニュー・確認の窓は、先にそちらが Esc で閉じる
       if (e.key === "Escape" && !document.querySelector(".menu, dialog[open]")) {
         e.preventDefault();

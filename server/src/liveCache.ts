@@ -41,6 +41,8 @@ export interface LiveRow {
   text: string;
   hiddenReason: string | null;
   revision: number;
+  engine?: string;
+  finalizedAt?: string;
   receivedAt: string;
   seq: number;
 }
@@ -78,7 +80,11 @@ function caption(d: Record<string, unknown>): Caption | null {
   const body = reason ? "" : text;
   if (typeof body !== "string" || body.length > 8192 || (!reason && !body.trim())) return null;
   const name = typeof d.speakerName === "string" ? d.speakerName.trim().slice(0, 128) : "";
+  // 取りこぼした端末に渡し直すとき（GET /v1/live/:id）、もとの字幕と同じ中身にする
+  const engine = typeof d.engine === "string" ? d.engine.slice(0, 64) : "";
+  const finalizedAt = typeof d.finalizedAt === "string" && d.finalizedAt.length <= 40 ? d.finalizedAt : "";
   return { id, speaker: speaker === "me" ? "mic" : speaker, ...(name ? { speakerName: name } : {}),
+    ...(engine ? { engine } : {}), ...(finalizedAt ? { finalizedAt } : {}),
     startMs, endMs, text: body, hiddenReason: reason, revision };
 }
 

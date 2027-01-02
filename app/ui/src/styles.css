@@ -1090,6 +1090,11 @@ html.call-window, html.call-window body, html.call-window #root { background: tr
 .prep-box > summary::-webkit-details-marker { display: none; }
 .prep-box > summary::before { content: "▸"; color: var(--ink-muted); font-size: 11px; }
 .prep-box[open] > summary::before { content: "▾"; }
+/* 17.105 会議中は、閉じていても議題の行を見せる。長いときは欄の中だけスクロール */
+.prep-preview { flex: 1 0 100%; display: flex; flex-direction: column; gap: 2px; max-height: 8.4em; overflow-y: auto; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.live .prep-box .memo-scroll { max-height: 34dvh; overflow-y: auto; }
+.live-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.live-title-row > .btn { flex: none; }
 .prep-title { font-weight: 700; font-size: 13px; }
 .prep-fields { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .prep-field { font-size: 12px; font-weight: 700; gap: 4px; }
@@ -1899,7 +1904,7 @@ dialog.confirm.import-dialog { width: min(620px, calc(100vw - 24px)); max-width:
 
 /* Macで録音中の本体。共有ウィンドウは独立したスタイルを使う。 */
 .live-header:has(.caption-controls), .live-actions:has(.caption-controls) { flex-wrap: wrap; }
-.live-header:has(.caption-controls) .title { flex: 1 1 120px; }
+.live-header:has(.caption-controls) .live-title-row { flex: 1 1 120px; }
 @media (max-width: 1100px) {
   .live-header:has(.caption-controls) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 6px 10px; }
   .live-header:has(.caption-controls) .end { grid-row: 1; grid-column: 5; }

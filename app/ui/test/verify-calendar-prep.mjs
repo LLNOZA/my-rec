@@ -639,8 +639,9 @@ for (const [platform, dist] of [["web", web], ["mac", mac]]) {
       assert.match(await actions.textContent(), /Google Meet ・ takahashi@example.com で入る/);
       await shot("join");
       if (!native) {
-        assert.equal(await main.textContent(), "参加");
-        assert.match(await main.getAttribute("href"), /authuser=/);
+        // 17.105 ブラウザ版：会議のタブを「参加」で開き、「記録する」はこの画面で始める
+        assert.equal(await main.textContent(), "記録する");
+        assert.match(await actions.getByRole("link", { name: "参加", exact: true }).getAttribute("href"), /authuser=/);
         await p.setViewportSize({ width: 390, height: 844 });
         assert.ok(await actions.evaluate(x => x.scrollWidth <= x.clientWidth + 1));
         await shot("join-phone");

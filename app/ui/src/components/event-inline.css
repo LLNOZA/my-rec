@@ -155,3 +155,44 @@
   .event-inline .event-fields .cal-bare:focus { font-size: 16px; }
   .event-inline .event-fields .cal-google-x { width: 28px; height: 28px; }
 }
+
+/* 17.105 全画面。上のメニューの下（--event-top は CalendarKit が入れる）から画面いっぱい */
+.cal-mint .cal-panel.event-inline.cal-panel-full {
+  width: 100vw;
+  max-width: 100vw;
+  height: calc(100dvh - var(--event-top, 0px));
+  max-height: none;
+  padding: 14px 28px 20px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.cal-panel-full.cal-panel-split .cal-panel-body { flex: 1 1 auto; column-gap: 24px; }
+.cal-panel-full.cal-panel-split .cal-prep-pane { display: flex; flex-direction: column; }
+.cal-panel-full:not(.cal-panel-split) > * { width: 100%; max-width: 760px; margin-inline: auto; }
+.cal-panel-full .event-fields .rn-body { max-height: 40dvh; }
+.app:has(.cal-panel-full) .notices { z-index: 61; }
+.app:has(.cal-panel-full) .toast { z-index: 62; }
+/* 会議中に会議名の横から開く窓 */
+.cal-mint .cal-panel.cal-panel-meeting { width: min(560px, calc(100vw - 16px)); }
+.cal-panel-meeting .event-info { border: 0; padding: 0 4px 4px; }
+/* 会議のあとの「参加者・予定」の中 */
+.cal-mint .cal-panel.event-inline.cal-panel-inline {
+  position: static;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.cal-mint .cal-panel.cal-panel-inline .cal-section { padding: 0; }
+.event-edit { display: flex; flex-direction: column; gap: 8px; }
+.cal-full-toggle { flex: none; }
+@media (max-width: 760px) {
+  .cal-mint .cal-panel.event-inline.cal-panel-full { padding: 10px 12px 16px; }
+  .cal-panel-full .cal-panel-head { flex-wrap: wrap; }
+  .cal-mint .event-inline.cal-panel-full .cal-event-title { flex: 1 0 100%; order: 1; }
+}
