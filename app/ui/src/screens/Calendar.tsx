@@ -1,4 +1,4 @@
-import { meetingStart } from "../meetingStart";
+import { useEventRecorder } from "../components/useEventRecorder";
 import { matchEventMeetings } from "../eventMeetingMatch";
 // カレンダー（CONTRACTS.md 9章）。日・週の時間割、月、リストの4つの見方。
 // - リスト：日ごとにまとめた表（時間・件名・相手・記録・参加）。新しい日が上。下へ進むと、さらに前の会議を読み足す。
@@ -239,6 +239,7 @@ export function CalendarScreen({ day }: { day?: string }) {
     const d = new Date(`${col.dataset.day}T00:00:00`);
     return new Date(d.getTime() + min * 60000);
   };
+  const [recorderDialog, startRecording] = useEventRecorder();
   /** 開いている詳細を、保存してから閉じる（EventPanel が入れる） */
   const panelCloser = useRef<(() => Promise<boolean>) | null>(null);
   const openCopy = async (ev: MacEvent, at: Date) => {
@@ -609,15 +610,10 @@ export function CalendarScreen({ day }: { day?: string }) {
           onDuplicate={(ev) => void openCopy(ev, new Date(ev.start))}
           onDelete={() => void removeSelected()}
           onOpenMeeting={(id) => openMeeting(id, [id])}
-          onStart={(e, bot, openedUrl) => {
-            // 会議の画面へは、会議を作ったところでコアが移す（録音の開始を待たない）
-            meetingStart.run(() => api.startFromEvent(e.id, !bot, bot, e, openedUrl)).then(
-              () => {},
-              (err) => toast(`${bot ? "ボットを呼べませんでした" : "記録を始められませんでした"}：${errorMessage(err)}`),
-            );
-          }}
+          onStart={startRecording}
         />
       )}
+      {recorderDialog}
     </div>
   );
 }

@@ -147,6 +147,8 @@ pub struct Core {
     google_upcoming: Mutex<Option<(std::time::Instant, Vec<CalendarEvent>)>>,
     /// Google と直接つないだアカウントがあるか（カレンダーの一覧を読んだときに分かる。まだ分からなければ None）
     pub(crate) google_has_accounts: Mutex<Option<bool>>,
+    /// 知らない会議の変化が届いて、同期を促した時刻
+    live_unknown_at: Mutex<Option<std::time::Instant>>,
 }
 
 /// 右上の知らせ（17.13）
@@ -317,6 +319,7 @@ impl Core {
             prep_lock: Mutex::new(()),
             google_upcoming: Mutex::new(None),
             google_has_accounts: Mutex::new(None),
+            live_unknown_at: Mutex::new(None),
         });
         // 17.11：流す列。ログインしていて、クラウド同期がオンのときだけ流す
         {
@@ -350,6 +353,25 @@ impl Core {
                         }
                         if let Err(e) = c.live_publish(&mid, &kind, &data, &me.device_id).await {
                             crate::alog!("live publish {kind}: {e:#}");
+                            // 字幕は id ごとに置き換わるので、遅れて届いてもよい。ほかの欄は新しい中身を戻してしまうので送り直さない
+                            if kind == "utterance" {
+                                let (c, me) = (c.clone(), me.clone());
+                                crate::rt::spawn(async move {
+                                    let mut data = data;
+                                    for wait in [2, 5, 15] {
+                                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                                        // 待っているあいだに直した・隠した字幕を、古い中身に戻さない
+                                        if let Some(now) = data["id"].as_str().and_then(|id| me.db.utterance(id).ok().flatten()) {
+                                            data["text"] = json!(now.text);
+                                            data["revision"] = json!(now.revision);
+                                            data["hidden"] = json!(now.hidden);
+                                        }
+                                        if c.live_publish(&mid, &kind, &data, &me.device_id).await.is_ok() {
+                                            break;
+                                        }
+                                    }
+                                });
+                            }
                         }
                     }
                 }
@@ -1780,6 +1802,14 @@ impl Core {
         let Some(mid) = v["meetingId"].as_str() else { return };
         let data = &v["data"];
         let known = self.db.meeting(mid).ok().flatten().is_some();
+        // ほかの端末で始まったばかりの会議：次の同期（30 秒ごと）を待たずに取りに行く
+        if !known && data["status"] != "ended" {
+            let mut at = self.live_unknown_at.lock().unwrap();
+            if at.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
+                *at = Some(std::time::Instant::now());
+                self.sync_kick.notify_one();
+            }
+        }
         let remote = |mut p: Value| {
             p["_remote"] = json!(true);
             p
@@ -1837,6 +1867,23 @@ impl Core {
             "speaking" => self.sink.emit("speaking", remote(json!({"meetingId": mid, "speaker": data["speaker"], "active": data["active"]}))),
             _ => {}
         }
+    }
+
+    /// 17.105 ほかの端末で記録中の会議の字幕のうち、ここに届かなかったものを取り込む
+    pub async fn refresh_live(self: &Arc<Self>, meeting_id: &str) -> Result<()> {
+        if !self.settings.read().unwrap().cloud_sync || self.active_meeting().as_deref() == Some(meeting_id) {
+            return Ok(());
+        }
+        for u in self.bot_client()?.live_recent(meeting_id).await? {
+            let Some(id) = u["id"].as_str() else { continue };
+            let have = self.db.utterance(id)?;
+            // ここで直した字幕は通常の同期に任せる。届いた訂正は revision を変えずに本文だけ替えるので、本文でも比べる
+            if have.is_some_and(|h| h.revision > 0 || h.revision >= u["revision"].as_i64().unwrap_or(0) || u["text"] == h.text.as_str()) {
+                continue;
+            }
+            self.apply_live(&json!({"meetingId": meeting_id, "kind": "utterance", "data": u}));
+        }
+        Ok(())
     }
 
     // ---- キャプチャ（CONTRACTS.md 17.8）----
@@ -2561,7 +2608,11 @@ impl Core {
                     match f {
                         BotFeed::Bot(b) => me.apply_server_bot(b),
                         BotFeed::Live(v) => me.apply_live(&v),
-                        BotFeed::Connected => me.resync_bots().await,
+                        BotFeed::Connected => {
+                            // 切れていたあいだの変化を取り込む
+                            me.sync_kick.notify_one();
+                            me.resync_bots().await
+                        }
                         BotFeed::Disconnected => {}
                     }
                 }
@@ -3616,6 +3667,7 @@ mod meeting_start_tests {
             prep_lock: Mutex::new(()),
             google_upcoming: Mutex::new(None),
             google_has_accounts: Mutex::new(None),
+            live_unknown_at: Mutex::new(None),
         });
         core.queue.set_engine(EngineId::Mac, Some(Arc::new(crate::engine::FakeEngine {
             f: Box::new(|_| unreachable!("no audio in lifecycle tests")),

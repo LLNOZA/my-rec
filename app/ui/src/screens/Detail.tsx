@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { InlineTitle, type InlineTitleHandle } from "../components/InlineTitle";
 import { api, audioSrc, errorMessage, isTauri, isWeb, on } from "../api";
@@ -17,6 +17,7 @@ import { TodoList } from "../components/TodoList";
 import { useDigest } from "../components/useDigest";
 import { PrevMeeting, useNeighbors } from "../components/PrevMeeting";
 import { EventInfo } from "../components/EventInfo";
+import { inEvent } from "../eventPlace";
 import { todosOf } from "../digest";
 import { SendMenu } from "../components/SendMenu";
 import { MemoAI, MemoEditor, NotesState, putIntoMemo, useMeetingNotes } from "../components/MemoNotes";
@@ -26,6 +27,8 @@ import { Pop } from "../components/usePopup";
 import { TermButton, useTermFixToasts } from "../components/TermFix";
 import { PrepBox } from "../components/Prep";
 import "./meeting-detail.css";
+
+const MeetingEvent = lazy(() => import("../components/MeetingEvent").then((m) => ({ default: m.MeetingEvent })));
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
 const NOTE_DATE = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric", weekday: "short" });
@@ -277,7 +280,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
   useEffect(() => {
     if (isWeb) return;
     const f = (e: ClipboardEvent) => {
-      if (e.target instanceof Element && e.target.closest(".prep-field")) return;
+      if ((e.target instanceof Element && e.target.closest(".prep-field")) || inEvent(e.target)) return;
       const img = imageFromTransfer(e.clipboardData);
       if (!img) return;
       e.preventDefault();
@@ -541,7 +544,7 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector("dialog[open]") || inEvent(t)) return;
       const { player: p, hasRecording: rec } = keyState.current;
       const mod = e.metaKey || e.ctrlKey;
       if ((e.key === "f" && mod) || (e.key === "/" && !mod)) {
@@ -950,9 +953,9 @@ export function Detail({ initial, reload }: { initial: MeetingDetail; reload: ()
             <div className="sec-head">
               <h2 id="h-info">参加者・予定</h2>
             </div>
-            {hasEvent && <EventInfo link={link!} />}
+            {hasEvent && <Suspense fallback={<EventInfo link={link!} event={undefined} />}><MeetingEvent meetingId={mid} link={link!} place="inline" /></Suspense>}
             <Participants meetingId={mid} extra={extra} onSaved={reload} />
-            {hasEvent && <p className="muted small">ここでの変更は、カレンダーの招待には反映されません。</p>}
+            {hasEvent && <p className="muted small">この参加者の欄の変更は、カレンダーの招待には反映されません。招待する相手は、上の予定で変えてください。</p>}
             <MeetingLinks key={mid} meetingId={mid} refreshKey={JSON.stringify([extra.participants ?? [], extra.organizer ?? null, link])} />
             {!watching && extra.video && <MediaCard meetingId={mid} media={extra.video} kind="video" />}
             {!(webAudioRef && hasRecording) && !extra.video && extra.audio && <MediaCard meetingId={mid} media={extra.audio} kind="audio" />}

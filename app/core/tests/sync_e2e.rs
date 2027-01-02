@@ -351,6 +351,40 @@ async fn live_changes_reach_the_other_mac_quickly() {
     assert!(ended, "end reached B");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn missed_captions_are_fetched_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (_srv, url, token) = start_server(d.path());
+    let (a, _) = mac(&d.path().join("A"), &url, &token).await;
+    let (b, sink_b) = mac(&d.path().join("B"), &url, &token).await;
+    let m = a.create_meeting(Some("届かなかった字幕"), None).unwrap();
+    sync_ok(&a).await;
+    sync_ok(&b).await;
+    // B が自分の送信と見なして捨てる形で送り、「届かなかった」状態を作る
+    let post = |u: Utterance| {
+        let (url, token, device, id) = (url.clone(), token.clone(), b.device_id.clone(), m.id.clone());
+        async move {
+            let r = reqwest::Client::new().post(format!("{url}/v1/live/{id}")).bearer_auth(token).json(&serde_json::json!({"kind":"utterance","data":u,"device":device})).send().await.unwrap();
+            assert!(r.status().is_success());
+        }
+    };
+    let mut u = utt(&format!("{}-miss", m.id), &m.id, Speaker::Me, 1000, "最初の文");
+    post(u.clone()).await;
+    assert!(b.db.utterance(&u.id).unwrap().is_none());
+    b.refresh_live(&m.id).await.unwrap();
+    let got = b.db.utterance(&u.id).unwrap().expect("取り直した字幕");
+    assert_eq!((got.text.as_str(), got.speaker, got.engine.as_str(), got.finalized_at.as_str()), ("最初の文", Speaker::Me, "mac", "2026-11-28T05:00:00Z"));
+    assert!(sink_b.named("utterance").iter().any(|v| v["text"] == "最初の文"));
+    // 直した字幕は新しい方に替わり、同じものは二度知らせない
+    u.revision = 1;
+    u.text = "直した文".into();
+    post(u.clone()).await;
+    b.refresh_live(&m.id).await.unwrap();
+    b.refresh_live(&m.id).await.unwrap();
+    assert_eq!(b.db.utterance(&u.id).unwrap().unwrap().text, "直した文");
+    assert_eq!(sink_b.named("utterance").iter().filter(|v| v["text"] == "直した文").count(), 1);
+}
+
 async fn cloud_doc(url: &str, token: &str, id: &str) -> (i64, serde_json::Value) {
     let v: serde_json::Value = reqwest::Client::new().get(format!("{url}/v1/sync/pull?since=0")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
     let d = v["docs"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap().clone();

@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InlineTitle } from "../components/InlineTitle";
 import { CaptionControls, useCaptionState } from "../components/CaptionControls";
 import { api, errorMessage, isTauri, isWeb, on } from "../api";
@@ -23,7 +23,12 @@ import type { Highlight } from "../types";
 import { Pop } from "../components/usePopup";
 import { TermButton, useTermFixToasts } from "../components/TermFix";
 import { LiveEventLinks } from "../components/EventLinks";
-import { PrepBox } from "../components/Prep";
+import { PrepBox, type MeetingPrepValue } from "../components/Prep";
+import { settlePreps } from "../eventPrepSave";
+import { inEvent } from "../eventPlace";
+
+// 予定の詳細は重いので、開いたときに読む
+const MeetingEvent = lazy(() => import("../components/MeetingEvent").then((m) => ({ default: m.MeetingEvent })));
 
 const sortUtts = (list: Utterance[]) => [...list].sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
 const uttOrder = (a: Utterance, b: Utterance) => a.startMs - b.startMs || a.id.localeCompare(b.id);
@@ -148,6 +153,18 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   useEffect(() => {
     setRun(initial.runs[initial.runs.length - 1] ?? null);
   }, [initial]);
+  // 同期で届いた字幕も出す（以前は、画面を開いたときの字幕と、その場で届いた知らせだけを出していた）
+  useEffect(() => {
+    setUtts((list) => {
+      const have = new Map(list.map((u) => [u.id, u]));
+      return initial.utterances.filter((u) => {
+        const old = have.get(u.id);
+        return !old || old.revision < u.revision || (!old.hidden && u.hidden);
+      }).reduce(putUtt, list);
+    });
+    const added = initial.gaps ?? [];
+    if (added.length) setGaps((list) => [...new Map([...list, ...added].map((g) => [g.startMs, g])).values()].sort((a, b) => a.startMs - b.startMs));
+  }, [initial]);
   useEffect(() => on("run_state", (e) => {
     if (e.meetingId === mid) setRun(e.run);
   }), [mid]);
@@ -162,6 +179,23 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   // ---- 印とメモ（P0）：同期で他の端末にも届く ----
   const [highlights, setHighlights] = useState<Highlight[]>(initial.extra?.highlights ?? []);
   const notes = useMeetingNotes(mid, initial.extra?.notes ?? "");
+  // 17.105 前提・議題：論点整理・カンペに切り替えると欄の置き場所が変わるので、いまの中身をここで持つ
+  const [prep, setPrep] = useState<MeetingPrepValue | null>(initial.extra?.prep ?? null);
+  const prepSeen = useRef(false);
+  useEffect(() => {
+    if (!prepSeen.current) setPrep(initial.extra?.prep ?? null);
+  }, [initial]);
+  // 欄を出していないあいだ（タブの切り替えなど）に届いた変更も持っておく。出ているときは欄が自分で合わせて onValue で返す
+  useEffect(() => on("extra_changed", (e) => {
+    if (e.meetingId !== mid || e.key !== "prep" || !(e._remote || e.fromEvent) || document.querySelector(".live .prep-box")) return;
+    setPrep((e.value ?? null) as MeetingPrepValue | null);
+  }), [mid]);
+  const prepBox = <PrepBox meetingId={mid} initial={prep} defaultOpen={false} preview onValue={(v) => (prepSeen.current = true, setPrep(v))} />;
+  // 17.105 結び付いた予定を、会議名の横から開く
+  const link = initial.extra?.calendarEvent;
+  const hasEvent = !!link?.start && !link.detached && Number.isFinite(Date.parse(link.start));
+  const [eventAt, setEventAt] = useState<DOMRect | null>(null);
+  const eventCloser = useRef<(() => Promise<boolean>) | null>(null);
   // ---- 17.7 論点整理モード（会議ごとに明示的にオン）と、欄の大きさ（ドラッグで変え、この端末に覚える）----
   const [issueMode, setIssueModeState] = useState(!!initial.extra?.issueMode);
   const toggleIssueMode = (on: boolean) => {
@@ -303,6 +337,8 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
     await act(
       "end",
       async () => {
+        // 書きかけの議題・前提を送ってから終える（会議のあとの画面に古い中身を出さない）
+        await settlePreps();
         await api.endMeeting(mid);
         onEnded();
       },
@@ -378,7 +414,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
   useEffect(() => {
     if (!canPaste) return;
     const f = (e: ClipboardEvent) => {
-      if (e.target instanceof Element && e.target.closest(".prep-field")) return;
+      if ((e.target instanceof Element && e.target.closest(".prep-field")) || inEvent(e.target)) return;
       const img = imageFromTransfer(e.clipboardData);
       if (!img) return;
       e.preventDefault();
@@ -422,7 +458,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
       body: (
         <div className="live-memo">
           {!remote && <LiveEventLinks link={initial.extra?.calendarEvent} />}
-          {!issueMode && !assistMode && !remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+          {!issueMode && !assistMode && !remote && prepBox}
           <MemoAI meetingId={mid} live />
           <MemoEditor
             value={notes.value}
@@ -453,7 +489,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             body: (
               <div className="live-issues">
                 {/* 論点整理の欄を広く使う：前提・議題は畳んでおく（押すと開く） */}
-                {!remote && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+                {!remote && prepBox}
                 <IssuesPanel meetingId={mid} initial={initial.extra?.issues ?? null} count={visible.length} />
               </div>
             ),
@@ -467,7 +503,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             title: ASSIST_MODE[assistMode].title,
             body: (
               <div className="live-issues">
-                {!remote && !issueMode && <PrepBox meetingId={mid} initial={initial.extra?.prep} defaultOpen={false} />}
+                {!remote && !issueMode && prepBox}
                 <AssistPanel
                   meetingId={mid}
                   mode={assistMode}
@@ -542,6 +578,7 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         <a className="back" href={href({ name: "home" })} aria-label="会議一覧へ戻る">
           ←
         </a>
+        <div className="live-title-row">
         <h1 className="title">
           <InlineTitle
             className="live-title"
@@ -557,6 +594,17 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
             }}
           />
         </h1>
+        {hasEvent && (
+          <button type="button" className="btn btn-sm" data-event-toggle aria-haspopup="dialog" aria-expanded={!!eventAt} title="結び付いた予定を見る・直す"
+            onClick={(e) => {
+              if (!eventAt) setEventAt(e.currentTarget.getBoundingClientRect());
+              else if (eventCloser.current) void eventCloser.current();
+              else setEventAt(null);
+            }}>
+            予定 <span aria-hidden="true">▾</span>
+          </button>
+        )}
+        </div>
         <span className="meta">
           開始 {hm(meeting.startedAt)} ・ 経過 <Elapsed since={meeting.startedAt} />
         </span>
@@ -731,6 +779,24 @@ export function Live({ initial, onEnded, remote = false }: { initial: MeetingDet
         <Dock storageKey="myrec.live.dock" initial={DOCK_INITIAL} panes={panes} order={["memo", "issues", "assist", "ask", "caps"]} place={placePane} resetKey={dockReset} />
       </div>
       {consentDialog}
+      {hasEvent && eventAt && (
+        <Suspense fallback={null}>
+          <MeetingEvent
+            meetingId={mid}
+            link={link!}
+            place="meeting"
+            anchor={eventAt}
+            closer={eventCloser}
+            onClose={() => setEventAt(null)}
+            recording={
+              <span className={`rec-ind${transcribing ? "" : " paused"}`} role="status">
+                {transcribing && <i aria-hidden="true" />}
+                {remote ? "ほかの端末で記録中" : transcribing ? "録音・文字起こし中" : "一時停止中"} <Elapsed since={meeting.startedAt} />
+              </span>
+            }
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

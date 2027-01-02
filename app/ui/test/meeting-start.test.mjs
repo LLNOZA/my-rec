@@ -97,7 +97,7 @@ test('run notifications protect one stale fetch, then accept confirmed state wit
   const react = {
     useState: () => [null, (value) => { if (value?.runs) rendered = value; }],
     useCallback: (f) => f,
-    useEffect: (f) => { effect = f; },
+    useEffect: (f) => { effect ??= f; }, // 最初の effect が会議の読み込み
     useLayoutEffect: (f) => f(),
   };
   const api = {

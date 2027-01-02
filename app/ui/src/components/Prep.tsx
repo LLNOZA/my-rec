@@ -10,7 +10,7 @@ import { MemoEditor } from "./MemoNotes";
 import type { PrepImages } from "./PrepImage";
 import { stripPrepImages } from "../notesMarkdown";
 import { agendaLines } from "../agendaText";
-import { createPrepSave, loadEventPrep, prepKeys, writePrep, type PrepSaveState } from "../eventPrepSave";
+import { createPrepSave, loadEventPrep, mergePrep, prepKeys, writePrep, type PrepSaveState } from "../eventPrepSave";
 
 export { prepKeys };
 
@@ -109,12 +109,21 @@ function PrepFields({ value, onChange, maxLength, prepImages }: {
 }
 
 /** 会議の画面：前提・議題と資料（開いて書き足す）。論点整理の欄の上や、メモの欄に置く */
-type MeetingPrepProps = { meetingId: string; initial: (MeetingPrep & { files?: PrepFile[] }) | null | undefined; defaultOpen?: boolean };
+export type MeetingPrepValue = MeetingPrep & { files?: PrepFile[] };
+type MeetingPrepProps = {
+  meetingId: string;
+  initial: MeetingPrepValue | null | undefined;
+  defaultOpen?: boolean;
+  /** 閉じているときも議題を並べて見せる（会議中の画面） */
+  preview?: boolean;
+  /** いまの中身。欄の置き場所を変えて作り直すとき、古い中身に戻らないよう親が持つ */
+  onValue?: (v: MeetingPrepValue) => void;
+};
 export function PrepBox(props: MeetingPrepProps) {
   return <MeetingPrepBox key={props.meetingId} {...props} />;
 }
 
-function MeetingPrepBox({ meetingId, initial, defaultOpen }: MeetingPrepProps) {
+function MeetingPrepBox({ meetingId, initial, defaultOpen, preview, onValue }: MeetingPrepProps) {
   const key = `m:${meetingId}`;
   const [p, setP] = useState({ agenda: initial?.agenda ?? "", premises: initial?.premises ?? "", files: initial?.files ?? [] });
   const latest = useRef(p);
@@ -129,24 +138,37 @@ function MeetingPrepBox({ meetingId, initial, defaultOpen }: MeetingPrepProps) {
     e => toast(`保存できませんでした：${errorMessage(e)}`),
   ));
   useEffect(() => saver.flush, [saver]);
-  useEffect(
-    () =>
-      on("extra_changed", (e) => {
-        if (e.meetingId !== meetingId || e.key !== "prep" || !e._remote || stateRef.current !== "saved") return;
-        const v = (e.value ?? {}) as Partial<MeetingPrep> & { files?: PrepFile[] };
-        latest.current = { agenda: v.agenda ?? "", premises: v.premises ?? "", files: v.files ?? [] };
-        setP(latest.current);
-      }),
-    [meetingId],
-  );
+  const show = (next: typeof p) => {
+    latest.current = next;
+    setP(next);
+    onValue?.(next);
+  };
   // 会議は本文と資料が同じ保存欄。転送中の編集を古いスナップショットで戻さない。
   const save = (patch: Partial<typeof p>, immediate = false) => {
     const next = { ...latest.current, ...patch };
-    latest.current = next;
-    setP(next);
+    show(next);
     saver.push(key, () => api.setMeetingExtra(meetingId, "prep", next));
     if (immediate) saver.flush();
   };
+  const arrived = useRef((_v: Partial<MeetingPrepValue>, _copied?: Partial<MeetingPrepValue>) => {});
+  arrived.current = (v, copied) => {
+    if (stateRef.current === "saved") show({ agenda: v.agenda ?? "", premises: v.premises ?? "", files: v.files ?? [] });
+    // 先に書き始めていた：書いた分を残したまま、予定の議題・前提・資料を足して保存する
+    else if (copied) save(mergePrep(latest.current, copied));
+  };
+  useEffect(
+    () =>
+      on("extra_changed", (e) => {
+        if (e.meetingId !== meetingId || e.key !== "prep" || !(e._remote || e.fromEvent)) return;
+        arrived.current((e.value ?? {}) as Partial<MeetingPrepValue>, e.fromEvent);
+      }),
+    [meetingId],
+  );
+  // 画面を開いた直後に予定の議題が入った：知らせを聞き逃しても、親が読み直した中身から出す
+  useEffect(() => {
+    const has = (v: MeetingPrepValue | null | undefined) => !!(v && (v.agenda.trim() || v.premises.trim() || v.files?.length));
+    if (has(initial) && !has(latest.current) && stateRef.current === "saved") arrived.current(initial!);
+  }, [initial]);
   const append = (file: PrepFile) => save({ files: [...latest.current.files, { ...file, meetingUpload: true }] }, true);
   const remove = async (id: string) => {
     if (latest.current.files.some(f => f.id === id && f.meetingUpload)) {
@@ -162,7 +184,8 @@ function MeetingPrepBox({ meetingId, initial, defaultOpen }: MeetingPrepProps) {
       return file;
     } finally { setUploading(n => n - 1); }
   };
-  const n = useMemo(() => agendaLines(p.agenda).length, [p.agenda]);
+  const lines = useMemo(() => agendaLines(p.agenda), [p.agenda]);
+  const n = lines.length;
   const summary = [n ? `議題 ${n} 件` : "", p.premises.trim() ? "前提あり" : "", files.length ? `資料 ${files.length}` : ""].filter(Boolean).join("・");
   return (
     <details className="prep-box" open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
@@ -172,6 +195,7 @@ function MeetingPrepBox({ meetingId, initial, defaultOpen }: MeetingPrepProps) {
           {filled ? summary : "AI に伝えたいことを書く"}
           {state !== "saved" && `（${state === "saving" ? "保存しています…" : state === "failed" ? "保存に失敗" : "入力中"}）`}
         </span>
+        {preview && !open && n > 0 && <span className="prep-preview">{lines.map((line, i) => <span key={i}>{line}</span>)}</span>}
       </summary>
       {(open || uploading > 0) && <PrepFields
         value={p}
@@ -340,7 +364,14 @@ function shareText(e: CalendarEvent, items: string[]) {
 }
 
 /** 会議の前：予定に議題・前提と資料を付ける。議題は文をコピー・メールで相手に送れる。17.37 サーバーに置き、全端末で同じ */
-type EventPrepProps = { event: CalendarEvent; onClose: () => void; panel?: boolean; split?: boolean };
+type EventPrepProps = {
+  event: CalendarEvent;
+  onClose: () => void;
+  panel?: boolean;
+  split?: boolean;
+  /** 会議の画面から開いた：会議の側の議題・前提と取り違えないように見出しを変える */
+  inMeeting?: boolean;
+};
 
 export function EventPrep(props: EventPrepProps) {
   const { id, uid, start, recurring } = props.event;
@@ -348,7 +379,8 @@ export function EventPrep(props: EventPrepProps) {
   return <EventPrepForm key={JSON.stringify([id, uid, start, recurring])} {...props} />;
 }
 
-function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
+function EventPrepForm({ event, onClose, panel, split, inMeeting }: EventPrepProps) {
+  const title = inMeeting ? "予定に保存した議題・前提" : "議題・前提";
   const [{ id, start, keys }] = useState(() => ({ id: event.id, start: event.start, keys: prepKeys(event) }));
   const [p, setP] = useState<(EventPrepData & { key: string }) | null>(null);
   const latest = useRef<MeetingPrep | null>(null);
@@ -380,18 +412,18 @@ function EventPrepForm({ event, onClose, panel, split }: EventPrepProps) {
   const status = state === "failed" && p ? (
     <button type="button" className="btn-link" onClick={() => { edit(p); saver.flush(); }}>保存できませんでした。再試行</button>
   ) : state === "saved" ? (
-    split ? <><PrepIcon name="tick" />保存済み</> : "保存済み。この予定から始めると、会議に入ります"
+    split ? <><PrepIcon name="tick" />保存済み</> : inMeeting ? "保存済み" : "保存済み。この予定から始めると、会議に入ります"
   ) : state === "saving" ? "保存しています…" : "入力中";
   const heading = panel && (
     <div className="cal-section-heading">
       {split ? (
         <>
-          <strong>議題・前提</strong>
+          <strong>{title}</strong>
           <span className="prep-private"><PrepIcon name="lock" />myrec 専用</span>
           <span className="prep-save-state" role="status">{p && status}</span>
         </>
       ) : (
-        <><PrepIcon name="lock" /><strong>myrec 専用</strong><span className="small muted">議題・前提</span></>
+        <><PrepIcon name="lock" /><strong>myrec 専用</strong><span className="small muted">{title}</span></>
       )}
     </div>
   );

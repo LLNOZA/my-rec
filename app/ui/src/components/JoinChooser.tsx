@@ -99,43 +99,59 @@ export function JoinActions({
   href,
   note,
   onRecord,
+  onRecordHere,
   onCopy,
 }: {
   href: string | null | undefined;
   /** ボタンの下に出す、会議の種類と入るアカウント */
   note: string;
   onRecord?: (bot: boolean) => void;
+  /** ブラウザ版：会議は開かずに記録だけ始める（会議のタブは先に「参加」で開いておき、共有するタブに選ぶ） */
+  onRecordHere?: (bot: boolean) => void;
   onCopy: () => void;
 }) {
   const { open, setOpen, box } = useMenu();
   const copy = <button type="button" className="btn btn-sm" title={COPY_TITLE} onClick={onCopy}>共有用にコピー</button>;
-  if (!href) return <div className="join-actions">{copy}</div>;
+  const here = onRecordHere && (
+    <button type="button" className="btn btn-sm btn-primary" title="このブラウザで文字起こしする。オンライン会議は、先に「参加」で開いたタブを、共有するタブに選ぶ" onClick={() => onRecordHere(false)}>記録する</button>
+  );
+  if (!href) return <div className="join-actions">{here}{copy}</div>;
   const record = (bot: boolean) => {
     setOpen(false);
+    if (onRecordHere) return onRecordHere(bot);
     openMeetingUrl(href);
     onRecord?.(bot);
   };
+  const more = (
+    <span className="join-chooser" ref={box}>
+      <button type="button" className="btn btn-sm" aria-label="ほかの操作" title="ほかの操作" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>…</button>
+      {open && (
+        <Pop align="left" className="menu join-menu" role="menu" aria-label="ほかの操作">
+          <button type="button" role="menuitem" className="menu-item join-item" onClick={() => record(true)}>
+            <span>{onRecordHere ? "ボットを呼ぶ" : "参加してボットを呼ぶ"}</span>
+            <span className="muted small">ボットが入って録音</span>
+          </button>
+          <button type="button" role="menuitem" className="menu-item join-item" title={COPY_TITLE} onClick={() => (setOpen(false), onCopy())}>
+            <span>共有用にコピー</span>
+            <span className="muted small">題名・日時・URL・場所</span>
+          </button>
+        </Pop>
+      )}
+    </span>
+  );
   return (
     <div className="join-actions">
       {onRecord ? (
         <>
           <button type="button" className="btn btn-sm btn-primary" title="会議を開いて、この Mac で文字起こしする" onClick={() => record(false)}>参加して記録</button>
           <button type="button" className="btn btn-sm" title="会議を開くだけ。記録しない" onClick={() => openMeetingUrl(href)}>参加だけ</button>
-          <span className="join-chooser" ref={box}>
-            <button type="button" className="btn btn-sm" aria-label="ほかの操作" title="ほかの操作" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>…</button>
-            {open && (
-              <Pop align="left" className="menu join-menu" role="menu" aria-label="ほかの操作">
-                <button type="button" role="menuitem" className="menu-item join-item" onClick={() => record(true)}>
-                  <span>参加してボットを呼ぶ</span>
-                  <span className="muted small">ボットが入って録音</span>
-                </button>
-                <button type="button" role="menuitem" className="menu-item join-item" title={COPY_TITLE} onClick={() => (setOpen(false), onCopy())}>
-                  <span>共有用にコピー</span>
-                  <span className="muted small">題名・日時・URL・場所</span>
-                </button>
-              </Pop>
-            )}
-          </span>
+          {more}
+        </>
+      ) : here ? (
+        <>
+          {here}
+          <a className="btn btn-sm" href={href} target="_blank" rel="noreferrer" title="会議を別のタブで開く">参加</a>
+          {more}
         </>
       ) : (
         <>

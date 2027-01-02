@@ -74,6 +74,8 @@ export function MeetingScreen({ id, onLiveChange }: {
         reconcile();
       }),
       on("meeting_changed", (e) => { if (e.meetingId === id) reconcile(); }),
+      // 予定の議題・前提が、画面を開いたあとで会議に入った
+      on("extra_changed", (e) => { if (e.meetingId === id && e.key === "prep" && e.fromEvent) reconcile(); }),
     ];
     reconcile();
     return () => { alive = false; clearTimeout(timer); uns.forEach((un) => un()); };
@@ -84,6 +86,22 @@ export function MeetingScreen({ id, onLiveChange }: {
   useLayoutEffect(() => {
     if (status) onLiveChange?.(id, status === "active");
   }, [id, status, onLiveChange]);
+
+  // ほかの端末で記録中の会議：通信が切れた・途中から開いたなどで届かなかった字幕を、開いているあいだ取り直す
+  const watching = status === "active" && liveHere !== id;
+  useEffect(() => {
+    if (!watching) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void api.refreshLive(id).catch(() => {});
+    };
+    refresh();
+    const t = window.setInterval(refresh, 15_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [id, watching]);
 
   // 読み直しに失敗しても、出ている画面は消さない
   if (error && !detail) {

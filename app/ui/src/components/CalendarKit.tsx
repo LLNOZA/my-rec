@@ -7,7 +7,7 @@ import { locationHref } from "../eventShare";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { api, errorMessage, isWeb, on } from "../api";
-import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
+import type { CalendarItem, CalendarLink, GoogleAccount, MacCalendar, MacEvent, Meeting, RepeatScope, SendUpdates } from "../types";
 import { EventLinks } from "./EventLinks";
 import { EventPrep } from "./Prep";
 import { toast } from "./Toast";
@@ -692,30 +692,35 @@ const toLocalInput = (iso: string) => {
 };
 const fromLocal = (date: string, time: string) => new Date(`${date}T${time || "00:00"}:00`).toISOString();
 
-/** 保存で送る中身。新しい予定（id が空）はすべて送り、説明・予定あり・リマインダー・色は直したときだけ送る */
-const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
-  const isNew = !e.id;
+/** 保存で送る中身。直した項目だけを送る（送らない項目は今のまま。開いているあいだに外で動いた日時などを、古い中身で戻さない）。all：すべて送る（別のアカウントに作り直すとき） */
+const saveBody = (e: MacEvent, base: MacEvent, all = false): Partial<MacEvent> => {
+  const isNew = !e.id || all;
+  const changed = (...keys: (keyof MacEvent)[]) => isNew || keys.some((k) => JSON.stringify(e[k]) !== JSON.stringify(base[k]));
   const google = e.calendarId.startsWith("g:");
   // Google の終日は日付（この Mac の日付）で送る。時刻つきの UTC だと、日本では前の日になる
   const day = (iso: string) => dayKey(new Date(iso));
   return {
     id: e.id || undefined,
     calendarId: e.calendarId,
-    title: e.title,
-    ...(google && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end }),
-    allDay: e.allDay,
-    location: e.location,
+    ...(changed("title") ? { title: e.title } : {}),
+    ...(changed("start", "end", "allDay") ? { ...(google && e.allDay ? { start: day(e.start), end: day(e.end) } : { start: e.start, end: e.end }), allDay: e.allDay } : {}),
+    ...(changed("location") ? { location: e.location } : {}),
     ...(isNew || e.notes !== base.notes ? { notes: notesOut(e.notes, google) } : {}),
     // 17.23 変えたときだけ送る（送らなければ、カレンダーの今のまま）。新しい予定は、写しで入っている分も送る
     ...((isNew || e.busy !== base.busy) && e.busy !== undefined ? { busy: e.busy } : {}),
     ...((isNew || e.reminder !== base.reminder) && e.reminder !== undefined ? { reminder: e.reminder } : {}),
     // 17.53 Google の予定の色は一緒に送る（Mac の予定は保存のあとにこの Mac に置く）
     ...(google && ((e.color ?? null) !== (base.color ?? null) || (isNew && e.color)) ? { color: e.color ?? null } : {}),
-    ...(google ? { attendees: e.attendees, addMeet: e.addMeet } : { url: e.url ?? "" }),
+    ...(google ? { ...(changed("attendees") ? { attendees: e.attendees } : {}), addMeet: e.addMeet } : changed("url") ? { url: e.url ?? "" } : {}),
   };
 };
 
+/** 会議に覚えておく、予定の要点 */
+export const eventLink = (e: MacEvent): CalendarLink => ({ id: e.id, uid: e.uid ?? null, calendarId: e.calendarId, title: e.title, start: e.start, end: e.end });
+
 const splitWidth = 1120;
+/** 予定を全画面にしたとき、後ろに残る画面 */
+const EVENT_BEHIND = ".cal-rail, .cal-workspace, main.live, .meeting-note";
 
 function validEventUrl(value: string) {
   try {
@@ -810,6 +815,10 @@ export function EventPanel({
   onDelete,
   job: draftJob,
   closer,
+  place: where = "window",
+  recording,
+  keepEdits,
+  rebase,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -824,7 +833,8 @@ export function EventPanel({
   anchor: DOMRect | null;
   onClose: () => void;
   onOpenMeeting: (id: string) => void;
-  onStart: (e: MacEvent, bot: boolean, openedUrl?: boolean) => void;
+  /** 記録を始める。始めた会議を返す（始めなかったときは null） */
+  onStart: (e: MacEvent, bot: boolean, openedUrl?: boolean) => Promise<Meeting | null>;
   /** 繰り返しの前・次の回へ移る */
   onStep?: (e: MacEvent) => void;
   /** 17.44 新しい予定を作ったら、そのカレンダーを次の既定（メイン）にする */
@@ -841,8 +851,21 @@ export function EventPanel({
   job?: DraftJob;
   /** 外から閉じるときに呼ぶもの（直した所・下書きを保存してから閉じる。閉じたら true） */
   closer?: MutableRefObject<(() => Promise<boolean>) | null>;
+  /** 出す場所。window：カレンダーの上の窓、meeting：会議中の「予定」から出す小さな窓、inline：会議の詳細の中（17.105） */
+  place?: "window" | "meeting" | "inline";
+  /** meeting のとき：全画面の右上に出す録音の状態 */
+  recording?: ReactNode;
+  /** 閉じる操作をせずに画面が替わったとき、直した所を保存する。予定を消したときは current を false にする */
+  keepEdits?: MutableRefObject<boolean>;
+  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false */
+  rebase?: MutableRefObject<((fresh: MacEvent) => boolean) | null>;
 }) {
   const isNew = !event.id;
+  const inMeeting = where !== "window";
+  const inline = where === "inline";
+  // 17.105 全画面。同じ入力欄のまま広げるので、書きかけは残る
+  const [full, setFull] = useState(false);
+  const compact = inMeeting && !full;
   const ownJob = useRef<DraftJob>({ run: null, failed: false, made: null });
   const job = draftJob ?? ownJob.current;
   // Google の予定のメモ欄は HTML。読める文に直して出す（直していなければ、保存しても Google のメモはそのまま）
@@ -854,9 +877,9 @@ export function EventPanel({
   const [autoSaved, setAutoSaved] = useState<"" | "made" | "saved">("");
   const box = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= splitWidth);
-  const split = wide && !isNew;
+  const split = wide && !isNew && !compact;
   const [tab, setTab] = useState<"event" | "prep">("event");
-  const prepOnly = !isNew && !split && tab === "prep";
+  const prepOnly = !isNew && !split && !compact && tab === "prep";
   // 初めて開くまで議題は取得しない。一度開いたら、幅の変更や詳細に戻る操作でも入力欄を残す。
   const [prepOpened, setPrepOpened] = useState(split);
   useLayoutEffect(() => {
@@ -877,11 +900,43 @@ export function EventPanel({
       if (back.isConnected && (el.contains(document.activeElement) || document.activeElement === document.body)) back.focus({ preventScroll: true });
     };
   }, []);
+  // 全画面：ブラウザの「戻る」で、画面を離れずに小さい窓へ戻す。後ろの画面には、キーボードでも移れないようにする
+  const expand = () => {
+    history.pushState({ eventFull: true }, "");
+    setFull(true);
+  };
+  useEffect(() => {
+    if (!full) return;
+    const back = () => setFull(false);
+    window.addEventListener("popstate", back);
+    const behind = [...document.querySelectorAll<HTMLElement>(EVENT_BEHIND)].filter((x) => !x.inert && !x.contains(box.current));
+    behind.forEach((x) => (x.inert = true));
+    return () => {
+      window.removeEventListener("popstate", back);
+      behind.forEach((x) => (x.inert = false));
+      if ((history.state as { eventFull?: boolean } | null)?.eventFull) history.back();
+    };
+  }, [full]);
   // 広い詳細は押した予定の横に収まらなければ中央に置く。
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el) return;
+    if (!el || inline) return;
     const place = () => {
+      if (full) {
+        // 上のメニューは残す。会議を重ねて出しているとき（モーダル）は、その上をすべて覆う
+        const bar = document.querySelector(".mm-backdrop") ? null : document.querySelector(".app-bar")?.getBoundingClientRect();
+        el.style.left = "0";
+        const top = bar && bar.top <= 0 ? Math.max(0, bar.bottom) : 0;
+        el.style.top = `${top}px`;
+        el.style.setProperty("--event-top", `${top}px`);
+        return;
+      }
+      if (where === "meeting" && anchor) {
+        const top = Math.min(anchor.bottom + 8, Math.max(8, window.innerHeight - el.offsetHeight - 8));
+        el.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - el.offsetWidth - 8))}px`;
+        el.style.top = `${top}px`;
+        return;
+      }
       const w = el.offsetWidth;
       const h = el.offsetHeight;
       const vw = window.innerWidth;
@@ -909,17 +964,26 @@ export function EventPanel({
       ro.disconnect();
       window.removeEventListener("resize", resize);
     };
-  }, [anchor, split]);
+  }, [anchor, split, full, inline, where]);
   // 外を押す・Esc で閉じる（予定を押したときは、その予定が開く）
   useEffect(() => {
+    if (inline) return;
     const down = (x: MouseEvent) => {
       const t = x.target as HTMLElement;
       // 17.27 ほかの予定・枠を押しても、まず閉じるだけ（もう一度押すと開く・作る）
-      if (box.current?.contains(t) || t.closest("dialog")) return;
+      if (box.current?.contains(t) || t.closest("dialog") || t.closest("[data-event-toggle]") || (full && t.closest(".toast, .notices"))) return;
       void closeRef.current();
     };
     // 確かめる画面が出ているときの Esc は、その画面を閉じるだけ。変換中の Esc は、変換をやめるだけ
-    const key = (x: KeyboardEvent) => x.key === "Escape" && !x.isComposing && x.keyCode !== 229 && !document.querySelector("dialog[open]") && void closeRef.current();
+    const key = (x: KeyboardEvent) => {
+      if (x.key !== "Escape" || x.isComposing || x.keyCode === 229 || document.querySelector("dialog[open]")) return;
+      // この予定から開いた会議が上に重なっている：会議の方を閉じる
+      const over = document.querySelector(".mm-backdrop");
+      if (over && box.current && box.current.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING) return;
+      x.preventDefault(); // 後ろの会議（モーダル）まで閉じない
+      if (full) setFull(false);
+      else void closeRef.current();
+    };
     const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     return () => {
@@ -927,7 +991,7 @@ export function EventPanel({
       document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
     };
-  }, [onClose]);
+  }, [onClose, full, inline]);
   const [busy, setBusy] = useState(!!draftJob?.run);
   // 作っている途中に画面が作り直されたとき：終わるのを待つ
   useEffect(() => {
@@ -1005,6 +1069,35 @@ export function EventPanel({
     if (google) await api.saveEvent({ id, color: e.color ?? null }, "none", "this");
     else await api.setEventColor(id, e.color ?? null);
   };
+  const closed = useRef(false);
+  const lastSaved = useRef<MacEvent | null>(null);
+  useEffect(() => {
+    if (!rebase) return;
+    rebase.current = (fresh) => {
+      const L = latest.current;
+      if (L.busy || inflight.current) return false;
+      const was = L.base, now: MacEvent = { ...fresh, notes: notesToHtml(fresh.notes) };
+      const same = (k: keyof MacEvent) => JSON.stringify(L.e[k]) === JSON.stringify(was[k]);
+      const out: MacEvent = { ...now };
+      const keep = (k: keyof MacEvent) => Object.assign(out, { [k]: L.e[k] });
+      for (const k of new Set([...Object.keys(L.e), ...Object.keys(was)]) as Set<keyof MacEvent>) if (!same(k)) keep(k);
+      // 日時は 1 組で扱う
+      const time = ["start", "end", "allDay"] as const;
+      if (!time.every(same)) time.forEach(keep);
+      adopted.current.add(fresh);
+      setBase(now);
+      setE(out);
+      return true;
+    };
+    return () => {
+      rebase.current = null;
+    };
+  }, [rebase]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 保存を終えて閉じる。会議の詳細の中（inline）では開いたままなので、あとの書きかけも守る */
+  const finish = () => {
+    if (!inline) closed.current = true;
+    onClose();
+  };
   /** 保存する。quiet：自動で保存（知らせ・閉じるをしない）。保存できたら true */
   const save = async (quiet = false): Promise<boolean> => {
     const snap = e;
@@ -1018,7 +1111,7 @@ export function EventPanel({
         if (quiet) setAutoSaved("saved");
         else {
           toast(e.color ? "予定の色を変えました" : "予定の色をカレンダーの色に戻しました");
-          onClose();
+          finish();
         }
         return true;
       } catch (err) {
@@ -1055,7 +1148,7 @@ export function EventPanel({
     } else if (!isNew && others && movedNow && !(await askConfirm("この予定には参加者がいます。日時を変えると、Google などから参加者に知らせが届くことがあります。変えますか？", { ok: "変える" }))) return false;
     setBusy(true);
     try {
-      const body = saveBody(e, base);
+      const body = saveBody(e, base, crossAccount);
       if (crossAccount) {
         // 新しいアカウントに作り直す（中身はすべて写す）→ 元の予定を消す
         const copy: Partial<MacEvent> = {
@@ -1074,12 +1167,13 @@ export function EventPanel({
           await api.deleteEvent(event.id, event.calendarId.startsWith("g:") ? (send ?? "none") : undefined, "this");
         } catch (err) {
           toast(`新しい予定は作りましたが、元の予定を消せませんでした：${errorMessage(err)}`);
-          onClose();
+          if (shownCopy) onSaved?.((lastSaved.current = shownCopy));
+          finish();
           return true;
         }
         toast(`「${cal?.account ?? ""}」へ移しました`);
-        if (shownCopy) onSaved?.(shownCopy, event.id);
-        onClose();
+        if (shownCopy) onSaved?.((lastSaved.current = shownCopy), event.id);
+        finish();
         return true;
       }
       const saved = await api.saveEvent(body, send, scope);
@@ -1091,26 +1185,42 @@ export function EventPanel({
       }
       if (!isGoogle && (colorChanged || (isNew && e.color))) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
       const shown: MacEvent = { ...e, ...saved, id, color: e.color ?? null, addMeet: undefined };
+      // 繰り返しをまとめて直すと、返ってくるのは最初の回。会議の予定は、この回の日時のまま
+      const series = inMeeting && event.recurring && scope !== "this";
+      if (series) Object.assign(shown, { start: e.start, end: e.end });
+      const shownId = series ? e.id : id; // 続けて直したとき、繰り返しの元の予定に書かない
+      // 送らなかった項目は、保存で返ってきた今の中身にする（日時は 1 組）
+      const outside: Partial<MacEvent> = {};
+      if (!isNew && !series && saved) {
+        const same = (...ks: (keyof MacEvent)[]) => ks.every((k) => JSON.stringify(snap[k]) === JSON.stringify(base[k]));
+        const moved = Date.parse(saved.start) !== Date.parse(snap.start) || Date.parse(saved.end) !== Date.parse(snap.end) || saved.allDay !== snap.allDay;
+        if (moved && same("start", "end", "allDay")) Object.assign(outside, { start: saved.start, end: saved.end, allDay: saved.allDay });
+        for (const k of ["title", "location"] as const) if (same(k) && saved[k] !== undefined) outside[k] = saved[k];
+      }
       adopted.current.add(shown);
+      lastSaved.current = shown;
       // 表・選んでいる予定・この画面を、ひとまとめに新しい中身にする（途中の描画で、もう一度作る・初めに戻すことがないように）
       flushSync(() => {
         // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
         onSaved?.(shown, id !== e.id && e.id ? e.id : undefined);
         if (isNew) onCreated?.(e.calendarId);
-        if (!quiet) return;
+        if (!quiet && !inline) return;
         // 開いたまま。保存した中身を次に比べる元にし、保存しているあいだに直した所は画面に残す
         setE((cur) => {
-          const next = mergeSaved(cur, snap, { ...saved, id });
+          const next = mergeSaved(cur, snap, { ...saved, id: shownId });
           // Mac のURLは編集中の文字を保存応答で上書きしない。
           if (!isGoogle && cur.url !== snap.url) next.url = cur.url;
+          // 保存しているあいだに直した項目は、画面のまま
+          if (outside.start && cur.start === snap.start && cur.end === snap.end && cur.allDay === snap.allDay) Object.assign(next, { start: outside.start, end: outside.end, allDay: outside.allDay });
+          for (const k of ["title", "location"] as const) if (outside[k] !== undefined && cur[k] === snap[k]) next[k] = outside[k]!;
           return next;
         });
-        setBase(mergeSaved(snap, snap, { ...saved, id }));
+        setBase({ ...mergeSaved(snap, snap, { ...saved, id: shownId }), ...outside });
         setAutoSaved(isNew ? "made" : "saved");
       });
       if (quiet) return true;
       toast(switched ? "カレンダーを移しました" : "予定を直しました");
-      onClose();
+      finish();
       return true;
     } catch (err) {
       if (isNew) job.failed = true;
@@ -1150,9 +1260,27 @@ export function EventPanel({
     return () => clearTimeout(t);
   }, [eKey, canAuto]); // eslint-disable-line react-hooks/exhaustive-deps
   // 閉じるとき：直した所があれば保存してから閉じる（聞くことがあれば、ここで聞く）。保存しなかったら、捨ててよいか聞く
-  const latest = useRef({ e, isNew, dirty: false, quiet: false, runSave });
-  latest.current = { e, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
+  const latest = useRef({ e, base, busy, isNew, dirty: false, quiet: false, runSave });
+  latest.current = { e, base, busy, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
   const closing = useRef<Promise<boolean> | null>(null);
+  useEffect(() => () => {
+    const L = latest.current;
+    if (keepEdits?.current && !closed.current && !closing.current && !inflight.current && L.dirty) void L.runSave(L.quiet);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 予定から記録を始める。画面が会議へ移るので、直した所はここで保存する（録音の開始は待たせない） */
+  const begin = async (bot: boolean, openedUrl = false) => {
+    lastSaved.current = null;
+    const saving = dirty && !validationError && writable ? runSave(quietOK) : null;
+    // ブラウザ版は告知の確認が続くので、招待を送るかの確認と重ねない。そのまま保存できるときは待たない（タブの共有は、押してから数秒しか許されない）
+    if (isWeb && saving && !quietOK && !(await saving)) return toast("予定の変更を保存しなかったので、記録は始めていません");
+    // 確認が要る保存を待たずに始めるとき（Mac）は、取りやめることもあるので、いまカレンダーにある中身で始める
+    const now = saving ? (lastSaved.current ?? (quietOK ? e : base)) : base;
+    const m = await onStart(now, bot, openedUrl);
+    if (!saving || !m) return;
+    // 始めたあとで保存の結果が決まった（取りやめた・別のカレンダーへ移した）：会議の結び付けを、実際の予定に合わせる
+    const real = (await saving) ? (lastSaved.current ?? now) : base;
+    if (JSON.stringify(eventLink(real)) !== JSON.stringify(eventLink(now))) await api.setMeetingExtra(m.id, "calendarEvent", eventLink(real)).catch((err) => toast(`会議との結び付きを更新できませんでした：${errorMessage(err)}`));
+  };
   const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));
   /** 閉じたら true */
   const closeNow = async (): Promise<boolean> => {
@@ -1160,7 +1288,7 @@ export function EventPanel({
       toast("画像を追加しています。完了してから閉じてください");
       return false;
     }
-    const shut = () => (onClose(), true);
+    const shut = () => ((closed.current = true), onClose(), true);
     // 変換中の文字・ゲスト欄に打ちかけた宛先を確定させる
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && box.current?.contains(focused)) focused.blur();
@@ -1238,8 +1366,10 @@ export function EventPanel({
     </button>
   );
   return (
-    <aside ref={box} className={`cal-panel card event-inline${split ? " cal-panel-split" : prepOnly ? " cal-panel-prep" : ""}`} role="dialog" aria-label={isNew ? "新しい予定" : "予定の詳細"}>
-      <div className="cal-panel-head">
+    <aside ref={box} className={`cal-panel card event-inline${split ? " cal-panel-split" : prepOnly ? " cal-panel-prep" : ""}${full ? " cal-panel-full" : compact ? ` cal-panel-${where}` : ""}`}
+      role={inline ? "group" : "dialog"} aria-label={isNew ? "新しい予定" : "予定の詳細"}>
+      {!inline && <div className="cal-panel-head">
+        {full && <button type="button" className="btn btn-sm" onClick={() => void requestClose()}>{inMeeting ? "← 会議に戻る" : "← カレンダー"}</button>}
         {prepOnly && <button type="button" className="btn btn-sm" onClick={() => switchTab("event")}>‹ 予定の詳細に戻る</button>}
         <h2 className="cal-event-title" hidden={prepOnly}>
           <span className="sr-only">{e.title || (isNew ? "新しい予定" : "（題名なし）")}</span>
@@ -1264,10 +1394,13 @@ export function EventPanel({
           />
         </h2>
         {prepOnly && <span style={{ flex: 1 }} />}
-        <button type="button" className="btn btn-sm btn-icon" aria-label="閉じる" onClick={() => void requestClose()}>
+        {full && inMeeting ? recording : !isNew && (
+          <button type="button" className="btn btn-sm cal-full-toggle" onClick={() => (full ? setFull(false) : expand())}>{full ? "小さい窓に戻す" : "全画面で開く"}</button>
+        )}
+        {!(full && inMeeting) && <button type="button" className="btn btn-sm btn-icon" aria-label="閉じる" onClick={() => void requestClose()}>
           ×
-        </button>
-      </div>
+        </button>}
+      </div>}
       <div className="cal-panel-body">
         <div
           className="cal-detail-pane" hidden={prepOnly} tabIndex={-1}
@@ -1299,10 +1432,17 @@ export function EventPanel({
               </span>
             </div>
             <div className="event-fields">
+              {inline && (
+                <EventField label="題名">
+                  <input className="cal-bare" aria-label="題名" value={e.title} placeholder={writable ? "題名を入れる" : "（題名なし）"} readOnly={!writable}
+                    onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+                    onChange={(x) => setE({ ...e, title: x.target.value })} />
+                </EventField>
+              )}
               <EventField label="日時">
                 <EventDates key={resetFields} e={e} locked={!writable || timeLocked} change={(patch) => setE((cur) => ({ ...cur, ...patch }))} />
                 {timeLocked && <span className="muted small">ほかの人が主催する予定なので、日時は変えられません。</span>}
-                {!isNew && event.recurring && (
+                {!isNew && event.recurring && onStep && (
                   <div className="cal-when">
                     <span className="muted small">繰り返し</span>{stepBtn(-1)}{stepBtn(1)}
                   </div>
@@ -1427,15 +1567,16 @@ export function EventPanel({
                 </EventField>
               </div>
             </div>
-            {!isNew && (
+            {!isNew && !inline && (
               <JoinActions
                 href={join}
                 note={`${isMeet(rawJoin) ? "Google Meet" : "ビデオ会議"}${joinAs ? ` ・ ${joinAs} で入る` : ""}`}
-                onRecord={!isWeb && !meetingId ? (bot) => onStart(base, bot, true) : undefined}
+                onRecord={!isWeb && !meetingId ? (bot) => void begin(bot, true) : undefined}
+                onRecordHere={isWeb && !meetingId ? (bot) => void begin(bot) : undefined}
                 onCopy={() => void copyEventShare(e)}
               />
             )}
-            {!isNew && e.myResponse && !e.organizerIsSelf && (
+            {!isNew && !inline && e.myResponse && !e.organizerIsSelf && (
               <div className="cal-rsvp-row">
                 <span className="small">参加しますか？</span>
                 <span style={{ flex: 1 }} />
@@ -1480,11 +1621,11 @@ export function EventPanel({
                     {dirty && !busy && failedKey.current === eKey ? "保存できませんでした" : busy || dirty ? "保存しています…" : autoSaved === "made" ? "予定に入れました" : autoSaved ? "保存しました" : "直すと自動で保存します"}
                   </span>
                 )}
-                {!isNew && dirty && !quietOK && !validationError && <span className="muted small cal-save-state">閉じるときにも保存します</span>}
+                {!isNew && !inline && dirty && !quietOK && !validationError && <span className="muted small cal-save-state">閉じるときにも保存します</span>}
               </div>
             )}
           </section>
-          <section className="cal-section cal-private" aria-label="myrec 専用">
+          {!compact && <section className="cal-section cal-private" aria-label="myrec 専用">
             <div className="cal-section-heading">
               <Ic n="lock" /><strong>myrec 専用</strong>
               <span style={{ flex: 1 }} />
@@ -1496,14 +1637,15 @@ export function EventPanel({
                 {movedNow || switched ? <span className="small muted">日時やカレンダーを保存してから紐づけてください。</span> : <EventLinks event={base} />}
                 <div className="cal-record">
                   <Row icon="rec" label="記録">
-                    <LinkRow event={base} meetingId={meetingId} meetings={meetings} onOpenMeeting={onOpenMeeting} onDone={() => (onLinked?.(), onClose())} />
+                    {inMeeting ? <span className="muted small">{recording ? "この会議を記録しています" : "この会議"}</span>
+                      : <LinkRow event={base} meetingId={meetingId} meetings={meetings} onOpenMeeting={onOpenMeeting} onDone={() => (onLinked?.(), onClose())} />}
                     {!meetingId && live && !isWeb && (
                       <div className="cal-when">
-                        <button type="button" className="btn btn-sm" onClick={() => onStart(base, false)}>
+                        <button type="button" className="btn btn-sm" onClick={() => void begin(false)}>
                           記録する
                         </button>
                         {base.url && (
-                          <button type="button" className="btn btn-sm" onClick={() => onStart(base, true)}>
+                          <button type="button" className="btn btn-sm" onClick={() => void begin(true)}>
                             ボットを呼ぶ
                           </button>
                         )}
@@ -1514,9 +1656,9 @@ export function EventPanel({
                 </div>
               </>
             )}
-          </section>
+          </section>}
         </div>
-        {!isNew && (split || prepOnly || prepOpened) && (
+        {!isNew && !inline && (split || prepOnly || prepOpened) && (
           <section
             className="cal-section cal-private cal-prep-pane" aria-label="議題・前提" hidden={!split && !prepOnly} tabIndex={-1}
             onFocusCapture={() => setTab("prep")} onPointerDownCapture={() => setTab("prep")}
@@ -1525,7 +1667,7 @@ export function EventPanel({
               if (x.key === "Backspace" || x.key === "Delete" || ((x.metaKey || x.ctrlKey) && (x.key === "c" || x.key === "v"))) x.stopPropagation();
             }}
           >
-            <EventPrep panel split={split} event={{ id: base.id, title: base.title, start: base.start, end: base.end, url: base.url, calendar: fromCal?.title ?? null, attendees: base.attendees, uid: base.uid, recurring: base.recurring }} onClose={() => switchTab("event")} />
+            <EventPrep panel split={split} inMeeting={inMeeting} event={{ id: base.id, title: base.title, start: base.start, end: base.end, url: base.url, calendar: fromCal?.title ?? null, attendees: base.attendees, uid: base.uid, recurring: base.recurring }} onClose={() => switchTab("event")} />
           </section>
         )}
       </div>

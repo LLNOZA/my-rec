@@ -1,4 +1,4 @@
-import type { CalendarEvent, EventPrepData } from "./types";
+import type { CalendarEvent, EventPrepData, MeetingPrep, PrepFile } from "./types";
 
 export type PrepSaveState = "saved" | "saving" | "dirty" | "failed";
 
@@ -21,6 +21,33 @@ export function writePrep<T>(key: string, run: () => Promise<T>): Promise<T> {
   return result;
 }
 
+// 入力から 700ms 待っている保存。記録の開始・会議の終了の前に、まとめて送る
+const waiting = new Set<() => void>();
+
+/** 書きかけの議題・前提を保存し、終わるのを待つ。何もなければすぐ返り、通信が遅くても ms で返る（録音の開始を止めない） */
+export async function settlePreps(ms = 1500): Promise<void> {
+  for (const flush of [...waiting]) flush();
+  if (!writes.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(writes.values()), new Promise<void>((done) => { timer = setTimeout(done, ms); })]);
+  clearTimeout(timer);
+}
+
+type PrepValue = MeetingPrep & { files?: PrepFile[] };
+const joinText = (copied: string, own: string) => {
+  if (!own.trim()) return copied;
+  return !copied.trim() || own.includes(copied) ? own : `${copied}\n${own}`;
+};
+/** 予定の議題・前提・資料を、会議に書いてある分を消さずに足す（core/prep.rs の merge_prep と同じ） */
+export function mergePrep(own: Partial<PrepValue> | null | undefined, copied: Partial<PrepValue>) {
+  const files = own?.files ?? [];
+  return {
+    agenda: joinText(copied.agenda ?? "", own?.agenda ?? ""),
+    premises: joinText(copied.premises ?? "", own?.premises ?? ""),
+    files: [...files, ...(copied.files ?? []).filter((f) => !files.some((x) => x.id === f.id))],
+  };
+}
+
 export async function loadEventPrep(keys: ReturnType<typeof prepKeys>, read: () => Promise<EventPrepData>) {
   await Promise.all(keys.read.map((key) => writes.get(key)));
   const data = await read();
@@ -37,6 +64,7 @@ export function createPrepSave(state: (s: PrepSaveState) => void, failed: (e: un
   let pending: { key: string; save: () => Promise<unknown> } | undefined;
   let version = 0;
   function flush() {
+    waiting.delete(flush);
     if (!pending) return;
     clearTimeout(timer);
     const { key, save } = pending;
@@ -58,6 +86,7 @@ export function createPrepSave(state: (s: PrepSaveState) => void, failed: (e: un
       ++version;
       pending = { key, save };
       state("dirty");
+      waiting.add(flush);
       timer = setTimeout(flush, 700);
     },
     flush,

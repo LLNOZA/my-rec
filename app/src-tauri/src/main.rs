@@ -259,6 +259,10 @@ async fn find_meeting_url(core: State<'_, Arc<Core>>) -> R<Value> {
     Ok(core.find_meeting_url().await)
 }
 #[tauri::command]
+async fn refresh_live(core: State<'_, Arc<Core>>, meeting_id: String) -> R<()> {
+    core.inner().clone().refresh_live(&meeting_id).await.map_err(e)
+}
+#[tauri::command]
 async fn start_from_event(core: State<'_, Arc<Core>>, event_id: String, transcribe: bool, bot: bool, event: Option<CalendarEvent>, opened_url: Option<bool>) -> R<Meeting> {
     core.inner().clone().start_from_event_with_url(&event_id, transcribe, bot, event, opened_url.unwrap_or(false)).await.map_err(e)
 }
@@ -1310,6 +1314,7 @@ fn main() {
             list_upcoming_events,
             find_meeting_url,
             start_from_event,
+            refresh_live,
             test_server,
             open_data_dir
             ];
