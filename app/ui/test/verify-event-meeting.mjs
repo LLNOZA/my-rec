@@ -194,14 +194,14 @@ const gcal = { id: "g:demo", title: "me@example.com", account: "me@example.com",
 const event = (start) => ({ id: "g:one", uid: "one", title: "ブラウザ版の打ち合わせ", calendarId: gcal.id, color: null, start: start.toISOString(), end: new Date(+start + 3600_000).toISOString(),
   allDay: false, location: "", notes: "", url: "https://meet.google.com/abc-defg-hij", meet: "https://meet.google.com/abc-defg-hij", organizerIsSelf: true, recurring: false, writable: true, source: "google", htmlLink: null,
   attendees: [{ name: "", email: gcal.account, self: true, response: "accepted" }, { name: "佐藤", email: "sato@example.com", response: "accepted" }] });
-async function openWeb(run, { docs = [], live = {}, noMic = false } = {}) {
+async function openWeb(run, { docs = [], live = {}, noMic = false, botFails = false, failPushAfter = Infinity } = {}) {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   try {
     const context = await browser.newContext({ locale: "ja-JP", timezoneId: "Asia/Tokyo", viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
     const start = new Date(); start.setHours(12, 0, 0, 0);
     const ev = event(start), store = new Map(docs.map((d, i) => [d.meeting.id, { id: d.meeting.id, seq: i + 1, deleted: false, data: d }]));
-    const calls = [], prep = { key: "one", agenda: "", premises: "", files: [], updatedAt: null };
+    const calls = [], saves = [], prep = { key: "one", agenda: "", premises: "", files: [], updatedAt: null };
     let seq = docs.length;
     await context.routeWebSocket("**/*", (s) => s.close());
     await context.route("**/*", async (route) => {
@@ -211,6 +211,12 @@ async function openWeb(run, { docs = [], live = {}, noMic = false } = {}) {
       const json = (v, status = 200) => route.fulfill({ status, json: v });
       calls.push(`${method} ${path}`);
       if (path === "/v1/event-prep" && method === "PUT") return json(Object.assign(prep, req.postDataJSON(), { updatedAt: new Date().toISOString() }));
+      if (path === "/v1/google/events" && method === "POST") {
+        const { event: next } = req.postDataJSON();
+        saves.push(next);
+        return json({ event: Object.assign(ev, next) });
+      }
+      if (path === "/v1/sync/push" && failPushAfter-- <= 0) return json({ error: "fixture" }, 503);
       if (path === "/v1/sync/push") return json({ results: req.postDataJSON().docs.map((d) => {
         store.set(d.id, { id: d.id, seq: ++seq, deleted: !!d.deleted, data: d.data ?? null });
         return { id: d.id, ok: true, seq };
@@ -220,6 +226,7 @@ async function openWeb(run, { docs = [], live = {}, noMic = false } = {}) {
         return json({ docs: [...store.values()].filter((d) => d.seq > since), last: seq, more: false });
       }
       if (path.startsWith("/v1/live/")) return json(method === "GET" ? { utterances: live[path.split("/").at(-1)] ?? [] } : { ok: true });
+      if (path === "/v1/bots" && method === "POST" && botFails) return json({ error: "fixture" }, 503);
       if (path === "/v1/bots" && method === "POST") return json({ id: "bot1", status: "joining", error: null });
       const fixed = {
         "/v1/me": { user: { id: "demo", email: gcal.account, role: "member", name: "高橋" } }, "/v1/usage": { botMinutes: 0 }, "/v1/vocabulary": { terms: [] }, "/v1/prefs": {}, "/v1/sync/stats": { files: false },
@@ -242,10 +249,13 @@ async function openWeb(run, { docs = [], live = {}, noMic = false } = {}) {
       }
     }, noMic);
     const active = () => [...store.values()].filter((d) => !d.deleted && d.data?.meeting.status === "active");
-    await run({ page, calls, store, prep, active, go: (h) => page.goto(origin + "/#/" + h), shot: async (n) => reports && page.screenshot({ path: resolve(reports, n + ".png") }) });
+    await run({ page, calls, saves, ev, store, prep, active, go: (h) => page.goto(origin + "/#/" + h), shot: async (n) => reports && page.screenshot({ path: resolve(reports, n + ".png") }) });
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 }
+const noon = new Date(); noon.setHours(12, 0, 0, 0);
+const linked = { v: 1, meeting: { id: "done1", title: "終わった会議", meetingUrl: null, startedAt: noon.toISOString(), endedAt: new Date(+noon + 1800_000).toISOString(), status: "ended" }, utterances: [], revisions: [], gaps: [], bot: null, runs: [],
+  calendarEvent: { id: "g:one", uid: "one", calendarId: gcal.id, title: "ブラウザ版の打ち合わせ", start: noon.toISOString(), end: new Date(+noon + 3600_000).toISOString() } };
 const openWebEvent = async (page) => {
   await page.locator(".cal-ev").filter({ hasText: "ブラウザ版の打ち合わせ" }).first().press("Enter");
   await panel(page).locator(".join-actions").waitFor();
@@ -318,3 +328,78 @@ test("ほかの端末で記録中の会議：知らせを聞き逃した字幕�
   assert.equal(await page.locator("main.live").getByText("途中から開いても見える字幕").count(), 1);
   await shot("web-remote");
 }, { docs: [remoteDoc], live: missed }));
+
+test("会議中：複製した下書きは、「予定」をもう一度押しても黙って捨てない", { skip: !dist }, () => open(async ({ page, go }) => {
+  await go("meeting/m-live");
+  const toggle = page.locator("[data-event-toggle]");
+  await toggle.click();
+  await panel(page).getByRole("button", { name: "複製" }).click();
+  await page.getByRole("dialog", { name: "新しい予定" }).waitFor();
+  await toggle.click();
+  await page.locator("dialog[open]").waitFor();
+}));
+
+test("カレンダー：予定から開いた会議は、Esc 1回で閉じ、予定の詳細は残る", { skip: !web }, () => openWeb(async ({ page, go }) => {
+  await go("calendar");
+  await openWebEvent(page);
+  await panel(page).locator(".cal-record").getByRole("button", { name: "記録を開く" }).click();
+  await page.locator(".mm-backdrop").waitFor();
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+  await page.locator(".mm-backdrop").waitFor({ state: "detached" });
+  assert.ok(await panel(page).isVisible());
+}, { docs: [linked] }));
+
+test("会議のあと：開いているあいだに Google で動いた予定を、古い日時に戻さない", { skip: !web }, () => openWeb(async ({ page, go, ev, saves }) => {
+  await go("meeting/done1");
+  await page.getByRole("button", { name: "予定を開く" }).first().click();
+  const g = page.getByRole("group", { name: "予定の詳細" });
+  await g.getByRole("textbox", { name: "題名" }).waitFor();
+  const moved = { start: new Date(+new Date(ev.start) + 7200_000).toISOString(), end: new Date(+new Date(ev.end) + 7200_000).toISOString() };
+  Object.assign(ev, moved, { location: "会議室Z" });
+  await page.clock.install();
+  await page.clock.setSystemTime(Date.now() + 120_000);
+  await g.getByRole("textbox", { name: "題名" }).focus();
+  await page.waitForFunction(() => document.querySelector('.event-edit [placeholder*="場所"]')?.value === "会議室Z");
+  await g.getByRole("textbox", { name: "題名" }).fill("題名だけ直した");
+  await g.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "送らない" }).click();
+  await page.waitForTimeout(0);
+  await page.clock.runFor(500);
+  assert.equal(saves.length, 1);
+  assert.equal(Date.parse(saves[0].start), Date.parse(moved.start));
+  assert.equal(saves[0].location, "会議室Z");
+  assert.equal(saves[0].title, "題名だけ直した");
+}, { docs: [linked] }));
+
+test("ブラウザ版：ボットを呼べなくても会議を開いて知らせる。録音中に保存だけ失敗しても、会議の画面に移る", { skip: !web }, async () => {
+  await openWeb(async ({ page, go, active }) => {
+    await go("calendar");
+    await openWebEvent(page);
+    await panel(page).getByRole("button", { name: "ほかの操作" }).click();
+    await page.getByRole("menuitem", { name: /ボットを呼ぶ/ }).click();
+    await page.locator("main.live").waitFor();
+    await page.getByText("録音ボットを呼べませんでした").first().waitFor();
+    assert.equal(active().length, 1);
+  }, { botFails: true });
+  await openWeb(async ({ page, go }) => {
+    await go("calendar");
+    await openWebEvent(page);
+    await panel(page).locator(".join-actions").getByRole("button", { name: "記録する" }).click();
+    await page.getByRole("button", { name: /伝えたので/ }).click();
+    await page.locator("main.live").waitFor();
+  }, { failPushAfter: 1 });
+});
+
+test("予定の日時を直してすぐ記録しても、会議は直したあとの日時に結び付く", { skip: !web }, () => openWeb(async ({ page, go, active, ev }) => {
+  await go("calendar");
+  await openWebEvent(page);
+  await panel(page).getByRole("textbox", { name: "題名" }).fill("直した題名");
+  await panel(page).locator(".join-actions").getByRole("button", { name: "記録する" }).click();
+  await page.getByRole("button", { name: "送らない" }).click();
+  await page.getByRole("button", { name: /伝えたので/ }).click();
+  await page.locator("main.live").waitFor();
+  assert.equal(ev.title, "直した題名");
+  assert.equal(active()[0].data.meeting.title, "直した題名");
+  assert.equal(active()[0].data.calendarEvent.title, "直した題名");
+}));

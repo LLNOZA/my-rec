@@ -355,11 +355,18 @@ impl Core {
                             crate::alog!("live publish {kind}: {e:#}");
                             // 字幕は id ごとに置き換わるので、遅れて届いてもよい。ほかの欄は新しい中身を戻してしまうので送り直さない
                             if kind == "utterance" {
-                                let (c, device) = (c.clone(), me.device_id.clone());
+                                let (c, me) = (c.clone(), me.clone());
                                 crate::rt::spawn(async move {
+                                    let mut data = data;
                                     for wait in [2, 5, 15] {
                                         tokio::time::sleep(Duration::from_secs(wait)).await;
-                                        if c.live_publish(&mid, &kind, &data, &device).await.is_ok() {
+                                        // 待っているあいだに直した・隠した字幕を、古い中身に戻さない
+                                        if let Some(now) = data["id"].as_str().and_then(|id| me.db.utterance(id).ok().flatten()) {
+                                            data["text"] = json!(now.text);
+                                            data["revision"] = json!(now.revision);
+                                            data["hidden"] = json!(now.hidden);
+                                        }
+                                        if c.live_publish(&mid, &kind, &data, &me.device_id).await.is_ok() {
                                             break;
                                         }
                                     }

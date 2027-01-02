@@ -518,8 +518,8 @@ export interface EventMap {
   /** 10章：音声の確認で文字になった（ブラウザ版は話すたびに届く） */
   audio_test_text: { text: string; track: "mic" | "browser" };
   /** 17.11：会議の追加情報が変わった（_remote：ほかの端末から届いた） */
-  /** fromEvent：予定の議題・前提を会議に写した（値は、会議に書いてあった分と合わせた中身） */
-  extra_changed: { meetingId: string; key: string; value: unknown; _remote?: boolean; fromEvent?: boolean };
+  /** fromEvent：予定の議題・前提を会議に写した（value は会議に書いてあった分と合わせた中身、fromEvent は予定の分だけ） */
+  extra_changed: { meetingId: string; key: string; value: unknown; _remote?: boolean; fromEvent?: Partial<MeetingPrep & { files?: PrepFile[] }> };
   /** 17.9：マイクのミュートが変わった */
   mic_muted: { meetingId: string; muted: boolean };
   /** 17.8：キャプチャが増えた */

@@ -900,7 +900,7 @@ export function createMockBackend(): Backend {
       if (!k) return;
       const value = mergePrep(mockExtra[m.id]?.prep, mockPreps[k]);
       mockExtra[m.id] = { ...mockExtra[m.id], prep: value };
-      emit("extra_changed", { meetingId: m.id, key: "prep", value, fromEvent: true });
+      emit("extra_changed", { meetingId: m.id, key: "prep", value, fromEvent: mockPreps[k] });
     }, 1200);
     return structuredClone(r.meeting);
   }

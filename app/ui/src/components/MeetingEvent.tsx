@@ -6,7 +6,7 @@ import { newDraftJob, type DraftJob } from "../eventDraft";
 import { findLinkedEvent } from "../eventMeetingMatch";
 import type { CalendarLink, MacCalendar, MacEvent } from "../types";
 import { safeHref } from "../format";
-import { EventPanel, planDelete } from "./CalendarKit";
+import { eventLink, EventPanel, planDelete } from "./CalendarKit";
 import { dayHash, EventInfo } from "./EventInfo";
 import { toast } from "./Toast";
 import { useEventRecorder } from "./useEventRecorder";
@@ -14,9 +14,9 @@ import "../screens/calendar-mint.css";
 
 const DAY = 86400_000;
 const nothing = () => {};
+const noStart = async () => null;
+const STALE = 60_000;
 type Calendars = { list: MacCalendar[]; order: string[]; primary: string | null };
-type Linked = Pick<MacEvent, "id" | "calendarId" | "title" | "start" | "end"> & { uid?: string | null };
-const linkOf = (e: Linked): CalendarLink => ({ id: e.id, uid: e.uid ?? null, calendarId: e.calendarId, title: e.title, start: e.start, end: e.end });
 
 /**
  * 会議に結び付いた予定（17.105）。カレンダーの予定の詳細と同じ欄で、その場で直せる。
@@ -56,6 +56,7 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
         if (!alive) return;
         setCals({ list: r.calendars.map((c) => (r.colors?.[c.id] ? { ...c, color: r.colors[c.id], baseColor: c.color } : c)), order: r.accountOrder ?? [], primary: r.primary ?? null });
         keepEdits.current = true;
+        readAt.current = Date.now();
         setEvent(findLinkedEvent(list, link));
       },
       () => alive && setEvent(null),
@@ -64,17 +65,58 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
       alive = false;
     };
   }, [link.id, link.uid, link.calendarId, at, tick]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 見つからなかった予定が、あとから読めるようになった
-  useEffect(() => on("calendar_changed", () => current.current === null && setTick((n) => n + 1)), []);
+  // 開いているあいだに、ほかの画面・Google で予定が変わった：取り込んでから直せるようにする（古い日時などで上書きしない）
+  const readAt = useRef(0);
+  const reading = useRef(false);
+  const rebase = useRef<((fresh: MacEvent) => boolean) | null>(null);
+  const savedRef = useRef((_e: MacEvent) => {});
+  const refresh = async () => {
+    const now = current.current;
+    if (now === null) return setTick((n) => n + 1); // 見つからなかった予定が、あとから読めるようになった
+    if (!now || reading.current) return;
+    reading.current = true;
+    readAt.current = Date.now();
+    try {
+      const t = Date.parse(now.start);
+      let fresh: MacEvent | undefined;
+      for (const days of [1, 60]) {
+        fresh = (await api.listEventsRange(new Date(t - days * DAY).toISOString(), new Date(t + days * DAY).toISOString())).find((e) => e.id === now.id);
+        if (fresh) break;
+      }
+      if (!fresh || current.current !== now || JSON.stringify(fresh) === JSON.stringify(now)) return;
+      if (rebase.current?.(fresh)) savedRef.current(fresh);
+    } catch {
+      // 読めなければ、いまの表示のまま
+    } finally {
+      reading.current = false;
+    }
+  };
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  useEffect(() => {
+    const now = () => void refreshRef.current();
+    const back = () => document.visibilityState === "visible" && Date.now() - readAt.current > 5000 && now();
+    const stop = on("calendar_changed", now);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      stop();
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, []);
+  /** しばらく開いたままの予定を触り始めたとき */
+  const touched = () => Date.now() - readAt.current > STALE && void refreshRef.current();
 
   const [recorderDialog, startRecording] = useEventRecorder();
   const saved = (e: MacEvent) => {
     const was = current.current;
     setEvent(e);
-    const next = linkOf(e);
-    if (was && JSON.stringify(next) === JSON.stringify(linkOf(was))) return;
+    const next = eventLink(e);
+    if (was && JSON.stringify(next) === JSON.stringify(eventLink(was))) return;
     api.setMeetingExtra(meetingId, "calendarEvent", next).catch((err) => toast(`予定は保存しましたが、会議との結び付きを更新できませんでした：${errorMessage(err)}`));
   };
+  savedRef.current = saved;
   const remove = async () => {
     if (!event) return;
     const plan = await planDelete(event, cals?.list.find((c) => c.id === event.calendarId)?.account);
@@ -103,7 +145,7 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
   };
 
   // 会議の上に重ねるものは、会議の画面の外に出す（全画面のあいだ、後ろの会議を操作できないようにするため）
-  const over = (node: ReactNode) => createPortal(<div className="cal-mint">{node}{recorderDialog}</div>, document.querySelector(".app") ?? document.body);
+  const over = (node: ReactNode) => createPortal(<div className="cal-mint" onFocusCapture={touched}>{node}{recorderDialog}</div>, document.querySelector(".app") ?? document.body);
   const copyPanel = copy && cals && (
     <EventPanel
       key={copy.key}
@@ -113,6 +155,7 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
       accountOrder={cals.order}
       meetingId={null}
       anchor={anchor}
+      closer={closer}
       onClose={closeCopy}
       onOpenMeeting={nothing}
       onStart={startRecording}
@@ -141,7 +184,8 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
       recording={recording}
       onClose={onClose}
       onOpenMeeting={nothing}
-      onStart={nothing}
+      onStart={noStart}
+      rebase={rebase}
       onPatched={(_id, next) => setEvent({ ...event, ...next })}
       onSaved={saved}
       onDuplicate={duplicate}
@@ -154,7 +198,7 @@ export function MeetingEvent({ meetingId, link, place, anchor = null, closer, on
   return (
     <>
       {panel ? (
-        <section className="event-edit cal-mint" aria-label="結び付いた予定">
+        <section className="event-edit cal-mint" aria-label="結び付いた予定" onFocusCapture={touched}>
           <div className="sec-head">
             <h3>予定</h3>
             <a className="small" href={dayHash(event!.start)}>カレンダーで見る</a>

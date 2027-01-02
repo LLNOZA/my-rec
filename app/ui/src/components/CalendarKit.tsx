@@ -7,7 +7,7 @@ import { locationHref } from "../eventShare";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { api, errorMessage, isWeb, on } from "../api";
-import type { CalendarItem, GoogleAccount, MacCalendar, MacEvent, RepeatScope, SendUpdates } from "../types";
+import type { CalendarItem, CalendarLink, GoogleAccount, MacCalendar, MacEvent, Meeting, RepeatScope, SendUpdates } from "../types";
 import { EventLinks } from "./EventLinks";
 import { EventPrep } from "./Prep";
 import { toast } from "./Toast";
@@ -715,6 +715,9 @@ const saveBody = (e: MacEvent, base: MacEvent): Partial<MacEvent> => {
   };
 };
 
+/** 会議に覚えておく、予定の要点 */
+export const eventLink = (e: MacEvent): CalendarLink => ({ id: e.id, uid: e.uid ?? null, calendarId: e.calendarId, title: e.title, start: e.start, end: e.end });
+
 const splitWidth = 1120;
 /** 予定を全画面にしたとき、後ろに残る画面 */
 const EVENT_BEHIND = ".cal-rail, .cal-workspace, main.live, .meeting-note";
@@ -815,6 +818,7 @@ export function EventPanel({
   place: where = "window",
   recording,
   keepEdits,
+  rebase,
 }: {
   event: MacEvent;
   calendars: MacCalendar[];
@@ -829,7 +833,8 @@ export function EventPanel({
   anchor: DOMRect | null;
   onClose: () => void;
   onOpenMeeting: (id: string) => void;
-  onStart: (e: MacEvent, bot: boolean, openedUrl?: boolean) => void;
+  /** 記録を始める。始めた会議を返す（始めなかったときは null） */
+  onStart: (e: MacEvent, bot: boolean, openedUrl?: boolean) => Promise<Meeting | null>;
   /** 繰り返しの前・次の回へ移る */
   onStep?: (e: MacEvent) => void;
   /** 17.44 新しい予定を作ったら、そのカレンダーを次の既定（メイン）にする */
@@ -852,6 +857,8 @@ export function EventPanel({
   recording?: ReactNode;
   /** 閉じる操作をせずに画面が替わったとき、直した所を保存する。予定を消したときは current を false にする */
   keepEdits?: MutableRefObject<boolean>;
+  /** 開いているあいだに外で変わった予定を取り込む（直した項目は残す）。保存中なら false */
+  rebase?: MutableRefObject<((fresh: MacEvent) => boolean) | null>;
 }) {
   const isNew = !event.id;
   const inMeeting = where !== "window";
@@ -970,6 +977,9 @@ export function EventPanel({
     // 確かめる画面が出ているときの Esc は、その画面を閉じるだけ。変換中の Esc は、変換をやめるだけ
     const key = (x: KeyboardEvent) => {
       if (x.key !== "Escape" || x.isComposing || x.keyCode === 229 || document.querySelector("dialog[open]")) return;
+      // この予定から開いた会議が上に重なっている：会議の方を閉じる
+      const over = document.querySelector(".mm-backdrop");
+      if (over && box.current && box.current.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING) return;
       x.preventDefault(); // 後ろの会議（モーダル）まで閉じない
       if (full) setFull(false);
       else void closeRef.current();
@@ -1060,6 +1070,29 @@ export function EventPanel({
     else await api.setEventColor(id, e.color ?? null);
   };
   const closed = useRef(false);
+  const lastSaved = useRef<MacEvent | null>(null);
+  useEffect(() => {
+    if (!rebase) return;
+    rebase.current = (fresh) => {
+      const L = latest.current;
+      if (L.busy) return false;
+      const was = L.base, now: MacEvent = { ...fresh, notes: notesToHtml(fresh.notes) };
+      const same = (k: keyof MacEvent) => JSON.stringify(L.e[k]) === JSON.stringify(was[k]);
+      const out: MacEvent = { ...now };
+      const keep = (k: keyof MacEvent) => Object.assign(out, { [k]: L.e[k] });
+      for (const k of new Set([...Object.keys(L.e), ...Object.keys(was)]) as Set<keyof MacEvent>) if (!same(k)) keep(k);
+      // 日時は 1 組で扱う
+      const time = ["start", "end", "allDay"] as const;
+      if (!time.every(same)) time.forEach(keep);
+      adopted.current.add(fresh);
+      setBase(now);
+      setE(out);
+      return true;
+    };
+    return () => {
+      rebase.current = null;
+    };
+  }, [rebase]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 保存を終えて閉じる。会議の詳細の中（inline）では開いたままなので、あとの書きかけも守る */
   const finish = () => {
     if (!inline) closed.current = true;
@@ -1134,11 +1167,12 @@ export function EventPanel({
           await api.deleteEvent(event.id, event.calendarId.startsWith("g:") ? (send ?? "none") : undefined, "this");
         } catch (err) {
           toast(`新しい予定は作りましたが、元の予定を消せませんでした：${errorMessage(err)}`);
+          if (shownCopy) onSaved?.((lastSaved.current = shownCopy));
           finish();
           return true;
         }
         toast(`「${cal?.account ?? ""}」へ移しました`);
-        if (shownCopy) onSaved?.(shownCopy, event.id);
+        if (shownCopy) onSaved?.((lastSaved.current = shownCopy), event.id);
         finish();
         return true;
       }
@@ -1152,6 +1186,7 @@ export function EventPanel({
       if (!isGoogle && (colorChanged || (isNew && e.color))) await api.setEventColor(id, e.color ?? null).catch((err) => toast(`色を覚えられませんでした：${errorMessage(err)}`));
       const shown: MacEvent = { ...e, ...saved, id, color: e.color ?? null, addMeet: undefined };
       adopted.current.add(shown);
+      lastSaved.current = shown;
       // 表・選んでいる予定・この画面を、ひとまとめに新しい中身にする（途中の描画で、もう一度作る・初めに戻すことがないように）
       flushSync(() => {
         // 読み直しを待たずに表へ置く（置かないと、作った区切りが読み直すまで一瞬消える）
@@ -1210,8 +1245,8 @@ export function EventPanel({
     return () => clearTimeout(t);
   }, [eKey, canAuto]); // eslint-disable-line react-hooks/exhaustive-deps
   // 閉じるとき：直した所があれば保存してから閉じる（聞くことがあれば、ここで聞く）。保存しなかったら、捨ててよいか聞く
-  const latest = useRef({ e, isNew, dirty: false, quiet: false, runSave });
-  latest.current = { e, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
+  const latest = useRef({ e, base, busy, isNew, dirty: false, quiet: false, runSave });
+  latest.current = { e, base, busy: busy || !!inflight.current, isNew, dirty: dirty && !isNew, quiet: quietOK, runSave };
   const closing = useRef<Promise<boolean> | null>(null);
   useEffect(() => () => {
     const L = latest.current;
@@ -1220,10 +1255,14 @@ export function EventPanel({
   /** 予定から記録を始める。画面が会議へ移るので、直した所はここで保存する（録音の開始は待たせない） */
   const begin = async (bot: boolean, openedUrl = false) => {
     const saving = dirty && !validationError && writable ? runSave(quietOK) : null;
-    const now = saving && quietOK ? e : base;
-    // ブラウザ版は告知の確認が続くので、招待を送るかの確認と重ねない
-    if (isWeb) await saving;
-    onStart(now, bot, openedUrl);
+    // ブラウザ版は告知の確認が続くので、招待を送るかの確認と重ねない。そのまま保存できるときは待たない（タブの共有は、押してから数秒しか許されない）
+    if (isWeb && saving && !quietOK && !(await saving)) return toast("予定の変更を保存しなかったので、記録は始めていません");
+    const now = saving ? (lastSaved.current ?? e) : base;
+    const m = await onStart(now, bot, openedUrl);
+    if (!saving || !m) return;
+    // 始めたあとで保存の結果が決まった（取りやめた・別のカレンダーへ移した）：会議の結び付けを、実際の予定に合わせる
+    const real = (await saving) ? (lastSaved.current ?? now) : base;
+    if (JSON.stringify(eventLink(real)) !== JSON.stringify(eventLink(now))) await api.setMeetingExtra(m.id, "calendarEvent", eventLink(real)).catch((err) => toast(`会議との結び付きを更新できませんでした：${errorMessage(err)}`));
   };
   const requestClose = () => (closing.current ??= closeNow().finally(() => (closing.current = null)));
   /** 閉じたら true */

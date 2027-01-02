@@ -141,11 +141,11 @@ impl Core {
         if p["agenda"].as_str().unwrap_or("").trim().is_empty() && p["premises"].as_str().unwrap_or("").trim().is_empty() && files.is_empty() {
             return;
         }
-        // 取り寄せているあいだに会議の側へ書いた議題は消さない。fromEvent で、開いている画面にも取り込ませる
+        // 取り寄せているあいだに会議の側へ書いた議題は消さない。fromEvent（予定の分だけ）で、書いている途中の画面にも足させる
         let own = self.db.meeting_extra(meeting_id).ok().and_then(|(x, _)| x).and_then(|x| x.get("prep").cloned()).unwrap_or(Value::Null);
         let v = merge_prep(&own, &p);
         match self.db.set_meeting_extra(meeting_id, "prep", v.clone()) {
-            Ok(()) => self.sink.emit("extra_changed", json!({"meetingId": meeting_id, "key": "prep", "value": v, "fromEvent": true})),
+            Ok(()) => self.sink.emit("extra_changed", json!({"meetingId": meeting_id, "key": "prep", "value": v, "fromEvent": p})),
             Err(e) => crate::alog!("prep copy: {e:#}"),
         }
     }

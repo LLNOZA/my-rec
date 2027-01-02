@@ -150,24 +150,24 @@ function MeetingPrepBox({ meetingId, initial, defaultOpen, preview, onValue }: M
     saver.push(key, () => api.setMeetingExtra(meetingId, "prep", next));
     if (immediate) saver.flush();
   };
-  const arrived = useRef((_v: Partial<MeetingPrepValue>, _fromEvent: boolean) => {});
-  arrived.current = (v, fromEvent) => {
+  const arrived = useRef((_v: Partial<MeetingPrepValue>, _copied?: Partial<MeetingPrepValue>) => {});
+  arrived.current = (v, copied) => {
     if (stateRef.current === "saved") show({ agenda: v.agenda ?? "", premises: v.premises ?? "", files: v.files ?? [] });
     // 先に書き始めていた：書いた分を残したまま、予定の議題・前提・資料を足して保存する
-    else if (fromEvent) save(mergePrep(latest.current, v));
+    else if (copied) save(mergePrep(latest.current, copied));
   };
   useEffect(
     () =>
       on("extra_changed", (e) => {
         if (e.meetingId !== meetingId || e.key !== "prep" || !(e._remote || e.fromEvent)) return;
-        arrived.current((e.value ?? {}) as Partial<MeetingPrepValue>, !!e.fromEvent);
+        arrived.current((e.value ?? {}) as Partial<MeetingPrepValue>, e.fromEvent);
       }),
     [meetingId],
   );
   // 画面を開いた直後に予定の議題が入った：知らせを聞き逃しても、親が読み直した中身から出す
   useEffect(() => {
     const has = (v: MeetingPrepValue | null | undefined) => !!(v && (v.agenda.trim() || v.premises.trim() || v.files?.length));
-    if (has(initial) && !has(latest.current) && stateRef.current === "saved") arrived.current(initial!, false);
+    if (has(initial) && !has(latest.current) && stateRef.current === "saved") arrived.current(initial!);
   }, [initial]);
   const append = (file: PrepFile) => save({ files: [...latest.current.files, { ...file, meetingUpload: true }] }, true);
   const remove = async (id: string) => {

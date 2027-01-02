@@ -38,7 +38,7 @@ import { closeMeeting, keepRecording } from "./endMeeting";
 import { SILENCE_TEXT, SilenceWatch, type SilenceAlert } from "./silence";
 import { norm, terms } from "./searchText";
 import { stripPrepImages } from "./notesMarkdown";
-import { mergePrep, prepKeys } from "./eventPrepSave";
+import { mergePrep, prepKeys, settlePreps } from "./eventPrepSave";
 
 /** api.startFromEvent が渡す予定 */
 type StartEvent = Pick<CalendarEvent, "id" | "title" | "start" | "end" | "url" | "uid" | "calendarId" | "attendees">;
@@ -357,18 +357,24 @@ export function createWebBackend(): Backend {
     }
     sendLive(meetingId, kind, data);
   };
+  /** 送っている途中の字幕の、いちばん新しい中身（id ごと） */
+  const newest = new Map<string, unknown>();
   const sendLive = (meetingId: string, kind: string, data: unknown) => {
     const t = token();
     if (!t) return;
     const post = () =>
       fetch(`/v1/live/${encodeURIComponent(meetingId)}`, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ kind, data, device: deviceId }) }).then((r) => r.ok || r.status < 500, () => false);
+    if (kind !== "utterance") return void post();
+    // 字幕は id ごとに置き換わるので、遅れて届いてもよい。ほかの欄は新しい中身を戻してしまうので送り直さない
+    const id = String((data as { id?: string })?.id ?? "");
+    newest.set(id, data);
     void (async () => {
-      if ((await post()) || kind !== "utterance") return;
-      // 字幕は id ごとに置き換わるので、遅れて届いてもよい。ほかの欄は新しい中身を戻してしまうので送り直さない
-      for (const wait of [2000, 5000, 15000]) {
-        await new Promise((r) => setTimeout(r, wait));
-        if (await post()) return;
+      for (const wait of [0, 2000, 5000, 15000]) {
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        // 待っているあいだに、直した・隠した同じ字幕を送った：古い中身を送り直さない
+        if (newest.get(id) !== data || (await post())) break;
       }
+      if (newest.get(id) === data) newest.delete(id);
     })();
   };
   const LIVE_EVENTS: Record<string, (p: any) => [string, unknown] | null> = {
@@ -1217,6 +1223,7 @@ export function createWebBackend(): Backend {
           const u = v.data as Utterance & { speakerName?: string | null };
           const du: DocUtterance = { id: u.id, speaker: u.speaker, startMs: u.startMs, endMs: u.endMs, text: u.text, engine: u.engine, finalizedAt: u.finalizedAt, revision: u.revision, hiddenReason: u.hidden ? "echo" : null, speakerName: u.speakerName ?? null };
           const i = d.utterances.findIndex((x) => x.id === du.id);
+          if (i >= 0 && d.utterances[i].revision > du.revision) return; // 遅れて届いた、直す前の字幕
           if (i >= 0) d.utterances[i] = { ...d.utterances[i], ...du };
           else d.utterances.push(du);
           emit("utterance", remote(toUtterance(id, du)));
@@ -1329,10 +1336,11 @@ export function createWebBackend(): Backend {
   const localSettings = () => handlers.__local_settings({}) as Settings;
   /** 予定に書いておいた議題・前提・資料を会議に足す。会議の側に書いた分は消さない */
   async function copyEventPrep(id: string, e: StartEvent) {
+    await settlePreps(8000); // 書いてすぐ始めたときの、最後の入力まで写す
     const p = await http<EventPrepData>("GET", `/v1/event-prep?${prepQuery(prepKeys({ id: e.id, uid: e.uid, start: e.start }).read)}`);
     if (!p.agenda?.trim() && !p.premises?.trim() && !p.files?.length) return;
     const doc = await mutate(id, (d) => ({ ...d, prep: mergePrep(d.prep as MeetingPrep | undefined, p) }));
-    if (doc) emit("extra_changed", { meetingId: id, key: "prep", value: doc.prep, fromEvent: true });
+    if (doc) emit("extra_changed", { meetingId: id, key: "prep", value: doc.prep, fromEvent: p });
   }
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     // 17.37 予定の議題・前提と資料（サーバー）
@@ -1528,11 +1536,18 @@ export function createWebBackend(): Backend {
           await startLive(m.id);
         } catch (err) {
           // 共有するタブの選択をやめた・マイクを使えなかった：ここで作った空の会議を「会議中」のまま残さない
-          if (!found && !live) await mutate(m.id, (d) => d, { deleted: true }).catch(() => {});
-          throw err;
+          if (!live) {
+            if (!found) await mutate(m.id, (d) => d, { deleted: true }).catch(() => {});
+            throw err;
+          }
+          // 録音は始まっていて、クラウドへの保存だけ失敗した：会議を開き、次の回（15 秒ごと）に送り直す
+          emitRun(live);
         }
       }
-      if (bot && (!doc.bot || TERMINAL.includes(doc.bot.status as BotState))) await handlers.call_bot({ meetingId: m.id, meetingUrl: e.url });
+      if (bot && (!doc.bot || TERMINAL.includes(doc.bot.status as BotState))) {
+        // 呼べなかったときも会議は開く（Mac と同じ）。その画面で呼び直すか、会議を終えられる
+        await Promise.resolve(handlers.call_bot({ meetingId: m.id, meetingUrl: e.url })).catch((err) => raise(`bot_failed:${m.id}`, "bot_failed", m.id, "録音ボットを呼べませんでした", (err as Error).message, [["dismiss", "閉じる"]]));
+      }
       // 議題・前提の写しは録音を始めたあと（通信を待って出だしを取りこぼさないように）
       void copyEventPrep(m.id, e).catch((err) => raise(`prep_copy:${m.id}`, "upload", m.id, "予定の議題・前提を会議に入れられませんでした", (err as Error).message, [["dismiss", "閉じる"]]));
       return { id: m.id, title: m.title, meetingUrl: m.meetingUrl, startedAt: m.startedAt, endedAt: null, status: "active" };
